@@ -68,7 +68,7 @@ cargo test --workspace
 
 cd apps/desktop
 bun run check   # tsc --noEmit
-bun run lint    # biome lint + bun fmt --check
+bun run lint    # bun lint + bun fmt --check
 bun run format  # bun fmt
 ```
 

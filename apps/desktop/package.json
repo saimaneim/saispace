@@ -10,7 +10,7 @@
     "check": "tsc --noEmit",
     "test": "bun test",
     "test:watch": "bun test --watch",
-    "lint": "bunx @biomejs/biome lint src && bun fmt --check src",
+    "lint": "bun x bun@1.4.5-canary.20261128.1 lint --max-warnings 0 src && bun fmt --check src",
     "format": "bun fmt src"
   },
   "dependencies": {
@@ -27,7 +27,6 @@
     "tailwind-merge": "^3.7.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.8",
     "@happy-dom/global-registrator": "^21.0.4",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.12.6",

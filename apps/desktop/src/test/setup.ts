@@ -5,6 +5,7 @@ import * as matchers from "@testing-library/jest-dom/matchers";
 import { cleanup } from "@testing-library/react";
 
 declare module "bun:test" {
+  // eslint-disable-next-line @typescript-eslint/no-empty-object-type -- module augmentation needs an interface
   interface Matchers<T = unknown> extends TestingLibraryMatchers<unknown, T> {}
 }
 

@@ -389,7 +389,6 @@ export function Sidebar({
             <div className="relative -ml-1.5 min-w-0 flex-1">
               <Search className="text-fog pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2" />
               <input
-                // biome-ignore lint/a11y/noAutofocus: opened on demand by the search button
                 autoFocus
                 type="text"
                 value={searchQuery}
