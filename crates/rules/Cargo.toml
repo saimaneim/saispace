@@ -2,7 +2,12 @@
 name = "saispace-rules"
 version.workspace = true
 license.workspace = true
-edition = "2024"
+edition.workspace = true
+description = "Verifiable code rules engine used by saispace"
+repository.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 serde = { workspace = true }

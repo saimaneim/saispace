@@ -1,11 +1,11 @@
 //! `sai setup`: installs and uninstalls agent integrations (`OpenCode`, Claude Code,
 //! and the MCP server in other clients through `setup_mcp`).
 
+use crate::setup_plan::{Step, execute, print_dry_run};
 use crate::{CliError, CliResult};
 use clap::Subcommand;
 use serde_json::{Map, Value};
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -25,6 +25,8 @@ const CLAUDE_HOOKS: &[(&str, &str)] = &[
     ("PostToolUseFailure", "sai memory nudge 2>/dev/null || true"),
 ];
 
+const DRY_RUN_HELP: &str = "Muestra qué ficheros cambiaría sin tocar nada";
+
 #[derive(Subcommand)]
 pub enum SetupCommand {
     #[command(
@@ -33,6 +35,8 @@ pub enum SetupCommand {
     Opencode {
         #[arg(help = "Quita el plugin en vez de instalarlo", long)]
         uninstall: bool,
+        #[arg(help = DRY_RUN_HELP, long)]
+        dry_run: bool,
         #[arg(help = "Sustituye un saispace.ts que no instaló sai", long)]
         force: bool,
     },
@@ -42,9 +46,11 @@ pub enum SetupCommand {
     Claude {
         #[arg(help = "Quita los hooks de saispace en vez de instalarlos", long)]
         uninstall: bool,
+        #[arg(help = DRY_RUN_HELP, long)]
+        dry_run: bool,
     },
     #[command(
-        about = "Copia tus reglas globales al fichero propio de cada agente instalado (Claude, OpenCode, Codex, Gemini, Windsurf, Kiro)"
+        about = "Copia tus reglas globales al fichero propio de cada agente instalado (Claude, OpenCode, Codex, Gemini, Windsurf, Kiro) y el flujo de saispace a Codex, Windsurf y Cursor (.cursor/rules del repositorio)"
     )]
     Rules {
         #[arg(
@@ -52,68 +58,98 @@ pub enum SetupCommand {
             long
         )]
         from: Option<PathBuf>,
-        #[arg(help = "Quita el bloque de saispace de cada fichero", long)]
+        #[arg(help = "Quita los bloques de saispace de cada fichero", long)]
         uninstall: bool,
+        #[arg(help = DRY_RUN_HELP, long)]
+        dry_run: bool,
     },
     #[command(about = "Conecta el MCP de saispace a Cursor (~/.cursor/mcp.json)")]
     Cursor {
         #[arg(help = "Quita la conexión", long)]
         uninstall: bool,
+        #[arg(help = DRY_RUN_HELP, long)]
+        dry_run: bool,
     },
     #[command(about = "Conecta el MCP de saispace a Windsurf")]
     Windsurf {
         #[arg(help = "Quita la conexión", long)]
         uninstall: bool,
+        #[arg(help = DRY_RUN_HELP, long)]
+        dry_run: bool,
     },
     #[command(about = "Conecta el MCP de saispace a VS Code (Copilot)")]
     Vscode {
         #[arg(help = "Quita la conexión", long)]
         uninstall: bool,
+        #[arg(help = DRY_RUN_HELP, long)]
+        dry_run: bool,
     },
     #[command(about = "Conecta el MCP de saispace a Codex (~/.codex/config.toml)")]
     Codex {
         #[arg(help = "Quita la conexión", long)]
         uninstall: bool,
+        #[arg(help = DRY_RUN_HELP, long)]
+        dry_run: bool,
     },
     #[command(about = "Conecta el MCP de saispace a Gemini CLI")]
     GeminiCli {
         #[arg(help = "Quita la conexión", long)]
         uninstall: bool,
+        #[arg(help = DRY_RUN_HELP, long)]
+        dry_run: bool,
     },
     #[command(about = "Conecta el MCP de saispace a Antigravity")]
     Antigravity {
         #[arg(help = "Quita la conexión", long)]
         uninstall: bool,
+        #[arg(help = DRY_RUN_HELP, long)]
+        dry_run: bool,
     },
     #[command(about = "Muestra la configuración para pegarla en cualquier otro cliente MCP")]
     Manual,
 }
 
-fn mcp_client(cmd: &SetupCommand) -> Option<(crate::setup_mcp::Client, bool)> {
+fn mcp_client(cmd: &SetupCommand) -> Option<(crate::setup_mcp::Client, bool, bool)> {
     use crate::setup_mcp::Client;
-    Some(match cmd {
-        SetupCommand::Cursor { uninstall } => (Client::Cursor, *uninstall),
-        SetupCommand::Windsurf { uninstall } => (Client::Windsurf, *uninstall),
-        SetupCommand::Vscode { uninstall } => (Client::Vscode, *uninstall),
-        SetupCommand::Codex { uninstall } => (Client::Codex, *uninstall),
-        SetupCommand::GeminiCli { uninstall } => (Client::GeminiCli, *uninstall),
-        SetupCommand::Antigravity { uninstall } => (Client::Antigravity, *uninstall),
+    Some(match *cmd {
+        SetupCommand::Cursor { uninstall, dry_run } => (Client::Cursor, uninstall, dry_run),
+        SetupCommand::Windsurf { uninstall, dry_run } => (Client::Windsurf, uninstall, dry_run),
+        SetupCommand::Vscode { uninstall, dry_run } => (Client::Vscode, uninstall, dry_run),
+        SetupCommand::Codex { uninstall, dry_run } => (Client::Codex, uninstall, dry_run),
+        SetupCommand::GeminiCli { uninstall, dry_run } => (Client::GeminiCli, uninstall, dry_run),
+        SetupCommand::Antigravity { uninstall, dry_run } => {
+            (Client::Antigravity, uninstall, dry_run)
+        }
         _ => return None,
     })
 }
 
-fn run_mcp(client: crate::setup_mcp::Client, remove: bool) -> CliResult<()> {
-    let home = std::env::var_os("HOME")
+fn home_dir() -> CliResult<PathBuf> {
+    std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| CliError::Usage("HOME is not set".to_string()))?;
+        .ok_or_else(|| CliError::Usage("HOME is not set".to_string()))
+}
+
+fn run_mcp(client: crate::setup_mcp::Client, remove: bool, dry_run: bool) -> CliResult<()> {
+    let home = home_dir()?;
     let path = client.config_path(&home);
     let name = client.label();
+    let steps = if remove {
+        crate::setup_mcp::plan_uninstall(client, &path)?
+    } else {
+        crate::setup_mcp::plan_install(client, &path, &crate::setup_mcp::server_command())?
+    };
+    if dry_run {
+        print_dry_run(name, &steps, &home);
+        return Ok(());
+    }
+    execute(&steps)?;
+    let changed = !steps.is_empty();
     if remove {
-        let removed = crate::setup_mcp::uninstall(client, &path)?;
         crate::out!(
             "{name}: {}",
-            if removed {
+            if changed {
                 format!("saispace quitado de {}", path.display())
             } else {
                 "no estaba conectado".to_string()
@@ -121,7 +157,6 @@ fn run_mcp(client: crate::setup_mcp::Client, remove: bool) -> CliResult<()> {
         );
         return Ok(());
     }
-    let changed = crate::setup_mcp::install(client, &path, &crate::setup_mcp::server_command())?;
     crate::out!(
         "{name}: {} {}",
         if changed {
@@ -141,19 +176,14 @@ fn opencode_dir() -> CliResult<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir).join("opencode"));
     }
-    std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".config").join("opencode"))
-        .ok_or_else(|| CliError::Usage("HOME is not set".to_string()))
+    Ok(home_dir()?.join(".config").join("opencode"))
 }
 
 fn claude_dir() -> CliResult<PathBuf> {
     if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|home| PathBuf::from(home).join(".claude"))
-        .ok_or_else(|| CliError::Usage("HOME is not set".to_string()))
+    Ok(home_dir()?.join(".claude"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -163,6 +193,7 @@ pub enum Installed {
     Updated,
 }
 
+#[cfg(test)]
 /// Writes the plugin entry and its module under `config` (`~/.config/opencode`).
 ///
 /// # Errors
@@ -170,15 +201,20 @@ pub enum Installed {
 /// Returns an error if a foreign `plugins/saispace.ts` exists and `force` is
 /// false, or a file cannot be written.
 pub fn install(config: &Path, force: bool) -> CliResult<Installed> {
-    let plugins = config.join("plugins");
-    let entry = plugins.join("saispace.ts");
+    let (installed, steps) = plan_install(config, force)?;
+    execute(&steps)?;
+    Ok(installed)
+}
+
+fn plan_install(config: &Path, force: bool) -> CliResult<(Installed, Vec<Step>)> {
+    let entry = config.join("plugins").join("saispace.ts");
     let module = config.join(MODULE_DIR);
 
     let existing = fs::symlink_metadata(&entry).ok();
-    let is_ours = existing.as_ref().is_some_and(|meta| {
-        meta.file_type().is_symlink()
-            || fs::read_to_string(&entry).is_ok_and(|text| text.starts_with(MARKER))
-    });
+    let is_link = existing
+        .as_ref()
+        .is_some_and(|m| m.file_type().is_symlink());
+    let is_ours = is_link || fs::read_to_string(&entry).is_ok_and(|text| text.starts_with(MARKER));
     if existing.is_some() && !is_ours && !force {
         return Err(CliError::Usage(format!(
             "{} ya existe y no lo instaló sai: revísalo o usa --force",
@@ -186,38 +222,58 @@ pub fn install(config: &Path, force: bool) -> CliResult<Installed> {
         )));
     }
 
-    fs::create_dir_all(&plugins)?;
-    fs::create_dir_all(&module)?;
-    fs::write(module.join("core.ts"), CORE_TS)?;
-    fs::write(module.join("index.ts"), PLUGIN_TS)?;
-    if existing.is_some() {
-        fs::remove_file(&entry)?;
-    }
-    fs::write(
-        &entry,
-        format!("{MARKER}\nexport {{ default }} from \"../{MODULE_DIR}/index\";\n"),
-    )?;
-    Ok(if existing.is_some() {
+    let entry_ts = format!("{MARKER}\nexport {{ default }} from \"../{MODULE_DIR}/index\";\n");
+    let files = [
+        (
+            module.join("core.ts"),
+            CORE_TS.to_string(),
+            "módulo del plugin",
+        ),
+        (
+            module.join("index.ts"),
+            PLUGIN_TS.to_string(),
+            "módulo del plugin",
+        ),
+        (entry, entry_ts, "entrada del plugin"),
+    ];
+    let steps = files
+        .into_iter()
+        .filter(|(path, content, _)| {
+            let regular = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
+            !regular || fs::read_to_string(path).ok().as_deref() != Some(content.as_str())
+        })
+        .map(|(path, content, detail)| Step::write(path, content, detail).replacing_links())
+        .collect();
+    let installed = if existing.is_some() {
         Installed::Updated
     } else {
         Installed::Fresh
-    })
+    };
+    Ok((installed, steps))
 }
 
+#[cfg(test)]
 /// # Errors
 ///
 /// Returns an error if the files exist but cannot be removed.
 pub fn uninstall(config: &Path) -> CliResult<bool> {
+    let (ours, steps) = plan_uninstall(config);
+    execute(&steps)?;
+    Ok(ours)
+}
+
+fn plan_uninstall(config: &Path) -> (bool, Vec<Step>) {
     let entry = config.join("plugins").join("saispace.ts");
     let ours = fs::read_to_string(&entry).is_ok_and(|text| text.starts_with(MARKER));
+    let mut steps = Vec::new();
     if ours {
-        fs::remove_file(&entry)?;
+        steps.push(Step::remove(entry, "entrada del plugin"));
     }
     let module = config.join(MODULE_DIR);
     if module.is_dir() {
-        fs::remove_dir_all(&module)?;
+        steps.push(Step::remove_dir(module, "módulo del plugin"));
     }
-    Ok(ours)
+    (ours, steps)
 }
 
 pub(crate) fn read_settings_object(path: &Path) -> CliResult<Value> {
@@ -238,55 +294,18 @@ pub(crate) fn read_settings_object(path: &Path) -> CliResult<Value> {
     Ok(parsed)
 }
 
-pub(crate) fn write_json_atomic_with_backup(path: &Path, value: &Value) -> CliResult<()> {
-    // A dotfiles symlink stays a symlink: write through to its target.
-    let resolved = fs::canonicalize(path).ok();
-    let path = resolved.as_deref().unwrap_or(path);
-    let permissions = fs::metadata(path).ok().map(|m| m.permissions());
-    let parent = path
-        .parent()
-        .ok_or_else(|| CliError::Usage(format!("ruta sin directorio padre: {}", path.display())))?;
-    fs::create_dir_all(parent)?;
-    if path.exists() {
-        let backup = PathBuf::from(format!("{}.bak", path.display()));
-        if !backup.exists() {
-            fs::copy(path, &backup)?;
-        }
+/// Writes `value` as pretty JSON to `path`, through a dotfiles symlink to its
+/// target, backing that target up once. A config left as `{}` is removed,
+/// so uninstalling leaves no file sai created behind.
+pub(crate) fn json_step(path: &Path, value: &Value, detail: String) -> CliResult<Step> {
+    let is_link = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    if !is_link && value.as_object().is_some_and(Map::is_empty) {
+        return Ok(Step::remove(path, format!("{detail} y queda vacío")).with_backup_of(path));
     }
     let mut serialized = serde_json::to_string_pretty(value)?;
     serialized.push('\n');
-    let pid = std::process::id();
-    for attempt in 0..32u32 {
-        let tmp = parent.join(format!(".settings.json.tmp.{pid}.{attempt}"));
-        let mut file = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err.into()),
-        };
-        // Keep the original mode (settings.json may be 0600).
-        let write_res = permissions
-            .clone()
-            .map_or(Ok(()), |perms| file.set_permissions(perms))
-            .and_then(|()| file.write_all(serialized.as_bytes()))
-            .and_then(|()| file.sync_all())
-            .and_then(|()| {
-                drop(file);
-                fs::rename(&tmp, path)
-            });
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp);
-            return Err(err.into());
-        }
-        return Ok(());
-    }
-    Err(CliError::Io(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "no se pudo crear fichero temporal para settings.json",
-    )))
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    Ok(Step::write(path, serialized, detail).with_backup_of(&resolved))
 }
 
 fn event_has_command(groups: &[Value], command: &str) -> bool {
@@ -302,6 +321,7 @@ fn event_has_command(groups: &[Value], command: &str) -> bool {
     })
 }
 
+#[cfg(test)]
 /// Idempotently merges saispace memory hooks into `<config>/settings.json`.
 ///
 /// # Errors
@@ -309,6 +329,12 @@ fn event_has_command(groups: &[Value], command: &str) -> bool {
 /// Returns an error if `settings.json` contains invalid JSON or incompatible
 /// hook types, or if the file cannot be written.
 pub fn install_claude(config: &Path) -> CliResult<bool> {
+    let steps = plan_install_claude(config)?;
+    execute(&steps)?;
+    Ok(!steps.is_empty())
+}
+
+fn plan_install_claude(config: &Path) -> CliResult<Vec<Step>> {
     let settings_path = config.join("settings.json");
     let mut root = read_settings_object(&settings_path)?;
     let root_obj = root
@@ -328,7 +354,7 @@ pub fn install_claude(config: &Path) -> CliResult<bool> {
             ))
         })?;
 
-    let mut changed = false;
+    let mut added = Vec::new();
     for &(event, command) in CLAUDE_HOOKS {
         if hooks_obj.get(event).is_none_or(Value::is_null) {
             hooks_obj.insert(event.to_string(), Value::Array(Vec::new()));
@@ -349,16 +375,18 @@ pub fn install_claude(config: &Path) -> CliResult<bool> {
                     "command": command,
                 }]
             }));
-            changed = true;
+            added.push(event);
         }
     }
 
-    if changed {
-        write_json_atomic_with_backup(&settings_path, &root)?;
+    if added.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(changed)
+    let detail = format!("añade hooks {}", added.join(", "));
+    Ok(vec![json_step(&settings_path, &root, detail)?])
 }
 
+#[cfg(test)]
 /// Removes only saispace hooks from `<config>/settings.json`, keeping other
 /// keys, hooks, and property ordering untouched.
 ///
@@ -366,19 +394,25 @@ pub fn install_claude(config: &Path) -> CliResult<bool> {
 ///
 /// Returns an error if `settings.json` is invalid or cannot be written.
 pub fn uninstall_claude(config: &Path) -> CliResult<bool> {
+    let steps = plan_uninstall_claude(config)?;
+    execute(&steps)?;
+    Ok(!steps.is_empty())
+}
+
+fn plan_uninstall_claude(config: &Path) -> CliResult<Vec<Step>> {
     let settings_path = config.join("settings.json");
     if !settings_path.exists() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let mut root = read_settings_object(&settings_path)?;
     let Some(root_obj) = root.as_object_mut() else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
     let Some(hooks_val) = root_obj.get_mut("hooks") else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
     if hooks_val.is_null() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let hooks_obj = hooks_val.as_object_mut().ok_or_else(|| {
         CliError::Usage(format!(
@@ -387,7 +421,7 @@ pub fn uninstall_claude(config: &Path) -> CliResult<bool> {
         ))
     })?;
 
-    let mut changed = false;
+    let mut removed = Vec::new();
     for &(event, command) in CLAUDE_HOOKS {
         let Some(event_val) = hooks_obj.get_mut(event) else {
             continue;
@@ -416,28 +450,28 @@ pub fn uninstall_claude(config: &Path) -> CliResult<bool> {
             }
         });
         if removed_from_event {
-            changed = true;
+            removed.push(event);
             if groups.is_empty() {
                 hooks_obj.remove(event);
             }
         }
     }
-    if changed && hooks_obj.is_empty() {
+    if removed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if hooks_obj.is_empty() {
         root_obj.remove("hooks");
     }
-
-    if changed {
-        write_json_atomic_with_backup(&settings_path, &root)?;
-    }
-    Ok(changed)
+    let detail = format!("quita hooks {}", removed.join(", "));
+    Ok(vec![json_step(&settings_path, &root, detail)?])
 }
 
 pub fn run(cmd: &SetupCommand) -> CliResult<ExitCode> {
-    if let Some((client, remove)) = mcp_client(cmd) {
-        run_mcp(client, remove)?;
+    if let Some((client, remove, dry_run)) = mcp_client(cmd) {
+        run_mcp(client, remove, dry_run)?;
         return Ok(ExitCode::SUCCESS);
     }
-    match cmd {
+    match *cmd {
         SetupCommand::Manual => {
             crate::out!(
                 "{}",
@@ -450,72 +484,92 @@ pub fn run(cmd: &SetupCommand) -> CliResult<ExitCode> {
         | SetupCommand::Codex { .. }
         | SetupCommand::GeminiCli { .. }
         | SetupCommand::Antigravity { .. } => {}
-        SetupCommand::Rules { from, uninstall } => {
-            crate::setup_rules::run(from.as_deref(), *uninstall)?;
+        SetupCommand::Rules {
+            ref from,
+            uninstall,
+            dry_run,
+        } => {
+            crate::setup_rules::run(from.as_deref(), uninstall, dry_run)?;
         }
         SetupCommand::Opencode {
-            uninstall: true, ..
-        } => {
-            let removed = uninstall(&opencode_dir()?)?;
-            crate::out!(
-                "{}",
-                if removed {
-                    "plugin de saispace quitado de OpenCode"
-                } else {
-                    "no había plugin de saispace instalado por sai"
-                }
-            );
+            uninstall,
+            force,
+            dry_run,
+        } => run_opencode(uninstall, force, dry_run)?,
+        SetupCommand::Claude { uninstall, dry_run } => run_claude(uninstall, dry_run)?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_opencode(remove: bool, force: bool, dry_run: bool) -> CliResult<()> {
+    let config = opencode_dir()?;
+    let entry = config.join("plugins").join("saispace.ts");
+    let (installed, steps) = if remove {
+        let (ours, steps) = plan_uninstall(&config);
+        (ours.then_some(Installed::Updated), steps)
+    } else {
+        let (installed, steps) = plan_install(&config, force)?;
+        (Some(installed), steps)
+    };
+    if dry_run {
+        print_dry_run("OpenCode", &steps, &home_dir().unwrap_or_default());
+        return Ok(());
+    }
+    execute(&steps)?;
+    match (remove, installed) {
+        (true, Some(_)) => crate::out!("plugin de saispace quitado de OpenCode"),
+        (true, None) => crate::out!("no había plugin de saispace instalado por sai"),
+        (false, _) if steps.is_empty() => {
+            crate::out!("el plugin ya estaba al día en {}", entry.display());
         }
-        SetupCommand::Opencode { force, .. } => {
-            let config = opencode_dir()?;
-            let result = install(&config, *force)?;
+        (false, installed) => {
             crate::out!(
                 "plugin {} en {}",
-                if result == Installed::Fresh {
+                if installed == Some(Installed::Fresh) {
                     "instalado"
                 } else {
                     "actualizado"
                 },
-                config.join("plugins").join("saispace.ts").display()
+                entry.display()
             );
             crate::out!("Reinicia OpenCode para cargarlo. Necesita `sai` en el PATH.");
         }
-        SetupCommand::Claude { uninstall: true } => {
-            let config = claude_dir()?;
-            let removed = uninstall_claude(&config)?;
+    }
+    Ok(())
+}
+
+fn run_claude(remove: bool, dry_run: bool) -> CliResult<()> {
+    let config = claude_dir()?;
+    let settings_path = config.join("settings.json");
+    let steps = if remove {
+        plan_uninstall_claude(&config)?
+    } else {
+        plan_install_claude(&config)?
+    };
+    if dry_run {
+        print_dry_run("Claude Code", &steps, &home_dir().unwrap_or_default());
+        return Ok(());
+    }
+    execute(&steps)?;
+    let changed = !steps.is_empty();
+    match (remove, changed) {
+        (true, true) => crate::out!("hooks de saispace quitados de {}", settings_path.display()),
+        (true, false) => crate::out!("no había hooks de saispace en Claude Code"),
+        (false, true) => {
             crate::out!(
-                "{}",
-                if removed {
-                    format!(
-                        "hooks de saispace quitados de {}",
-                        config.join("settings.json").display()
-                    )
-                } else {
-                    "no había hooks de saispace en Claude Code".to_string()
-                }
+                "hooks de saispace instalados en {}",
+                settings_path.display()
+            );
+            crate::out!(
+                "Reinicia Claude Code o abre una sesión nueva para aplicarlos. Necesita `sai` en el PATH."
             );
         }
-        SetupCommand::Claude { uninstall: false } => {
-            let config = claude_dir()?;
-            let changed = install_claude(&config)?;
-            let settings_path = config.join("settings.json");
-            if changed {
-                crate::out!(
-                    "hooks de saispace instalados en {}",
-                    settings_path.display()
-                );
-                crate::out!(
-                    "Reinicia Claude Code o abre una sesión nueva para aplicarlos. Necesita `sai` en el PATH."
-                );
-            } else {
-                crate::out!(
-                    "los hooks de saispace ya estaban configurados en {}",
-                    settings_path.display()
-                );
-            }
-        }
+        (false, false) => crate::out!(
+            "los hooks de saispace ya estaban configurados en {}",
+            settings_path.display()
+        ),
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -667,10 +721,10 @@ mod tests {
         assert!(!config.join("settings.json.bak").exists());
 
         assert!(uninstall_claude(config).expect("uninstall"));
-        let parsed: Value =
-            serde_json::from_str(&fs::read_to_string(config.join("settings.json")).expect("read"))
-                .expect("json");
-        assert_eq!(parsed, serde_json::json!({}));
+        assert!(
+            !config.join("settings.json").exists(),
+            "a settings.json left empty is removed"
+        );
     }
 
     #[test]

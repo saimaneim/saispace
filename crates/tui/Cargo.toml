@@ -1,0 +1,22 @@
+[package]
+name = "saispace-tui"
+version.workspace = true
+license.workspace = true
+edition = "2024"
+description = "Terminal UI for saispace memories"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+saispace-core = { path = "../core", version = "0.1.0" }
+chrono = { workspace = true }
+crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache", "unstable-rendered-line-info"] }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

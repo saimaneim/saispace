@@ -19,6 +19,7 @@ pub use db::DuplicatePair;
 pub use db::StaleReport;
 pub use db::kpi::{compute_learning_kpis, kpi_catalog, metric_applies_to_scope};
 pub use db::memory_graph::{KEEP_SESSIONS, short_id};
+pub use db::{ConflictReason, MemoryConflict};
 pub use error::{CoreError, CoreResult};
 pub use models::*;
 pub use paths::{

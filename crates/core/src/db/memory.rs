@@ -48,7 +48,7 @@ fn fold_char(c: char) -> char {
     }
 }
 
-fn fold_accents_lowercase(word: &str) -> String {
+pub(crate) fn fold_accents_lowercase(word: &str) -> String {
     word.chars()
         .flat_map(char::to_lowercase)
         .map(fold_char)
@@ -306,6 +306,45 @@ impl Db {
         updated_at: DateTime<Utc>,
         created_at: Option<DateTime<Utc>>,
     ) -> CoreResult<Memory> {
+        self.upsert_memory(input, updated_at, created_at, Overwrite::Always)
+            .await?
+            .ok_or_else(|| CoreError::Validation("memory not stored".to_string()))
+    }
+
+    /// Like [`Self::save_memory_at`], but leaves a stored row with the same
+    /// topic alone (returning `None`) when it was updated after `updated_at`,
+    /// or always when `updated_at` is unknown (the row is then only inserted,
+    /// dated now). The check and the write are one statement, so a concurrent
+    /// edit is never overwritten.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the input is invalid or the memory cannot be stored.
+    pub async fn save_memory_if_newer(
+        &self,
+        input: SaveMemoryInput,
+        updated_at: Option<DateTime<Utc>>,
+        created_at: Option<DateTime<Utc>>,
+    ) -> CoreResult<Option<Memory>> {
+        match updated_at {
+            Some(at) => {
+                self.upsert_memory(input, at, created_at, Overwrite::IfNewer)
+                    .await
+            }
+            None => {
+                self.upsert_memory(input, Utc::now(), created_at, Overwrite::Never)
+                    .await
+            }
+        }
+    }
+
+    async fn upsert_memory(
+        &self,
+        input: SaveMemoryInput,
+        updated_at: DateTime<Utc>,
+        created_at: Option<DateTime<Utc>>,
+        overwrite: Overwrite,
+    ) -> CoreResult<Option<Memory>> {
         let title = text_with_limit("title", &input.title, MAX_MEMORY_TITLE_CHARS)?;
         let content = text_with_limit("content", &input.content, MAX_MEMORY_CONTENT_CHARS)?;
         let title = self.scrub_secrets(&title).await?;
@@ -336,6 +375,7 @@ impl Db {
             ON CONFLICT (project_name, topic_key) WHERE topic_key <> ''
             DO UPDATE SET kind = excluded.kind, title = excluded.title, content = excluded.content,
                           project_id = excluded.project_id, updated_at = excluded.updated_at
+            WHERE ?10 = 0 OR (?10 = 1 AND julianday(memories.updated_at) <= julianday(excluded.updated_at))
             RETURNING {MEMORY_COLUMNS}
             "
         );
@@ -349,7 +389,8 @@ impl Db {
             .bind(topic_key)
             .bind(created_at.unwrap_or(updated_at))
             .bind(updated_at)
-            .fetch_one(&self.pool)
+            .bind(overwrite as i64)
+            .fetch_optional(&self.pool)
             .await?;
         Ok(memory)
     }
@@ -676,4 +717,12 @@ mod tests {
             );
         }
     }
+}
+
+/// What an upsert does to a stored row with the same topic.
+#[derive(Clone, Copy)]
+enum Overwrite {
+    Always = 0,
+    IfNewer = 1,
+    Never = 2,
 }

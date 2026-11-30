@@ -87,6 +87,10 @@ jobs:
         run: echo "SAI_RELEASE_VERSION=${TAG#v}" >> "$GITHUB_ENV"
       - name: Build CLI and MCP
         run: cargo build --release --locked -p saispace-cli -p saispace-mcp --target ${{ matrix.target }}
+      - name: Smoke test
+        # macos-x64 is cross-compiled on the arm64 runner and runs under Rosetta.
+        shell: bash
+        run: bun scripts/smoke.ts target/${{ matrix.target }}/release
       - name: Build desktop app
         working-directory: apps/desktop
         run: |
@@ -123,6 +127,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Homebrew formula
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: bash scripts/homebrew-formula.sh "$TAG" dist > dist/saispace.rb
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS
       - uses: softprops/action-gh-release@v2

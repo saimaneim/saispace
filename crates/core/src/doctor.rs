@@ -4,6 +4,7 @@
 
 use crate::db::Db;
 use crate::error::CoreResult;
+use crate::models::MemoryScope;
 use crate::paths::vault_key_path_for;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -127,12 +128,9 @@ pub async fn run(
 
     checks.push(vault_key_check(&vault_key_path_for(db_path)));
 
-    let project = db
-        .find_project_for_path(cwd)
-        .await
-        .ok()
-        .flatten()
-        .map(|p| p.name);
+    let project = db.find_project_for_path(cwd).await.ok().flatten();
+    checks.push(conflicts_check(&db, project.as_ref().map(|p| p.id)).await);
+    let project = project.map(|p| p.name);
 
     if let Some(home) = home {
         checks.extend(integration_checks(home));
@@ -146,6 +144,28 @@ pub async fn run(
         project,
         checks,
     })
+}
+
+/// Conflicts counted at most this far: past it the number stops helping.
+const MAX_CONFLICTS_COUNTED: usize = 100;
+
+/// Contradicting memories in the current project (all of them outside one).
+/// Informational: they need a human decision, so they never make the
+/// report unhealthy.
+async fn conflicts_check(db: &Db, project_id: Option<uuid::Uuid>) -> Check {
+    let scope = project_id.map_or(MemoryScope::All, MemoryScope::Project);
+    match db.memory_conflicts(scope, MAX_CONFLICTS_COUNTED).await {
+        Ok(found) if found.is_empty() => check("conflictos de memoria", true, "ninguno"),
+        Ok(found) => check(
+            "conflictos de memoria",
+            true,
+            format!(
+                "{} pares se contradicen: revísalos con sai memory tidy",
+                found.len()
+            ),
+        ),
+        Err(err) => check("conflictos de memoria", false, err.to_string()),
+    }
 }
 
 fn vault_key_check(path: &Path) -> Check {

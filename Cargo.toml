@@ -1,10 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/mcp", "crates/rules", "crates/cli", "apps/desktop/src-tauri"]
+members = ["crates/core", "crates/mcp", "crates/rules", "crates/cli", "crates/tui", "apps/desktop/src-tauri"]
 
 [workspace.package]
 license = "MIT"
 version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/saimaneim/saispace"
+readme = "README.md"
+keywords = ["ai", "agents", "mcp", "memory", "cli"]
+categories = ["command-line-utilities", "development-tools", "database"]
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
