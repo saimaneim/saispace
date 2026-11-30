@@ -318,15 +318,15 @@ mod tests {
     #[test]
     fn a_comment_naming_the_server_is_not_a_connection() {
         let home = tempfile::tempdir().expect("tempdir");
-        let path = McpClient::Kiro.config_path(home.path());
+        let path = McpClient::Cursor.config_path(home.path());
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         std::fs::write(&path, "// saispace-mcp removed\n{\"mcpServers\": {},}\n").expect("seed");
-        assert!(!McpClient::Kiro.is_wired(home.path()));
+        assert!(!McpClient::Cursor.is_wired(home.path()));
         std::fs::write(
             &path,
             r#"{"mcpServers": {"saispace": {"command": "saispace-mcp"}}}"#,
         )
         .expect("seed");
-        assert!(McpClient::Kiro.is_wired(home.path()));
+        assert!(McpClient::Cursor.is_wired(home.path()));
     }
 }
