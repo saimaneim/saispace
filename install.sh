@@ -8,7 +8,14 @@ set -eu
 repo="saimaneim/saispace"
 bin_dir="${SAISPACE_BIN_DIR:-$HOME/.local/bin}"
 version="${SAISPACE_VERSION:-}"
-desktop_bin="${SAISPACE_DESKTOP_BIN:-saispace}"
+desktop_bin="${SAISPACE_DESKTOP_BIN:-}"
+if [ -z "$desktop_bin" ]; then
+  if [ ! -e "$bin_dir/saispace" ] && [ -e "$bin_dir/saispace-desktop" ]; then
+    desktop_bin="saispace-desktop"
+  else
+    desktop_bin="saispace"
+  fi
+fi
 case "$desktop_bin" in
   saispace|saispace-desktop) ;;
   *) echo "Unsupported desktop binary name: $desktop_bin" >&2; exit 1 ;;
