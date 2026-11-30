@@ -45,6 +45,36 @@ fn register_launcher() {
     }
 }
 
+/// Polls the shared database and tells the UI when an agent or the CLI wrote
+/// to it, so open screens refresh themselves.
+fn spawn_activity_watcher(db: Db, handle: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut last_id: Option<uuid::Uuid> = None;
+        let mut primed = false;
+        let mut interval = tokio::time::interval(Duration::from_millis(1500));
+
+        loop {
+            interval.tick().await;
+
+            let events = match db.list_activity(1).await {
+                Ok(events) => events,
+                Err(err) => {
+                    log_error("watcher list_activity", &err);
+                    continue;
+                }
+            };
+            let current_id = events.first().map(|e| e.id);
+            if current_id != last_id {
+                if primed && let Err(err) = handle.emit("saispace:activity", ()) {
+                    log_error("watcher emit saispace:activity", &err);
+                }
+                last_id = current_id;
+                primed = true;
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -61,35 +91,7 @@ pub fn run() {
 
                 app.manage(db.clone());
 
-                let db_watcher = db;
-                let watcher_handle = app_handle;
-
-                tauri::async_runtime::spawn(async move {
-                    let mut last_id: Option<uuid::Uuid> = None;
-                    let mut primed = false;
-                    let mut interval = tokio::time::interval(Duration::from_millis(1500));
-
-                    loop {
-                        interval.tick().await;
-
-                        let events = match db_watcher.list_activity(1).await {
-                            Ok(events) => events,
-                            Err(err) => {
-                                log_error("watcher list_activity", &err);
-                                continue;
-                            }
-                        };
-                        let current_id = events.first().map(|e| e.id);
-                        if current_id != last_id {
-                            if primed && let Err(err) = watcher_handle.emit("saispace:activity", ())
-                            {
-                                log_error("watcher emit saispace:activity", &err);
-                            }
-                            last_id = current_id;
-                            primed = true;
-                        }
-                    }
-                });
+                spawn_activity_watcher(db, app_handle);
 
                 Ok::<(), CommandError>(())
             })?;
