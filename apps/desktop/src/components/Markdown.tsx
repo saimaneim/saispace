@@ -16,7 +16,7 @@ const ROLE_META: Record<string, { icon: typeof Info; title: string }> = {
   what: { icon: Info, title: t("What") },
   why: { icon: MessageCircleQuestion, title: t("Why") },
   where: { icon: MapPin, title: t("Where") },
-  learned: { icon: Lightbulb, title: "Aprendido (Learned)" },
+  learned: { icon: Lightbulb, title: t("Learned") },
 };
 
 function renderInline(text: string): ReactNode[] {

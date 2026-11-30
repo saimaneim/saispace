@@ -121,7 +121,7 @@ async function invokeOrFallback<T>(
   if (fallback !== undefined) {
     return fallback;
   }
-  throw new Error(`Web environment without Tauri: command '${cmd}' is not available`);
+  throw new Error(t("Web environment without Tauri: command '{cmd}' is not available", { cmd }));
 }
 
 export const api = {

@@ -22,6 +22,7 @@ import { cn } from "../lib/utils";
 import { Logo } from "./Logo";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 import { getLang, type Lang, setLang, t } from "../lib/i18n";
+import { hasUnsaved } from "../lib/unsaved";
 
 const TAB_OPTIONS: { id: DefaultTabId; label: string; icon: typeof ListTodo }[] = [
   { id: "context", label: t("Context"), icon: FileText },
@@ -134,6 +135,12 @@ function AppearanceSection() {
   const [accent, setAccent] = useState(readAccent);
   const [defaultTab, setDefaultTab] = useState<DefaultTabId>(readDefaultTab);
   const lang = getLang();
+  const [pendingLang, setPendingLang] = useState<Lang | null>(null);
+  const chooseLang = (id: Lang) => {
+    if (id === lang) return;
+    if (hasUnsaved()) setPendingLang(id);
+    else setLang(id);
+  };
 
   const pickAccent = (value: string) => {
     const normalized = value.toLowerCase();
@@ -160,7 +167,7 @@ function AppearanceSection() {
               <button
                 key={id}
                 type="button"
-                onClick={() => id !== lang && setLang(id)}
+                onClick={() => chooseLang(id)}
                 aria-pressed={lang === id}
                 className={cn(
                   "focus-visible:ring-accent/40 flex h-8 items-center justify-center rounded-md text-xs transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
@@ -173,6 +180,29 @@ function AppearanceSection() {
               </button>
             ))}
           </div>
+          {pendingLang && (
+            <div className="bg-obsidian space-y-2.5 rounded-lg p-3" role="alert">
+              <p className="text-status-amber text-xs break-words">
+                {t("Switching language reloads the window and discards your unsaved changes.")}
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingLang(null)}
+                  className="bg-elevated text-mist hover:text-paper focus-visible:ring-accent/40 h-8 rounded-md px-3 text-xs focus:outline-none focus-visible:ring-2"
+                >
+                  {t("Cancel")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLang(pendingLang)}
+                  className="bg-coral-red/12 text-coral-red hover:bg-coral-red/20 focus-visible:ring-coral-red/40 h-8 rounded-md px-3 text-xs focus:outline-none focus-visible:ring-2"
+                >
+                  {t("Switch anyway")}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="space-y-3">

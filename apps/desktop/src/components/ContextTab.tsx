@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { t } from "../lib/i18n";
+import { setUnsaved } from "../lib/unsaved";
 
 function linkHint(file: ContextFile): string {
   if (!file.link) return "";
@@ -392,6 +393,10 @@ export function ContextTab({ project }: ContextTabProps) {
   };
 
   const hasChanges = content !== savedContent;
+  useEffect(() => {
+    setUnsaved("context-editor", hasChanges);
+    return () => setUnsaved("context-editor", false);
+  }, [hasChanges]);
   const rawCategorized = useMemo(() => categorizeContextFiles(files), [files]);
   const query = searchFilter.trim().toLowerCase();
 
@@ -782,7 +787,7 @@ export function ContextTab({ project }: ContextTabProps) {
               {t("Cancel")}
             </Button>
             <Button variant="destructive" onClick={handleDiscardAndSwitch}>
-              {t("Dismiss")}
+              {t("Discard")}
             </Button>
             <Button variant="default" onClick={handleSaveAndSwitch}>
               {t("Save and switch")}

@@ -101,3 +101,14 @@ describe("Spanish dictionary", () => {
     expect(unused).toEqual([]);
   });
 });
+
+describe("unsaved edits", () => {
+  it("tracks which screens have edits that are not saved", async () => {
+    const { hasUnsaved, setUnsaved } = await import("../lib/unsaved");
+    expect(hasUnsaved()).toBe(false);
+    setUnsaved("editor", true);
+    expect(hasUnsaved()).toBe(true);
+    setUnsaved("editor", false);
+    expect(hasUnsaved()).toBe(false);
+  });
+});
