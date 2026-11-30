@@ -1,6 +1,7 @@
 use crate::{CliError, CliResult};
 use clap::Subcommand;
-use saispace_core::db::import::EngramImportOptions;
+use saispace_core::db::import::{EngramImportOptions, ImportReport};
+use saispace_core::db::import_claude_mem::{ClaudeMemImportOptions, default_claude_mem_path};
 use saispace_core::memory_render::{
     excerpt, kind_label, render_compact_notice, render_context_within, render_memory,
 };
@@ -231,6 +232,10 @@ pub enum MemoryCommand {
     },
     #[command(about = "Import engram observations and sessions (idempotent, read-only)")]
     ImportEngram(EngramImportArgs),
+    #[command(
+        about = "Import claude-mem observations and session summaries (idempotent, read-only)"
+    )]
+    ImportClaudeMem(ClaudeMemImportArgs),
     #[command(about = "Link orphan memories to a project")]
     Link {
         project_name: String,
@@ -257,6 +262,25 @@ pub struct EngramImportArgs {
     path: Option<PathBuf>,
     #[arg(
         help = "Only the engram project with this name (case-insensitive)",
+        long
+    )]
+    project: Option<String>,
+    #[arg(help = "Compute the report without writing anything to saispace", long)]
+    dry_run: bool,
+    #[arg(help = "JSON output", long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+pub struct ClaudeMemImportArgs {
+    #[arg(
+        help = "Path to the claude-mem database (default $CLAUDE_MEM_DATA_DIR/claude-mem.db or ~/.claude-mem/claude-mem.db)",
+        long = "path",
+        visible_alias = "db"
+    )]
+    path: Option<PathBuf>,
+    #[arg(
+        help = "Only the claude-mem project with this name (case-insensitive)",
         long
     )]
     project: Option<String>,
@@ -1093,20 +1117,9 @@ async fn dupes(db: &Db, all: bool) -> CliResult<()> {
     Ok(())
 }
 
-async fn import_engram(db: &Db, args: EngramImportArgs) -> CliResult<()> {
-    let source = match args.path {
-        Some(path) => path,
-        None => std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join(".engram").join("engram.db"))
-            .ok_or_else(|| CliError::Usage("HOME is not set".to_string()))?,
-    };
-    let options = EngramImportOptions {
-        project: args.project,
-        dry_run: args.dry_run,
-    };
-    let report = db.import_engram(&source, &options).await?;
-    if args.json {
-        crate::out!("{}", serde_json::to_string_pretty(&report)?);
+fn print_import_report(report: &ImportReport, json: bool) -> CliResult<()> {
+    if json {
+        crate::out!("{}", serde_json::to_string_pretty(report)?);
         return Ok(());
     }
     if report.dry_run {
@@ -1124,6 +1137,40 @@ async fn import_engram(db: &Db, args: EngramImportArgs) -> CliResult<()> {
         }
     }
     Ok(())
+}
+
+async fn import_engram(db: &Db, args: EngramImportArgs) -> CliResult<()> {
+    let source = match args.path {
+        Some(path) => path,
+        None => std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(|h| PathBuf::from(h).join(".engram").join("engram.db"))
+            .ok_or_else(|| CliError::Usage("HOME is not set".to_string()))?,
+    };
+    let options = EngramImportOptions {
+        project: args.project,
+        dry_run: args.dry_run,
+    };
+    let report = db.import_engram(&source, &options).await?;
+    print_import_report(&report, args.json)
+}
+
+async fn import_claude_mem(db: &Db, args: ClaudeMemImportArgs) -> CliResult<()> {
+    let source = if let Some(path) = args.path {
+        path
+    } else {
+        let home = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from);
+        default_claude_mem_path(home.as_deref())
+            .ok_or_else(|| CliError::Usage("HOME is not set".to_string()))?
+    };
+    let options = ClaudeMemImportOptions {
+        project: args.project,
+        dry_run: args.dry_run,
+    };
+    let report = db.import_claude_mem(&source, &options).await?;
+    print_import_report(&report, args.json)
 }
 
 /// Sets (`Some`) or clears (`None`) a memory's expiry and prints it.
@@ -1290,6 +1337,7 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             json,
         } => tidy(&db, apply, days, all, json).await?,
         MemoryCommand::ImportEngram(args) => import_engram(&db, args).await?,
+        MemoryCommand::ImportClaudeMem(args) => import_claude_mem(&db, args).await?,
         MemoryCommand::Orphans => list_orphans(&db).await?,
         MemoryCommand::Link { project_name, path } => {
             link_orphans(&db, &project_name, path).await?;

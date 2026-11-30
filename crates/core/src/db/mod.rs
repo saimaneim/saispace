@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub mod activity;
 pub mod goal;
 pub mod import;
+pub mod import_claude_mem;
 pub mod kpi;
 pub mod memory;
 pub mod memory_conflicts;

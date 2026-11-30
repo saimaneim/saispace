@@ -26,7 +26,7 @@ The database lives at `~/.local/share/saispace/saispace.db` (override with `SAIS
 | Cloud | none: no account, no server, one local SQLite file |
 | Privacy | credentials scrubbed before storing; ChaCha20-Poly1305 vault for keys |
 | Front ends | MCP server, `sai` CLI and desktop app over the same database |
-| Migration | `sai memory import-engram` (alias `sai import engram`) keeps topics and dates |
+| Migration | `sai import engram` and `sai import claude-mem` keep topics and dates |
 
 Figures from `sai bench` on commit `9c58f5e`; run it yourself, it never touches your database.
 
@@ -136,6 +136,8 @@ $ sai memory save --personal …   # personal note: never exported
 $ sai memory tidy [--apply] # merge look-alikes, archive surplus sessions, attach orphans
 $ sai memory purge <id> --yes    # irreversible, trace-free delete
 $ sai sync export | import  # share project memories through .saispace/sync/ (no personal notes, no secrets)
+$ sai import engram         # migrate memories and sessions from Engram (read-only)
+$ sai import claude-mem     # migrate observations and summaries from claude-mem (read-only)
 $ sai export obsidian --out ~/vault   # notes with [[wikilinks]] from the memory graph
 ```
 
