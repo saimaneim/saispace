@@ -59,6 +59,7 @@ impl Home {
             .current_dir(self.path())
             .env("HOME", self.path())
             .env("XDG_CONFIG_HOME", self.path().join(".config"))
+            .env("APPDATA", self.path().join("AppData/Roaming"))
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env("SAISPACE_DB_PATH", self.path().join("db/s.db"))

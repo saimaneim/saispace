@@ -363,11 +363,22 @@ fn emptied_cursor_dir(repo: &Path) -> Option<PathBuf> {
     })
 }
 
+/// Whether `file` or a directory between it and `repo` is a symlink, so
+/// writing there could land outside the checkout.
+fn links_out_of_repo(repo: &Path, file: &Path) -> bool {
+    file.ancestors()
+        .take_while(|path| *path != repo)
+        .any(|path| fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()))
+}
+
 /// Writes (or with `workflow = None` removes) `.cursor/rules/saispace.mdc`
 /// in `repo`. A file there that saispace did not write is left alone, and
 /// text the user added around the block survives both install and removal.
 fn plan_cursor(repo: &Path, workflow: Option<&str>) -> CliResult<(Outcome, Vec<Step>)> {
     let file = repo.join(CURSOR_RULE);
+    if links_out_of_repo(repo, &file) {
+        return Ok((Outcome::Foreign, Vec::new()));
+    }
     let current = read_or_empty(&file)?;
     let ours = current.contains(WORKFLOW_START);
     if file.exists() && !ours {
@@ -680,5 +691,19 @@ mod tests {
             Outcome::Removed
         );
         assert!(!file.exists(), "a file that only held the block goes away");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cursor_rules_behind_a_symlink_are_left_alone() {
+        let repo = tempfile::tempdir().expect("repo");
+        let outside = tempfile::tempdir().expect("outside");
+        fs::create_dir_all(repo.path().join(".cursor")).expect("dir");
+        std::os::unix::fs::symlink(outside.path(), repo.path().join(".cursor/rules"))
+            .expect("symlink");
+        let (outcome, steps) = plan_cursor(repo.path(), Some("- flujo")).expect("plan");
+        assert_eq!(outcome, Outcome::Foreign);
+        assert!(steps.is_empty());
+        assert!(!outside.path().join("saispace.mdc").exists());
     }
 }
