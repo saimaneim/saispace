@@ -31,14 +31,17 @@ jobs:
         with:
           filters: |
             tauri:
+              - '.github/workflows/ci.yml'
               - 'apps/desktop/src-tauri/**'
               - 'crates/core/**'
               - 'Cargo.lock'
               - 'Cargo.toml'
             frontend:
+              - '.github/workflows/ci.yml'
               - 'apps/desktop/*'
               - 'apps/desktop/!(src-tauri)/**'
             plugins:
+              - '.github/workflows/ci.yml'
               - 'integrations/**'
 
   rust:
