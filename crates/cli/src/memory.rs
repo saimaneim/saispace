@@ -16,56 +16,56 @@ use uuid::Uuid;
 
 #[derive(Subcommand)]
 pub enum MemoryCommand {
-    #[command(about = "Guarda o actualiza (mismo --topic) una memoria del proyecto actual")]
+    #[command(about = "Save or update (same --topic) a memory of the current project")]
     Save {
-        #[arg(help = "Título de la memoria", long)]
+        #[arg(help = "Memory title", long)]
         title: String,
-        #[arg(help = "Contenido; usa \"-\" para leerlo de stdin", long)]
+        #[arg(help = "Content; use \"-\" to read it from stdin", long)]
         content: String,
         #[arg(
-            help = "Tipo: decision, architecture, bugfix, pattern, config, discovery, preference, session_summary, note",
+            help = "Kind: decision, architecture, bugfix, pattern, config, discovery, preference, session_summary, note",
             long,
             default_value = "note"
         )]
         kind: String,
-        #[arg(help = "Tema para agrupar o actualizar la memoria", long)]
+        #[arg(help = "Topic that groups or updates the memory", long)]
         topic: Option<String>,
-        #[arg(help = "Memoria global, no ligada al proyecto", long)]
+        #[arg(help = "Global memory, not tied to the project", long)]
         global: bool,
         #[arg(
-            help = "Disparador que la recuerda sola: texto del error (\"exit code 144\") o env:t3code / env:opencode. Repetible",
+            help = "Trigger that recalls it on its own: the error text (\"exit code 144\") or env:t3code / env:opencode. Repeatable",
             long = "trigger"
         )]
         triggers: Vec<String>,
         #[arg(
-            help = "Caduca en esta fecha o plazo (2026-12-01, 2026-12-01T10:00:00Z, 6h, 3d): hechos temporales como una cuota agotada",
+            help = "Expires at this date or after this delay (2026-12-01, 2026-12-01T10:00:00Z, 6h, 3d): temporary facts such as a spent quota",
             long
         )]
         until: Option<String>,
-        #[arg(help = "Nota personal: no se comparte con `sai sync export`", long)]
+        #[arg(help = "Personal note: never shared by `sai sync export`", long)]
         personal: bool,
     },
-    #[command(about = "Lista memorias recientes del proyecto y globales")]
+    #[command(about = "List recent project and global memories")]
     List {
         #[arg(
-            help = "Filtra por tipo (decision, architecture, bugfix, pattern, config, discovery, preference, session_summary, note)",
+            help = "Filter by kind (decision, architecture, bugfix, pattern, config, discovery, preference, session_summary, note)",
             long
         )]
         kind: Option<String>,
-        #[arg(help = "Muestra memorias de todos los proyectos", long)]
+        #[arg(help = "Show memories of every project", long)]
         all: bool,
-        #[arg(help = "Límite de memorias a mostrar", long, default_value_t = 50)]
+        #[arg(help = "Maximum memories to show", long, default_value_t = 50)]
         limit: i64,
-        #[arg(help = "Salida en formato JSON", long)]
+        #[arg(help = "JSON output", long)]
         json: bool,
     },
-    #[command(about = "Edita una memoria existente")]
+    #[command(about = "Edit an existing memory")]
     Edit {
-        #[arg(help = "Id de la memoria (completo o los 8 últimos dígitos)")]
+        #[arg(help = "Memory id (full or the last 8 digits)")]
         id: String,
         #[arg(long)]
         title: Option<String>,
-        #[arg(help = "Contenido; usa \"-\" para leerlo de stdin")]
+        #[arg(help = "Content; use \"-\" to read it from stdin")]
         #[arg(long)]
         content: Option<String>,
         #[arg(
@@ -76,199 +76,193 @@ pub enum MemoryCommand {
         #[arg(long)]
         topic: Option<String>,
         #[arg(
-            help = "Reemplaza los disparadores (texto de error o env:<host>). Repetible",
+            help = "Replace the triggers (error text or env:<host>). Repeatable",
             long = "trigger"
         )]
         triggers: Vec<String>,
-        #[arg(
-            help = "Quita todos los disparadores",
-            long,
-            conflicts_with = "triggers"
-        )]
+        #[arg(help = "Remove every trigger", long, conflicts_with = "triggers")]
         no_triggers: bool,
         #[arg(
-            help = "Caduca en esta fecha o plazo (2026-12-01, 2026-12-01T10:00:00Z, 6h, 3d): hechos temporales como una cuota agotada",
+            help = "Expires at this date or after this delay (2026-12-01, 2026-12-01T10:00:00Z, 6h, 3d): temporary facts such as a spent quota",
             long
         )]
         until: Option<String>,
-        #[arg(help = "Quita la caducidad", long, conflicts_with = "until")]
+        #[arg(help = "Remove the expiry", long, conflicts_with = "until")]
         no_until: bool,
-        #[arg(help = "Márcala como personal (no se exporta)", long)]
+        #[arg(help = "Mark it as personal (not exported)", long)]
         personal: bool,
         #[arg(
-            help = "Márcala como del proyecto (se exporta)",
+            help = "Mark it as project memory (exported)",
             long,
             conflicts_with = "personal"
         )]
         shared: bool,
     },
-    #[command(about = "Búsqueda FTS5 en memorias, notas, tareas y reglas")]
+    #[command(about = "FTS5 search over memories, notes, tasks and rules")]
     Search {
-        #[arg(help = "Texto de búsqueda")]
+        #[arg(help = "Search text")]
         query: String,
-        #[arg(help = "Busca en todos los proyectos", long)]
+        #[arg(help = "Search every project", long)]
         all: bool,
-        #[arg(help = "Límite de resultados", long, default_value_t = 10)]
+        #[arg(help = "Maximum results", long, default_value_t = 10)]
         limit: i64,
-        #[arg(help = "Salida en formato JSON", long)]
+        #[arg(help = "JSON output", long)]
         json: bool,
     },
-    #[command(about = "Índice de memorias del proyecto actual (para el inicio de sesión)")]
+    #[command(about = "Memory index of the current project (for session start)")]
     Context {
-        #[arg(help = "Límite de memorias en el índice", long, default_value_t = 12)]
+        #[arg(help = "Maximum memories in the index", long, default_value_t = 12)]
         limit: i64,
-        #[arg(help = "Salida en formato JSON", long)]
+        #[arg(help = "JSON output", long)]
         json: bool,
         #[arg(
-            help = "Origen de la sesión (startup, resume, clear, compact)",
+            help = "Session origin (startup, resume, clear, compact)",
             long,
             value_parser = ["startup", "resume", "clear", "compact"]
         )]
         source: Option<String>,
         #[arg(
-            help = "Tamaño máximo en bytes (por defecto SAISPACE_CONTEXT_BYTES u 8000)",
+            help = "Maximum size in bytes (default SAISPACE_CONTEXT_BYTES or 8000)",
             long
         )]
         max_bytes: Option<usize>,
     },
-    #[command(about = "Contenido completo de una memoria")]
+    #[command(about = "Full content of a memory")]
     Get {
-        #[arg(help = "Id de la memoria (completo o los 8 últimos dígitos)")]
+        #[arg(help = "Memory id (full or the last 8 digits)")]
         id: String,
-        #[arg(help = "Salida en formato JSON", long)]
+        #[arg(help = "JSON output", long)]
         json: bool,
     },
-    #[command(about = "Fija una memoria")]
+    #[command(about = "Pin a memory")]
     Pin { id: String },
-    #[command(about = "Desfija una memoria")]
+    #[command(about = "Unpin a memory")]
     Unpin { id: String },
-    #[command(about = "Elimina una memoria", visible_alias = "delete")]
+    #[command(about = "Delete a memory", visible_alias = "delete")]
     Rm {
-        #[arg(help = "Id de la memoria a eliminar")]
+        #[arg(help = "Id of the memory to delete")]
         id: String,
     },
     #[command(
-        about = "Borra una memoria sin dejar rastro (índice, enlaces, actividad y páginas libres). Irreversible"
+        about = "Delete a memory without a trace (index, links, activity and free pages). Irreversible"
     )]
     Purge {
-        #[arg(help = "Id de la memoria a purgar")]
+        #[arg(help = "Id of the memory to purge")]
         id: String,
-        #[arg(help = "Confirma el borrado irreversible", long)]
+        #[arg(help = "Confirm the irreversible delete", long)]
         yes: bool,
     },
-    #[command(about = "Enlaza dos memorias (relacionada, depende de)")]
+    #[command(about = "Link two memories (related, depends on)")]
     Connect {
-        #[arg(help = "Memoria origen")]
+        #[arg(help = "Source memory")]
         from: String,
-        #[arg(help = "Memoria destino")]
+        #[arg(help = "Target memory")]
         to: String,
         #[arg(
-            help = "Relación: related, depends_on",
+            help = "Relation: related, depends_on",
             long,
             default_value = "related"
         )]
         relation: String,
     },
-    #[command(about = "Quita los enlaces entre dos memorias")]
+    #[command(about = "Remove the links between two memories")]
     Disconnect { a: String, b: String },
     #[command(
-        about = "Une varias memorias en una: la superviviente recibe el texto nuevo y las demás quedan archivadas"
+        about = "Merge several memories into one: the survivor gets the new text and the rest are archived"
     )]
     Merge {
-        #[arg(help = "Ids de las memorias a unir (2 o más)", num_args = 2.., required = true)]
+        #[arg(help = "Ids of the memories to merge (2 or more)", num_args = 2.., required = true)]
         ids: Vec<String>,
-        #[arg(help = "Título de la memoria unida", long)]
+        #[arg(help = "Title of the merged memory", long)]
         title: String,
-        #[arg(help = "Contenido unido; usa \"-\" para leerlo de stdin", long)]
+        #[arg(help = "Merged content; use \"-\" to read it from stdin", long)]
         content: String,
-        #[arg(help = "Tipo (por defecto, el de la superviviente)", long)]
+        #[arg(help = "Kind (default: the survivor's)", long)]
         kind: Option<String>,
-        #[arg(help = "Tema (por defecto, el que ya tuviera alguna)", long)]
+        #[arg(help = "Topic (default: the one any of them already had)", long)]
         topic: Option<String>,
     },
-    #[command(about = "Detecta posibles memorias duplicadas")]
+    #[command(about = "Find likely duplicate memories")]
     Dupes {
-        #[arg(help = "Busca en todos los proyectos")]
+        #[arg(help = "Search every project")]
         #[arg(long)]
         all: bool,
     },
-    #[command(about = "Revisa memorias sin uso y resúmenes de sesión sobrantes")]
+    #[command(about = "Review unused memories and surplus session summaries")]
     Stale {
         #[arg(
-            help = "Días sin uso ni edición para marcar una memoria",
+            help = "Days without use or edit before a memory is flagged",
             long,
             default_value_t = 60
         )]
         days: i64,
         #[arg(
-            help = "Resúmenes de sesión a conservar por proyecto",
+            help = "Session summaries to keep per project",
             long,
             default_value_t = 3
         )]
         keep_sessions: i64,
-        #[arg(help = "Revisa todos los proyectos", long)]
+        #[arg(help = "Review every project", long)]
         all: bool,
-        #[arg(help = "Salida en formato JSON", long)]
+        #[arg(help = "JSON output", long)]
         json: bool,
-        #[arg(help = "Elimina solo los resúmenes de sesión sobrantes", long)]
+        #[arg(help = "Delete only the surplus session summaries", long)]
         prune_sessions: bool,
     },
     #[command(
-        about = "Pasada de mantenimiento: parecidas, contradicciones, sin uso, sesiones sobrantes y huérfanas. Sin --apply solo muestra el plan"
+        about = "Maintenance pass: look-alikes, contradictions, unused, surplus sessions and orphans. Without --apply it only shows the plan"
     )]
     Tidy {
         #[arg(
-            help = "Aplica el plan: fusiona parecidas, archiva sesiones y enlaza huérfanas",
+            help = "Apply the plan: merge look-alikes, archive sessions and link orphans",
             long
         )]
         apply: bool,
         #[arg(
-            help = "Días sin uso para listar una memoria",
+            help = "Days without use before a memory is listed",
             long,
             default_value_t = 60
         )]
         days: i64,
-        #[arg(help = "Revisa todos los proyectos", long)]
+        #[arg(help = "Review every project", long)]
         all: bool,
-        #[arg(help = "Salida en formato JSON", long)]
+        #[arg(help = "JSON output", long)]
         json: bool,
     },
-    #[command(about = "Importa las observaciones y sesiones de engram (idempotente, solo lectura)")]
+    #[command(about = "Import engram observations and sessions (idempotent, read-only)")]
     ImportEngram(EngramImportArgs),
-    #[command(about = "Vincula memorias huérfanas a un proyecto")]
+    #[command(about = "Link orphan memories to a project")]
     Link {
         project_name: String,
         #[arg(long)]
         path: Option<PathBuf>,
     },
-    #[command(about = "Lista grupos de memorias sin proyecto")]
+    #[command(about = "List groups of memories without a project")]
     Orphans,
-    #[command(
-        about = "Normaliza los topic_key guardados a la convención actual (migración de datos)"
-    )]
+    #[command(about = "Normalize stored topic_keys to the current convention (data migration)")]
     NormalizeTopics,
-    #[command(about = "Enlaza las memorias existentes que se mencionan entre sí (por id o tema)")]
+    #[command(about = "Link existing memories that mention each other (by id or topic)")]
     Relink,
-    #[command(about = "Hook para detectar correcciones y recordar guardar lecciones en memoria")]
+    #[command(about = "Hook that spots corrections and reminds the agent to save lessons")]
     Nudge,
 }
 
 #[derive(clap::Args)]
 pub struct EngramImportArgs {
     #[arg(
-        help = "Ruta a la base de datos de engram (por defecto ~/.engram/engram.db)",
+        help = "Path to the engram database (default ~/.engram/engram.db)",
         long = "path",
         visible_alias = "db"
     )]
     path: Option<PathBuf>,
     #[arg(
-        help = "Solo el proyecto de engram con este nombre (sin distinguir mayúsculas)",
+        help = "Only the engram project with this name (case-insensitive)",
         long
     )]
     project: Option<String>,
-    #[arg(help = "Calcula el informe sin escribir nada en saispace", long)]
+    #[arg(help = "Compute the report without writing anything to saispace", long)]
     dry_run: bool,
-    #[arg(help = "Salida en formato JSON", long)]
+    #[arg(help = "JSON output", long)]
     json: bool,
 }
 
@@ -388,7 +382,7 @@ async fn save(
         let project = current_project(db, true).await?;
         if project.is_none() {
             return Err(CliError::Usage(
-                "este directorio no es un proyecto (¿$HOME o ~/Dev?): entra en la carpeta del proyecto o usa --global para conocimiento entre proyectos".to_string(),
+                "this directory is not a project ($HOME or ~/Dev?): cd into the project folder or use --global for cross-project knowledge".to_string(),
             ));
         }
         project
@@ -420,7 +414,7 @@ async fn save(
     print_memory_line(&saved);
     if !triggers.is_empty() {
         let set = db.set_memory_triggers(saved.id, triggers).await?;
-        crate::out!("disparadores: {}", set.join(" · "));
+        crate::out!("triggers: {}", set.join(" · "));
     }
     let linked: Vec<String> = db
         .memory_links(saved.id)
@@ -430,12 +424,12 @@ async fn save(
         .map(|l| format!("{} {}", short_id(l.id), l.title))
         .collect();
     if !linked.is_empty() {
-        crate::out!("enlazada con: {}", linked.join(" · "));
+        crate::out!("linked with: {}", linked.join(" · "));
     }
     let similar = db.similar_memories(&saved, 3).await?;
     if !similar.is_empty() {
         crate::out!(
-            "parecidas (actualiza con el mismo --topic o únelas con `sai memory merge <id> <id>`):"
+            "look-alikes (update with the same --topic or merge them with `sai memory merge <id> <id>`):"
         );
         for s in &similar {
             // Reusing a topic only updates within the same scope: a global
@@ -444,7 +438,7 @@ async fn save(
                 crate::out!("  {}  {}", short_id(s.hit.id), s.hit.title);
             } else {
                 crate::out!(
-                    "  {}  {}  (usa --topic {} para actualizarla)",
+                    "  {}  {}  (use --topic {} to update it)",
                     short_id(s.hit.id),
                     s.hit.title,
                     s.topic_key
@@ -481,15 +475,15 @@ async fn list(db: &Db, kind: Option<String>, all: bool, limit: i64, json: bool) 
         return Ok(());
     }
     if memories.is_empty() {
-        crate::out!("Sin memorias.");
+        crate::out!("No memories.");
         return Ok(());
     }
     let header = if all {
-        format!("# Memorias de todos los proyectos · {}", memories.len())
+        format!("# Memories of every project · {}", memories.len())
     } else if let Some(p) = &project {
-        format!("# Memorias de {} · {}", p.name, memories.len())
+        format!("# {} memories · {}", p.name, memories.len())
     } else {
-        format!("# Memorias globales · {}", memories.len())
+        format!("# Global memories · {}", memories.len())
     };
     crate::out!("{header}");
     let mut groups: Vec<(MemoryKind, Vec<&Memory>)> = Vec::new();
@@ -511,7 +505,7 @@ async fn list(db: &Db, kind: Option<String>, all: bool, limit: i64, json: bool) 
 
 async fn touch_memories_or_warn(db: &Db, ids: &[Uuid]) {
     if let Err(err) = db.touch_memories(ids).await {
-        eprintln!("aviso: no se pudo actualizar el uso de memoria: {err}");
+        eprintln!("warning: could not update memory usage: {err}");
     }
 }
 
@@ -548,7 +542,7 @@ async fn search(db: &Db, query: &str, all: bool, limit: i64, json: bool) -> CliR
             );
         }
         if hits.is_empty() {
-            crate::out!("sin resultados");
+            crate::out!("no results");
         }
     }
     Ok(())
@@ -597,7 +591,7 @@ async fn merge(
     .await?;
     print_memory_line(&merged);
     crate::out!(
-        "archivadas en ella: {}",
+        "archived into it: {}",
         ids.iter()
             .filter(|id| **id != merged.id)
             .map(|id| short_id(*id))
@@ -633,11 +627,11 @@ async fn tidy(db: &Db, apply: bool, days: i64, all: bool, json: bool) -> CliResu
         return Ok(());
     }
     if plan.is_empty() {
-        crate::out!("todo en orden");
+        crate::out!("all good");
         return Ok(());
     }
     if !plan.duplicates.is_empty() {
-        crate::out!("# Parecidas, se fusionan · {}", plan.duplicates.len());
+        crate::out!("# Look-alikes, merged · {}", plan.duplicates.len());
         for pair in &plan.duplicates {
             crate::out!(
                 "- {} {} ≈ {} {}",
@@ -650,7 +644,7 @@ async fn tidy(db: &Db, apply: bool, days: i64, all: bool, json: bool) -> CliResu
     }
     if !plan.conflicts.is_empty() {
         crate::out!(
-            "# Se contradicen, decide cuál vale con la herramienta MCP resolve_conflict · {}",
+            "# Contradictions, pick the valid one with the MCP tool resolve_conflict · {}",
             plan.conflicts.len()
         );
         for conflict in &plan.conflicts {
@@ -666,7 +660,7 @@ async fn tidy(db: &Db, apply: bool, days: i64, all: bool, json: bool) -> CliResu
     }
     if !plan.surplus_sessions.is_empty() {
         crate::out!(
-            "# Resúmenes de sesión sobrantes, se archivan · {}",
+            "# Surplus session summaries, archived · {}",
             plan.surplus_sessions.len()
         );
         for m in &plan.surplus_sessions {
@@ -674,7 +668,7 @@ async fn tidy(db: &Db, apply: bool, days: i64, all: bool, json: bool) -> CliResu
         }
     }
     if !plan.orphans.is_empty() {
-        crate::out!("# Huérfanas con proyecto, se enlazan");
+        crate::out!("# Orphans with a project, linked");
         for (group, project) in &plan.orphans {
             crate::out!(
                 "- {} ({}) → {}",
@@ -686,7 +680,7 @@ async fn tidy(db: &Db, apply: bool, days: i64, all: bool, json: bool) -> CliResu
     }
     if !plan.stale.is_empty() {
         crate::out!(
-            "# Sin uso en {days} días, solo para revisar · {}",
+            "# Unused for {days} days, review only · {}",
             plan.stale.len()
         );
         for m in &plan.stale {
@@ -695,13 +689,13 @@ async fn tidy(db: &Db, apply: bool, days: i64, all: bool, json: bool) -> CliResu
     }
     if let Some(r) = result {
         crate::out!(
-            "\nhecho: {} fusionadas, {} sesiones archivadas, {} huérfanas enlazadas",
+            "\ndone: {} merged, {} sessions archived, {} orphans linked",
             r.merged,
             r.archived_sessions,
             r.attached_orphans
         );
     } else {
-        crate::out!("\nNada cambiado. Aplica con: sai memory tidy --apply");
+        crate::out!("\nNothing changed. Apply with: sai memory tidy --apply");
     }
     Ok(())
 }
@@ -709,7 +703,7 @@ async fn tidy(db: &Db, apply: bool, days: i64, all: bool, json: bool) -> CliResu
 async fn rm(db: &Db, id: Uuid) -> CliResult<()> {
     let memory = db.get_memory(id).await?;
     db.delete_memory(id).await?;
-    crate::out!("eliminada {}  {}", short_id(memory.id), memory.title);
+    crate::out!("deleted {}  {}", short_id(memory.id), memory.title);
     Ok(())
 }
 
@@ -740,7 +734,7 @@ async fn stale(
             })
             .await?;
             if !json {
-                crate::out!("eliminada {}  {}", m.id, m.title);
+                crate::out!("deleted {}  {}", m.id, m.title);
             }
         }
         report.surplus_sessions.clear();
@@ -750,24 +744,24 @@ async fn stale(
         return Ok(());
     }
     if report.stale.is_empty() && report.surplus_sessions.is_empty() {
-        crate::out!("nada que revisar");
+        crate::out!("nothing to review");
         return Ok(());
     }
-    crate::out!("# Sin uso en {days} días · {}", report.stale.len());
+    crate::out!("# Unused for {days} days · {}", report.stale.len());
     if report.stale.is_empty() {
-        crate::out!("ninguna");
+        crate::out!("none");
     } else {
         for m in &report.stale {
             print_memory_line(m);
         }
-        crate::out!("revísala con `sai memory get <id>` o elimínala con `sai memory rm <id>`");
+        crate::out!("review it with `sai memory get <id>` or delete it with `sai memory rm <id>`");
     }
     crate::out!(
-        "\n# Resúmenes de sesión sobrantes · {}",
+        "\n# Surplus session summaries · {}",
         report.surplus_sessions.len()
     );
     if report.surplus_sessions.is_empty() {
-        crate::out!("ninguno");
+        crate::out!("none");
     } else {
         for m in &report.surplus_sessions {
             print_memory_line(m);
@@ -788,7 +782,7 @@ async fn edit(
     let fields_changed = title.is_some() || content.is_some() || kind.is_some() || topic.is_some();
     if !fields_changed && triggers.is_none() {
         return Err(CliError::Usage(
-            "indica al menos un campo a modificar (--title, --content, --kind, --topic, --trigger, --no-triggers)"
+            "pass at least one field to change (--title, --content, --kind, --topic, --trigger, --no-triggers)"
                 .to_string(),
         ));
     }
@@ -801,9 +795,9 @@ async fn edit(
             let set = db.set_memory_triggers(id, list).await?;
             print_memory_line(&memory);
             crate::out!(
-                "disparadores: {}",
+                "triggers: {}",
                 if set.is_empty() {
-                    "ninguno".to_string()
+                    "none".to_string()
                 } else {
                     set.join(" · ")
                 }
@@ -847,9 +841,9 @@ async fn edit(
     if let Some(list) = triggers {
         let set = db.set_memory_triggers(id, list).await?;
         crate::out!(
-            "disparadores: {}",
+            "triggers: {}",
             if set.is_empty() {
-                "ninguno".to_string()
+                "none".to_string()
             } else {
                 set.join(" · ")
             }
@@ -861,14 +855,14 @@ async fn edit(
 async fn list_orphans(db: &Db) -> CliResult<()> {
     let groups = db.orphan_memory_groups().await?;
     if groups.is_empty() {
-        crate::out!("sin memorias huérfanas");
+        crate::out!("no orphan memories");
     } else {
         for g in &groups {
             crate::out!(
                 "{}  ({} {})  {}",
                 g.project_name,
                 g.count,
-                if g.count == 1 { "memoria" } else { "memorias" },
+                if g.count == 1 { "memory" } else { "memories" },
                 g.last_updated.format("%Y-%m-%d %H:%M")
             );
         }
@@ -884,7 +878,7 @@ async fn link_orphans(db: &Db, project_name: &str, path: Option<PathBuf>) -> Cli
     let target = target.canonicalize().unwrap_or(target);
     let project = db.project_for_path(&target, true).await?.ok_or_else(|| {
         CliError::Usage(
-            "este directorio no es un proyecto: no se pudo resolver ni registrar".to_string(),
+            "this directory is not a project: it could not be resolved or registered".to_string(),
         )
     })?;
     let linked = db.link_orphans_to_project(project_name, project.id).await?;
@@ -900,7 +894,7 @@ async fn link_orphans(db: &Db, project_name: &str, path: Option<PathBuf>) -> Cli
         })),
     })
     .await?;
-    crate::out!("{linked} memorias vinculadas a {}", project.name);
+    crate::out!("{linked} memories linked to {}", project.name);
     Ok(())
 }
 
@@ -917,7 +911,7 @@ async fn set_pinned(db: &Db, id: Uuid, pinned: bool) -> CliResult<()> {
     .await?;
     crate::out!(
         "{} {}",
-        if pinned { "fijada" } else { "desfijada" },
+        if pinned { "pinned" } else { "unpinned" },
         short_id(id)
     );
     Ok(())
@@ -1053,7 +1047,7 @@ async fn get(db: &Db, id: &str, json: bool) -> CliResult<()> {
     } else {
         crate::out!("{}", render_memory(&memory, &links).trim_end());
         if !triggers.is_empty() {
-            crate::out!("\nDisparadores: {}", triggers.join(" · "));
+            crate::out!("\nTriggers: {}", triggers.join(" · "));
         }
     }
     Ok(())
@@ -1064,7 +1058,7 @@ async fn connect(db: &Db, from: &str, to: &str, relation: &str) -> CliResult<()>
         .filter(|r| *r != MemoryRelation::Supersedes)
         .ok_or_else(|| {
             CliError::Usage(format!(
-                "relación '{relation}' no válida: usa related o depends_on (merge crea supersedes)"
+                "invalid relation '{relation}': use related or depends_on (merge creates supersedes)"
             ))
         })?;
     let from = db.resolve_memory_id(from).await?;
@@ -1072,11 +1066,7 @@ async fn connect(db: &Db, from: &str, to: &str, relation: &str) -> CliResult<()>
     let added = db.link_memories(from, to, relation).await?;
     crate::out!(
         "{} {} → {} ({})",
-        if added {
-            "enlazadas"
-        } else {
-            "ya estaban enlazadas"
-        },
+        if added { "linked" } else { "already linked" },
         short_id(from),
         short_id(to),
         relation.as_str()
@@ -1092,13 +1082,13 @@ async fn dupes(db: &Db, all: bool) -> CliResult<()> {
     };
     let pairs = db.duplicate_pairs(scope, 50).await?;
     if pairs.is_empty() {
-        crate::out!("sin duplicados");
+        crate::out!("no duplicates");
     } else {
         for pair in &pairs {
             crate::out!("{}  {}", short_id(pair.a.id), pair.a.title);
             crate::out!("  ≈ {}  {}", short_id(pair.b.id), pair.b.title);
         }
-        crate::out!("únelas con `sai memory merge <id> <id> --title … --content -`");
+        crate::out!("merge them with `sai memory merge <id> <id> --title … --content -`");
     }
     Ok(())
 }
@@ -1120,15 +1110,15 @@ async fn import_engram(db: &Db, args: EngramImportArgs) -> CliResult<()> {
         return Ok(());
     }
     if report.dry_run {
-        crate::out!("simulación: no se ha escrito nada");
+        crate::out!("dry run: nothing was written");
     }
-    crate::out!("leídas: {}", report.read);
-    crate::out!("importadas: {}", report.imported);
-    crate::out!("omitidas: {} (sin cambios)", report.omitted);
-    crate::out!("redactadas: {} (secretos)", report.redacted);
-    crate::out!("vinculadas a proyectos: {}", report.linked_to_projects);
+    crate::out!("read: {}", report.read);
+    crate::out!("imported: {}", report.imported);
+    crate::out!("skipped: {} (unchanged)", report.omitted);
+    crate::out!("redacted: {} (secrets)", report.redacted);
+    crate::out!("linked to projects: {}", report.linked_to_projects);
     if !report.skipped.is_empty() {
-        crate::out!("descartadas: {}", report.skipped.len());
+        crate::out!("discarded: {}", report.skipped.len());
         for reason in &report.skipped {
             crate::out!("  {reason}");
         }
@@ -1143,9 +1133,9 @@ async fn set_until(db: &Db, id: Uuid, until: Option<&str>) -> CliResult<()> {
         .transpose()?;
     db.set_memory_expiry(id, at).await?;
     crate::out!(
-        "caduca: {}",
+        "expires: {}",
         at.map_or_else(
-            || "nunca".to_string(),
+            || "never".to_string(),
             |at| at.format("%Y-%m-%d %H:%M UTC").to_string()
         )
     );
@@ -1250,16 +1240,16 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             let memory = db.get_memory(id).await?;
             if !yes {
                 return Err(CliError::Usage(format!(
-                    "purgar {} «{}» es irreversible: repite con --yes",
+                    "purging {} «{}» is irreversible: repeat with --yes",
                     short_id(id),
                     memory.title
                 )));
             }
             let report = db.purge_memory(id).await?;
-            crate::out!("purgada {} ({} memorias)", short_id(id), report.purged);
+            crate::out!("purged {} ({} memories)", short_id(id), report.purged);
             if !report.wal_clean {
                 crate::out!(
-                    "la app u otro proceso tiene la base abierta: los restos salen del WAL al cerrarlo"
+                    "the app or another process has the database open: leftovers leave the WAL when it closes"
                 );
             }
         }
@@ -1276,7 +1266,7 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             let a = db.resolve_memory_id(&a).await?;
             let b = db.resolve_memory_id(&b).await?;
             let removed = db.unlink_memories(a, b).await?;
-            crate::out!("{removed} enlaces quitados");
+            crate::out!("{removed} links removed");
         }
         MemoryCommand::Merge {
             ids,
@@ -1306,11 +1296,11 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
         }
         MemoryCommand::Relink => {
             let added = db.relink_all().await?;
-            crate::out!("{added} enlaces nuevos");
+            crate::out!("{added} new links");
         }
         MemoryCommand::NormalizeTopics => {
             let changed = db.normalize_existing_topic_keys().await?;
-            crate::out!("{changed} claves de tema normalizadas");
+            crate::out!("{changed} topic keys normalized");
         }
         MemoryCommand::Nudge => {}
     }

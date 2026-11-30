@@ -68,7 +68,7 @@ class Smoke {
 		const { stdout } = this.expectSuccess("sai --version", this.run(this.sai, ["--version"], this.project));
 		const expected = process.env.SAI_RELEASE_VERSION?.trim();
 		if (expected && !stdout.split(/\s+/).includes(expected)) {
-			fail(`sai --version devolvió "${stdout.trim()}", se esperaba ${expected}`);
+			fail(`sai --version returned "${stdout.trim()}", expected ${expected}`);
 		}
 	}
 
@@ -83,7 +83,7 @@ class Smoke {
 		try {
 			JSON.parse(result.stdout);
 		} catch {
-			fail(`sai doctor --json no devolvió JSON válido:\n${result.stdout}`);
+			fail(`sai doctor --json did not return valid JSON:\n${result.stdout}`);
 		}
 	}
 
@@ -99,11 +99,11 @@ class Smoke {
 				capabilities: {},
 				clientInfo: { name: "saispace-smoke", version: "0" },
 			});
-			if (init.error || !init.result) fail(`initialize falló: ${JSON.stringify(init)}`);
+			if (init.error || !init.result) fail(`initialize failed: ${JSON.stringify(init)}`);
 			session.notify("notifications/initialized");
 			const list = await session.request("tools/list", {});
 			const listed = new Set((list.result?.tools ?? []).map((t) => t.name));
-			if (list.error || listed.size === 0) fail(`tools/list falló: ${JSON.stringify(list)}`);
+			if (list.error || listed.size === 0) fail(`tools/list failed: ${JSON.stringify(list)}`);
 			const missing = [...declaredTools()].flatMap(([file, names]) =>
 				names.filter((name) => !listed.has(name)).map((name) => `${name} (${file})`),
 			);
@@ -112,10 +112,10 @@ class Smoke {
 			await session.close();
 		}
 		if (session.garbage.length > 0) {
-			fail(`saispace-mcp escribió en stdout algo que no es JSON-RPC:\n${session.garbage.join("\n")}`);
+			fail(`saispace-mcp wrote non JSON-RPC output to stdout:\n${session.garbage.join("\n")}`);
 		}
 		const noisy = session.stderr.split("\n").filter((line) => /\b(ERROR|WARN)\b|panic/i.test(line));
-		if (noisy.length > 0) fail(`saispace-mcp escribió errores en stderr:\n${noisy.join("\n")}`);
+		if (noisy.length > 0) fail(`saispace-mcp wrote errors to stderr:\n${noisy.join("\n")}`);
 	}
 }
 
@@ -176,9 +176,9 @@ class McpSession {
 		});
 		const outcome = await Promise.race([reply, timeout, this.exited.then((code) => ({ exitCode: code }))]);
 		clearTimeout(timer);
-		if (outcome === "timeout") fail(`saispace-mcp no respondió a ${method} en ${mcpTimeoutMs} ms\nstderr:\n${this.stderr}`);
+		if (outcome === "timeout") fail(`saispace-mcp did not answer ${method} within ${mcpTimeoutMs} ms\nstderr:\n${this.stderr}`);
 		if ("exitCode" in outcome) {
-			fail(`saispace-mcp terminó antes de responder a ${method} (código ${outcome.exitCode})\nstderr:\n${this.stderr}`);
+			fail(`saispace-mcp exited before answering ${method} (code ${outcome.exitCode})\nstderr:\n${this.stderr}`);
 		}
 		return outcome;
 	}
@@ -191,7 +191,7 @@ class McpSession {
 }
 
 function describe(label: string, result: RunResult): string {
-	return `${label} salió con ${result.status}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
+	return `${label} exited with ${result.status}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
 }
 
 function declaredTools(): Map<string, string[]> {

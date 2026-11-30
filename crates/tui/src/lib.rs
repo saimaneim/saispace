@@ -21,9 +21,9 @@ pub enum TuiError {
     Core(#[from] saispace_core::CoreError),
     #[error("{0}")]
     Io(#[from] io::Error),
-    #[error("no se pudo dibujar la pantalla: {0}")]
+    #[error("could not draw the screen: {0}")]
     Draw(String),
-    #[error("no hay base de datos en {}; guarda una memoria primero", .0.display())]
+    #[error("no database at {}; save a memory first", .0.display())]
     MissingDb(PathBuf),
 }
 
@@ -82,8 +82,8 @@ fn apply(app: &mut App, loader: &Loader, effect: Effect, clipboard: &mut impl Wr
         Effect::LoadStatus => loader.status().map(|s| app.set_status(s)),
         Effect::Copy(text) => {
             match osc52::copy(clipboard, &text) {
-                Ok(()) => app.notify(Notice::Info("Copiado".to_string())),
-                Err(err) => app.notify(Notice::Error(format!("No se pudo copiar: {err}"))),
+                Ok(()) => app.notify(Notice::Info("Copied".to_string())),
+                Err(err) => app.notify(Notice::Error(format!("Could not copy: {err}"))),
             }
             Ok(())
         }

@@ -12,21 +12,17 @@ use uuid::Uuid;
 pub struct KpiArgs {
     #[command(subcommand)]
     pub command: Option<KpiCommand>,
-    #[arg(help = "Salida en formato JSON", long)]
+    #[arg(help = "JSON output", long)]
     pub json: bool,
-    #[arg(
-        help = "Nombre del proyecto a consultar",
-        long,
-        conflicts_with = "global"
-    )]
+    #[arg(help = "Name of the project to query", long, conflicts_with = "global")]
     pub project: Option<String>,
-    #[arg(help = "Fuerza el ámbito global", long, conflicts_with = "project")]
+    #[arg(help = "Force the global scope", long, conflicts_with = "project")]
     pub global: bool,
 }
 
 #[derive(Subcommand)]
 pub enum KpiCommand {
-    #[command(about = "Calcula y guarda la foto diaria de KPIs")]
+    #[command(about = "Compute and store the daily KPI snapshot")]
     Snapshot {
         #[arg(long, hide = true)]
         existing_only: bool,
@@ -158,7 +154,7 @@ async fn resolve_scope(db: &Db, args: &KpiArgs) -> CliResult<ResolvedScope> {
             [] => {}
             _ => {
                 return Err(CliError::Usage(format!(
-                    "hay varios proyectos con nombre '{name}'; pasa su id"
+                    "several projects are named '{name}'; pass its id"
                 )));
             }
         }
@@ -173,10 +169,10 @@ async fn resolve_scope(db: &Db, args: &KpiArgs) -> CliResult<ResolvedScope> {
                 project_name: Some(project.name.clone()),
             }),
             [] => Err(CliError::Usage(format!(
-                "proyecto '{name}' no registrado en saispace"
+                "project '{name}' is not registered in saispace"
             ))),
             _ => Err(CliError::Usage(format!(
-                "hay varios proyectos que coinciden con '{name}'; pasa su id"
+                "several projects match '{name}'; pass its id"
             ))),
         };
     }
@@ -282,7 +278,7 @@ async fn run_async(args: &KpiArgs) -> CliResult<()> {
     }
 
     let scope_label = match resolved.project_name.as_deref() {
-        Some(name) => format!("proyecto {name}"),
+        Some(name) => format!("project {name}"),
         None => "global".to_string(),
     };
     crate::out!("# KPIs · {scope_label} · {}", computation.day);

@@ -1,8 +1,8 @@
-# Flujo de saispace
+# saispace workflow
 
-- Antes de preguntar o actuar, busca en la memoria del proyecto: `sai memory search "<texto>"` o la herramienta MCP `search_memory`. No pidas al usuario que repita lo que ya está guardado.
-- Si un error se repite, busca con la línea exacta del error: `sai memory search "<línea del error>"`.
-- Al resolver un error propio, guarda la lección con su causa y la línea exacta como disparador: `sai memory save --kind bugfix --title "<título>" --content "<causa y arreglo>" --trigger "<línea del error>"`.
-- Si el usuario te corrige, guárdalo como preferencia: `sai memory save --kind preference --title "<título>" --content "<la regla>"`.
-- Guarda decisiones y pendientes que costó descubrir (qué, por qué, dónde) con `sai memory save` o la herramienta MCP `save_memory`. Nunca guardes claves ni logs.
-- Antes de dar por terminado un cambio de código, ejecuta `sai check` y corrige lo que falle.
+- Before asking or acting, search the project memory: `sai memory search "<text>"` or the MCP tool `search_memory`. Never ask the user to repeat what is already saved.
+- When an error repeats, search with its exact line: `sai memory search "<error line>"`.
+- When you fix a mistake of your own, save the lesson with its cause and the exact line as trigger: `sai memory save --kind bugfix --title "<title>" --content "<cause and fix>" --trigger "<error line>"`.
+- When the user corrects you, save it as a preference: `sai memory save --kind preference --title "<title>" --content "<the rule>"`.
+- Save decisions and pending work that were costly to find (what, why, where) with `sai memory save` or the MCP tool `save_memory`. Never save secrets or logs.
+- Before calling a code change done, run `sai check` and fix what fails.

@@ -66,7 +66,7 @@ pub fn ensure_installed() -> io::Result<()> {
 
     let applications = data_dir.join("applications");
     let entry = format!(
-        "[Desktop Entry]\nName=saispace\nComment=Memoria y contexto para agentes\nExec={exe}\nIcon={icon}\nType=Application\nCategories=Development;\nStartupWMClass={exe_name}\n",
+        "[Desktop Entry]\nName=saispace\nComment=Memory and context for agents\nExec={exe}\nIcon={icon}\nType=Application\nCategories=Development;\nStartupWMClass={exe_name}\n",
         exe = exec_argument(&launch),
         icon = icon_path.display(),
     );

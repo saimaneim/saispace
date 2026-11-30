@@ -8,9 +8,15 @@ use crate::{CliError, CliResult};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const START: &str = "<!-- saispace:rules:start (edita el origen y ejecuta `sai setup rules`) -->";
+const START: &str = "<!-- saispace:rules:start (edit the source and run `sai setup rules`) -->";
+const LEGACY_START: &str =
+    "<!-- saispace:rules:start (edita el origen y ejecuta `sai setup rules`) -->";
+const RULES_STARTS: [&str; 2] = [START, LEGACY_START];
 const END: &str = "<!-- saispace:rules:end -->";
-const WORKFLOW_START: &str = "<!-- saispace:workflow:start (lo gestiona `sai setup rules`) -->";
+const WORKFLOW_START: &str = "<!-- saispace:workflow:start (managed by `sai setup rules`) -->";
+const LEGACY_WORKFLOW_START: &str =
+    "<!-- saispace:workflow:start (lo gestiona `sai setup rules`) -->";
+const WORKFLOW_STARTS: [&str; 2] = [WORKFLOW_START, LEGACY_WORKFLOW_START];
 const WORKFLOW_END: &str = "<!-- saispace:workflow:end -->";
 /// How agents use saispace (memory, lessons, `sai check`), shared by every tool.
 pub const WORKFLOW: &str = include_str!("../../../integrations/agents/workflow.md");
@@ -59,7 +65,7 @@ pub fn targets(home: &Path) -> Vec<Target> {
             dir: codex,
         },
         Target {
-            name: "Gemini CLI y Antigravity",
+            name: "Gemini CLI and Antigravity",
             file: Some(home.join(".gemini/GEMINI.md")),
             dir: home.join(".gemini"),
         },
@@ -94,20 +100,29 @@ pub fn default_source(home: &Path) -> PathBuf {
 /// separate it from the block are normalized.
 #[must_use]
 pub fn with_block(text: &str, rules: Option<&str>) -> String {
-    with_marked_block(text, (START, END), rules)
+    with_marked_block(text, &RULES_STARTS, END, rules)
 }
 
 /// `text` with the saispace workflow block set to `workflow` (or removed).
 #[must_use]
 pub fn with_workflow_block(text: &str, workflow: Option<&str>) -> String {
-    with_marked_block(text, (WORKFLOW_START, WORKFLOW_END), workflow)
+    with_marked_block(text, &WORKFLOW_STARTS, WORKFLOW_END, workflow)
 }
 
-fn with_marked_block(text: &str, (start, end): (&str, &str), body: Option<&str>) -> String {
-    let markers = match (text.find(start), text.find(end)) {
-        (Some(a), Some(b)) if b > a => Some((a, b)),
-        _ => None,
-    };
+fn find_block(text: &str, starts: &[&str], end: &str) -> Option<(usize, usize)> {
+    starts
+        .iter()
+        .filter_map(|start| {
+            let a = text.find(start)?;
+            let b = text[a + start.len()..].find(end)? + a + start.len();
+            Some((a, b))
+        })
+        .min_by_key(|(a, _)| *a)
+}
+
+fn with_marked_block(text: &str, starts: &[&str], end: &str, body: Option<&str>) -> String {
+    let start = starts[0];
+    let markers = find_block(text, starts, end);
     if let (Some((a, b)), Some(body)) = (markers, body) {
         let (before, after) = (&text[..a], &text[b + end.len()..]);
         return format!("{before}{start}\n{}\n{end}{after}", body.trim());
@@ -217,25 +232,25 @@ fn plan(target: &Target, source: &Path, rules: Option<&str>) -> CliResult<(Outco
         };
         return Ok((outcome, Vec::new()));
     }
-    let had_block = current.contains(START);
+    let had_block = RULES_STARTS.iter().any(|s| current.contains(s));
     let step = if next.is_empty() && rules.is_none() {
-        Step::remove(file, "solo tenía el bloque de reglas de saispace")
+        Step::remove(file, "only had the saispace rules block")
     } else {
         let detail = match (rules.is_some(), had_block) {
-            (true, true) => "actualiza el bloque de reglas de saispace",
-            (true, false) => "añade el bloque de reglas de saispace",
-            (false, _) => "quita el bloque de reglas de saispace",
+            (true, true) => "updates the saispace rules block",
+            (true, false) => "adds the saispace rules block",
+            (false, _) => "removes the saispace rules block",
         };
         Step::write(file, next, detail)
     };
     let is_write = matches!(step.action, Action::Write { .. });
     let step = match (points_at_source, is_write) {
         (true, true) => Step {
-            detail: format!("{} (sustituye el enlace al origen)", step.detail),
+            detail: format!("{} (replaces the link to the source)", step.detail),
             ..step.replacing_links()
         },
         (true, false) => Step {
-            detail: "enlace al origen de las reglas".to_string(),
+            detail: "link to the rules source".to_string(),
             ..step
         },
         (false, _) => backed_up(step, file, &current),
@@ -288,10 +303,11 @@ fn plan_workflow(
             Outcome::NotInstalled
         });
     }
-    let detail = match (workflow.is_some(), current.contains(WORKFLOW_START)) {
-        (true, true) => "actualiza el flujo de saispace",
-        (true, false) => "añade el flujo de saispace",
-        (false, _) => "quita el flujo de saispace",
+    let had_workflow = WORKFLOW_STARTS.iter().any(|s| current.contains(s));
+    let detail = match (workflow.is_some(), had_workflow) {
+        (true, true) => "updates the saispace workflow",
+        (true, false) => "adds the saispace workflow",
+        (false, _) => "removes the saispace workflow",
     };
     let removes = next.is_empty() && workflow.is_none();
     if let Some(i) = pending {
@@ -311,7 +327,7 @@ fn plan_workflow(
         step.detail = format!("{}; {detail}", step.detail);
     } else {
         let step = if removes {
-            Step::remove(file, "solo tenía el flujo de saispace")
+            Step::remove(file, "only had the saispace workflow")
         } else {
             Step::write(file, next, detail)
         };
@@ -332,7 +348,10 @@ pub fn git_root(dir: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-const CURSOR_HEADER: &str = "---\ndescription: Flujo de saispace (memoria, lecciones y sai check)\nalwaysApply: true\n---\n";
+const CURSOR_HEADER: &str =
+    "---\ndescription: saispace workflow (memory, lessons and sai check)\nalwaysApply: true\n---\n";
+const LEGACY_CURSOR_HEADER: &str = "---\ndescription: Flujo de saispace (memoria, lecciones y sai check)\nalwaysApply: true\n---\n";
+const CURSOR_HEADERS: [&str; 2] = [CURSOR_HEADER, LEGACY_CURSOR_HEADER];
 
 #[must_use]
 pub fn cursor_rule(workflow: &str) -> String {
@@ -380,7 +399,7 @@ fn plan_cursor(repo: &Path, workflow: Option<&str>) -> CliResult<(Outcome, Vec<S
         return Ok((Outcome::Foreign, Vec::new()));
     }
     let current = read_or_empty(&file)?;
-    let ours = current.contains(WORKFLOW_START);
+    let ours = WORKFLOW_STARTS.iter().any(|s| current.contains(s));
     if file.exists() && !ours {
         let outcome = if workflow.is_some() {
             Outcome::Foreign
@@ -394,23 +413,27 @@ fn plan_cursor(repo: &Path, workflow: Option<&str>) -> CliResult<(Outcome, Vec<S
             return Ok((Outcome::NotInstalled, Vec::new()));
         }
         let remaining = with_workflow_block(&current, None);
-        if remaining.trim() != CURSOR_HEADER.trim() {
-            let step = Step::write(&file, remaining, "quita el flujo de saispace");
+        let only_header = CURSOR_HEADERS.iter().any(|h| remaining.trim() == h.trim());
+        if !only_header {
+            let step = Step::write(&file, remaining, "removes the saispace workflow");
             return Ok((Outcome::Removed, vec![step]));
         }
-        let mut steps = vec![Step::remove(&file, "solo tenía el flujo de saispace")];
+        let mut steps = vec![Step::remove(&file, "only had the saispace workflow")];
         if let Some(dir) = emptied_cursor_dir(repo) {
-            steps.push(Step::remove_dir(dir, "queda vacía"));
+            steps.push(Step::remove_dir(dir, "left empty"));
         }
         return Ok((Outcome::Removed, steps));
     };
     let (next, detail) = if ours {
-        (
-            with_workflow_block(&current, Some(workflow)),
-            "actualiza el flujo de saispace",
-        )
+        let updated = with_workflow_block(&current, Some(workflow));
+        let updated = if let Some(rest) = updated.strip_prefix(LEGACY_CURSOR_HEADER) {
+            format!("{CURSOR_HEADER}{rest}")
+        } else {
+            updated
+        };
+        (updated, "updates the saispace workflow")
     } else {
-        (cursor_rule(workflow), "añade el flujo de saispace")
+        (cursor_rule(workflow), "adds the saispace workflow")
     };
     if next == current {
         return Ok((Outcome::Unchanged, Vec::new()));
@@ -432,28 +455,35 @@ fn read_source(source: &Path, explicit: bool) -> CliResult<Option<String>> {
         Ok(text) => text,
         Err(err) if !explicit && err.kind() == std::io::ErrorKind::NotFound => {
             crate::out!(
-                "Reglas: no existe {}; escribe ahí tus reglas o pasa --from <fichero>",
+                "Rules: {} does not exist; write your rules there or pass --from <file>",
                 source.display()
             );
             return Ok(None);
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(CliError::Usage(format!(
-                "no existe {}: escribe ahí tus reglas o pasa --from <fichero>",
+                "{} does not exist: write your rules there or pass --from <file>",
                 source.display()
             )));
         }
         Err(err) => {
             return Err(CliError::Usage(format!(
-                "no se puede leer {}: {err}",
+                "cannot read {}: {err}",
                 source.display()
             )));
         }
     };
-    let markers = [START, END, WORKFLOW_START, WORKFLOW_END];
+    let markers = [
+        START,
+        LEGACY_START,
+        END,
+        WORKFLOW_START,
+        LEGACY_WORKFLOW_START,
+        WORKFLOW_END,
+    ];
     if markers.iter().any(|m| text.contains(m)) {
         return Err(CliError::Usage(
-            "el origen contiene un bloque de saispace: usa un fichero propio".to_string(),
+            "the source contains a saispace block: use a file of your own".to_string(),
         ));
     }
     Ok(Some(text))
@@ -516,10 +546,10 @@ fn report_dry_run(agent: &AgentPlan, source: &Path, home: &Path, has_rules: bool
     let name = agent.target.name;
     match agent.rules {
         Some(Outcome::Manual) if has_rules => crate::out!(
-            "{name}: sin fichero global; habría que pegar {} en Settings > Rules",
+            "{name}: no global file; {} would have to be pasted in Settings > Rules",
             source.display()
         ),
-        Some(Outcome::IsSource) => crate::out!("{name}: es el origen, se omite"),
+        Some(Outcome::IsSource) => crate::out!("{name}: it is the source, skipped"),
         _ => {}
     }
     let changes = [&agent.rules, &agent.workflow].into_iter().any(|outcome| {
@@ -541,20 +571,20 @@ fn report(agent: &AgentPlan, source: &Path, has_rules: bool) {
         .as_ref()
         .map_or_else(String::new, |f| f.display().to_string());
     match agent.rules {
-        Some(Outcome::Written) => crate::out!("{name}: actualizado {label}"),
-        Some(Outcome::Unchanged) => crate::out!("{name}: al día"),
-        Some(Outcome::Removed) => crate::out!("{name}: bloque quitado de {label}"),
+        Some(Outcome::Written) => crate::out!("{name}: updated {label}"),
+        Some(Outcome::Unchanged) => crate::out!("{name}: up to date"),
+        Some(Outcome::Removed) => crate::out!("{name}: block removed from {label}"),
         Some(Outcome::Manual) if has_rules => crate::out!(
-            "{name}: sin fichero global; pega {} en Settings > Rules",
+            "{name}: no global file; paste {} in Settings > Rules",
             source.display()
         ),
-        Some(Outcome::IsSource) => crate::out!("{name}: es el origen, se omite"),
+        Some(Outcome::IsSource) => crate::out!("{name}: it is the source, skipped"),
         _ => {}
     }
     match agent.workflow {
-        Some(Outcome::Written) => crate::out!("{name}: flujo de saispace en {label}"),
-        Some(Outcome::Unchanged) => crate::out!("{name}: flujo al día"),
-        Some(Outcome::Removed) => crate::out!("{name}: flujo quitado de {label}"),
+        Some(Outcome::Written) => crate::out!("{name}: saispace workflow in {label}"),
+        Some(Outcome::Unchanged) => crate::out!("{name}: workflow up to date"),
+        Some(Outcome::Removed) => crate::out!("{name}: workflow removed from {label}"),
         _ => {}
     }
 }
@@ -563,11 +593,11 @@ fn sync_cursor(home: &Path, cwd: &Path, workflow: Option<&str>, dry_run: bool) -
     let Some(repo) = git_root(cwd).filter(|repo| repo != home) else {
         if workflow.is_none() {
             crate::out!(
-                "Cursor: ejecuta `sai setup rules --uninstall` en cada repositorio para quitar {CURSOR_RULE}"
+                "Cursor: run `sai setup rules --uninstall` in each repository to remove {CURSOR_RULE}"
             );
         } else if home.join(".cursor").is_dir() {
             crate::out!(
-                "Cursor: ejecuta `sai setup rules` dentro de un repositorio git para crear {CURSOR_RULE}"
+                "Cursor: run `sai setup rules` inside a git repository to create {CURSOR_RULE}"
             );
         }
         return Ok(());
@@ -578,7 +608,7 @@ fn sync_cursor(home: &Path, cwd: &Path, workflow: Option<&str>, dry_run: bool) -
     let label = repo.join(CURSOR_RULE).display().to_string();
     let (outcome, steps) = plan_cursor(&repo, workflow)?;
     if outcome == Outcome::Foreign {
-        crate::out!("Cursor: {label} no es de saispace, se deja igual");
+        crate::out!("Cursor: {label} is not from saispace, left as is");
         return Ok(());
     }
     if dry_run {
@@ -592,9 +622,9 @@ fn sync_cursor(home: &Path, cwd: &Path, workflow: Option<&str>, dry_run: bool) -
     }
     execute(&steps)?;
     match outcome {
-        Outcome::Written => crate::out!("Cursor: flujo de saispace en {label}"),
-        Outcome::Unchanged => crate::out!("Cursor: flujo al día"),
-        Outcome::Removed => crate::out!("Cursor: quitado {label}"),
+        Outcome::Written => crate::out!("Cursor: saispace workflow in {label}"),
+        Outcome::Unchanged => crate::out!("Cursor: workflow up to date"),
+        Outcome::Removed => crate::out!("Cursor: removed {label}"),
         _ => {}
     }
     Ok(())
@@ -691,6 +721,23 @@ mod tests {
             Outcome::Removed
         );
         assert!(!file.exists(), "a file that only held the block goes away");
+    }
+
+    #[test]
+    fn legacy_spanish_markers_are_replaced_and_removed() {
+        let legacy = format!("{LEGACY_START}\n- vieja regla\n{END}\n\nMis reglas propias\n");
+        let upgraded = with_block(&legacy, Some("- new rule"));
+        assert!(upgraded.starts_with(START), "{upgraded}");
+        assert!(!upgraded.contains(LEGACY_START), "{upgraded}");
+        assert!(upgraded.contains("- new rule") && !upgraded.contains("- vieja regla"));
+        assert!(upgraded.ends_with("Mis reglas propias\n"), "{upgraded}");
+        assert_eq!(with_block(&legacy, None), "Mis reglas propias\n");
+
+        let legacy_wf = format!("{LEGACY_WORKFLOW_START}\nold workflow\n{WORKFLOW_END}\n");
+        let upgraded_wf = with_workflow_block(&legacy_wf, Some("new workflow"));
+        assert!(upgraded_wf.starts_with(WORKFLOW_START), "{upgraded_wf}");
+        assert!(!upgraded_wf.contains(LEGACY_WORKFLOW_START));
+        assert_eq!(with_workflow_block(&legacy_wf, None), "");
     }
 
     #[cfg(unix)]

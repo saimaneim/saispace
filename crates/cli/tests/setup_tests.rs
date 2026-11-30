@@ -129,7 +129,7 @@ fn dry_run_touches_nothing_for_install_or_uninstall() {
     let installed = home.snapshot();
     for agent in AGENTS {
         let out = stdout(&home.sai(&["setup", agent, "--uninstall", "--dry-run"]));
-        assert!(!out.contains("nada que cambiar"), "{agent}: {out}");
+        assert!(!out.contains("nothing to change"), "{agent}: {out}");
         assert_eq!(
             home.snapshot(),
             installed,
@@ -143,43 +143,43 @@ fn dry_run_names_files_keys_and_backups() {
     let home = Home::new();
     let cursor = stdout(&home.sai(&["setup", "cursor", "--dry-run"]));
     assert!(
-        cursor.contains("modifica ~/.cursor/mcp.json: añade mcpServers.saispace"),
+        cursor.contains("modifies ~/.cursor/mcp.json: adds mcpServers.saispace"),
         "{cursor}"
     );
     assert!(
-        cursor.contains("copia de seguridad en ~/.cursor/mcp.json.bak"),
+        cursor.contains("backup at ~/.cursor/mcp.json.bak"),
         "{cursor}"
     );
 
     let claude = stdout(&home.sai(&["setup", "claude", "--dry-run"]));
     assert!(
-        claude.contains("~/.claude/settings.json: añade hooks SessionStart"),
+        claude.contains("~/.claude/settings.json: adds hooks SessionStart"),
         "{claude}"
     );
 
     let rules = stdout(&home.sai(&["setup", "rules", "--dry-run"]));
     assert!(
-        rules.contains("crea ~/.config/opencode/AGENTS.md: añade el bloque"),
+        rules.contains("creates ~/.config/opencode/AGENTS.md: adds the saispace rules block"),
         "{rules}"
     );
     assert!(
-        rules.contains("crea ~/.kiro/steering/saispace-rules.md: añade el bloque de reglas de saispace (y la carpeta ~/.kiro/steering)"),
+        rules.contains("creates ~/.kiro/steering/saispace-rules.md: adds the saispace rules block (and the folder ~/.kiro/steering)"),
         "{rules}"
     );
 
     let opencode = stdout(&home.sai(&["setup", "opencode", "--dry-run"]));
     assert!(
-        opencode.contains("crea ~/.config/opencode/plugins/saispace.ts"),
+        opencode.contains("creates ~/.config/opencode/plugins/saispace.ts"),
         "{opencode}"
     );
 
     home.sai(&["setup", "cursor"]);
     let again = stdout(&home.sai(&["setup", "cursor", "--dry-run"]));
-    assert!(again.contains("Cursor: nada que cambiar"), "{again}");
+    assert!(again.contains("Cursor: nothing to change"), "{again}");
     let remove = stdout(&home.sai(&["setup", "cursor", "--uninstall", "--dry-run"]));
-    assert!(remove.contains("quita mcpServers.saispace"), "{remove}");
+    assert!(remove.contains("removes mcpServers.saispace"), "{remove}");
     assert!(
-        !remove.contains("copia de seguridad"),
+        !remove.contains("backup at"),
         "backup already made: {remove}"
     );
 }

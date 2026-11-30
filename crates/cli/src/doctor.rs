@@ -43,22 +43,19 @@ pub fn run(args: &DoctorArgs) -> CliResult<ExitCode> {
     } else {
         crate::out!("sai {}", report.version);
         crate::out!(
-            "base de datos: {} ({}, WAL {})",
+            "database: {} ({}, WAL {})",
             report.db_path,
             mib(report.db_bytes),
             mib(report.wal_bytes)
         );
         crate::out!(
-            "proyecto: {}",
-            report
-                .project
-                .as_deref()
-                .unwrap_or("ninguno en esta carpeta")
+            "project: {}",
+            report.project.as_deref().unwrap_or("none in this folder")
         );
         for c in &report.checks {
             crate::out!(
                 "{} {}: {}",
-                if c.ok { "ok " } else { "MAL" },
+                if c.ok { "ok " } else { "FAIL" },
                 c.name,
                 c.detail
             );

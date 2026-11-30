@@ -18,11 +18,11 @@ const COPY_MARKER: &str = ".sai-copy";
 #[derive(Args)]
 pub struct SyncArgs {
     #[arg(
-        help = "Sincroniza ~/.agents/skills con ~/.claude/skills en vez del proyecto",
+        help = "Sync ~/.agents/skills with ~/.claude/skills instead of the project",
         long
     )]
     global: bool,
-    #[arg(help = "Solo comprueba: sale con 1 si falta algo por enlazar", long)]
+    #[arg(help = "Check only: exit 1 if anything is left to link", long)]
     check: bool,
 }
 
@@ -214,34 +214,34 @@ pub fn run(args: &SyncArgs) -> CliResult<ExitCode> {
         match outcome {
             Outcome::Linked(name) if args.check => {
                 pending = true;
-                crate::out!("falta enlazar   {name}");
+                crate::out!("needs link     {name}");
             }
-            Outcome::Linked(name) => crate::out!("enlazada        {name}"),
+            Outcome::Linked(name) => crate::out!("linked         {name}"),
             Outcome::Copied(name) => {
-                crate::out!("copiada         {name} (sin permiso para enlaces)");
+                crate::out!("copied         {name} (no permission for links)");
             }
-            Outcome::UpToDate(name) => crate::out!("al día          {name}"),
+            Outcome::UpToDate(name) => crate::out!("up to date     {name}"),
             Outcome::Kept(name) => {
-                crate::out!("sin tocar       {name} (ya existe en {CLAUDE_DIR} y no es nuestra)");
+                crate::out!("untouched      {name} (already in {CLAUDE_DIR} and not ours)");
             }
             Outcome::FromPlugin(name) => {
-                crate::out!("omitida         {name} (ya la trae un plugin de Claude)");
+                crate::out!("skipped        {name} (a Claude plugin already ships it)");
             }
             Outcome::RemovedStale(name) => {
                 pending |= args.check;
                 crate::out!(
                     "{}{name}",
                     if args.check {
-                        "sobra           "
+                        "extra          "
                     } else {
-                        "quitada         "
+                        "removed        "
                     }
                 );
             }
         }
     }
     if outcomes.is_empty() {
-        crate::out!("sin skills en {}", root.join(SOURCE_DIR).display());
+        crate::out!("no skills in {}", root.join(SOURCE_DIR).display());
     }
     Ok(if pending {
         ExitCode::from(1)

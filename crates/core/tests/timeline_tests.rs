@@ -233,7 +233,7 @@ async fn timeline_mixes_plan_and_first_parent_git_history() {
     assert_eq!(done.goal.as_deref(), Some("Exportar facturas en PDF"));
     let decision = titled(plan_day, "Generar los PDF con Typst");
     assert_eq!(decision.kind, TimelineKind::Memory);
-    assert_eq!(decision.label.as_deref(), Some("Decisión"));
+    assert_eq!(decision.label.as_deref(), Some("Decision"));
     assert!(plan_day.items.iter().all(|i| i.title != "Nota suelta"));
 
     let release_day = day(&days, "2026-11-03");
@@ -247,7 +247,7 @@ async fn timeline_mixes_plan_and_first_parent_git_history() {
         Some("https://github.com/acme/facturas/releases/tag/v0.1.0")
     );
     let fix = titled(release_day, "Round invoice totals");
-    assert_eq!(fix.label.as_deref(), Some("Arreglo"));
+    assert_eq!(fix.label.as_deref(), Some("Fix"));
     assert_eq!(fix.pr, Some(3));
     assert_eq!(
         fix.link.as_deref(),
@@ -256,7 +256,7 @@ async fn timeline_mixes_plan_and_first_parent_git_history() {
     assert_eq!(fix.files, vec!["totals.rs"]);
     assert_eq!(fix.goal, None);
     let tidy = titled(release_day, "Tidy modules");
-    assert_eq!(tidy.label.as_deref(), Some("Mejora interna"));
+    assert_eq!(tidy.label.as_deref(), Some("Internal"));
     assert_eq!(
         tidy.goal.as_deref(),
         Some("Exportar facturas en PDF"),
@@ -272,7 +272,7 @@ async fn timeline_mixes_plan_and_first_parent_git_history() {
     assert_eq!(merge_day.items.len(), 1, "branch commits stay hidden");
     let merged = &merge_day.items[0];
     assert_eq!(merged.title, "Exportar facturas en PDF");
-    assert_eq!(merged.label.as_deref(), Some("Nuevo"));
+    assert_eq!(merged.label.as_deref(), Some("New"));
     assert_eq!(merged.pr, Some(2));
     assert_eq!(merged.files, vec!["export.rs"]);
     assert_eq!(
@@ -282,7 +282,7 @@ async fn timeline_mixes_plan_and_first_parent_git_history() {
     );
 
     let first = day(&days, "2026-11-01");
-    assert_eq!(first.items[0].label.as_deref(), Some("Mantenimiento"));
+    assert_eq!(first.items[0].label.as_deref(), Some("Maintenance"));
     assert_eq!(first.items[0].title, "Initial commit");
 }
 

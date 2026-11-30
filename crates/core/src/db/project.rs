@@ -200,7 +200,7 @@ impl Db {
             return match found {
                 Some(project) => Ok(Some(project)),
                 None => Err(CoreError::Validation(format!(
-                    "SAISPACE_PROJECT={wanted} no coincide con ningún proyecto registrado"
+                    "SAISPACE_PROJECT={wanted} matches no registered project"
                 ))),
             };
         }

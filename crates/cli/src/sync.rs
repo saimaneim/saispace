@@ -12,22 +12,20 @@ use std::path::PathBuf;
 #[derive(Subcommand)]
 pub enum SyncCommand {
     #[command(
-        about = "Escribe las memorias del proyecto (no las personales ni globales), enlaces, disparadores y reglas en .saispace/sync/"
+        about = "Write project memories (not personal or global ones), links, triggers and rules to .saispace/sync/"
     )]
     Export,
-    #[command(
-        about = "Fusiona .saispace/sync/ en tu base de datos (idempotente; gana lo más reciente)"
-    )]
+    #[command(about = "Merge .saispace/sync/ into your database (idempotent; newest wins)")]
     Import,
 }
 
 #[derive(Subcommand)]
 pub enum ExportCommand {
-    #[command(about = "Exporta memorias como notas de Obsidian con [[enlaces]] del grafo")]
+    #[command(about = "Export memories as Obsidian notes with graph [[links]]")]
     Obsidian {
-        #[arg(help = "Carpeta de destino (p. ej. tu vault)", long)]
+        #[arg(help = "Target folder (e.g. your vault)", long)]
         out: PathBuf,
-        #[arg(help = "Todas las memorias, no solo las del proyecto y globales", long)]
+        #[arg(help = "Every memory, not only project and global ones", long)]
         all: bool,
     },
 }
@@ -41,7 +39,7 @@ fn block_on<T>(fut: impl std::future::Future<Output = CliResult<T>>) -> CliResul
 
 async fn project(db: &Db) -> CliResult<Project> {
     current_project(db, false).await?.ok_or_else(|| {
-        CliError::Usage("esta carpeta no es un proyecto registrado: ejecuta `sai init`".to_string())
+        CliError::Usage("this folder is not a registered project: run `sai init`".to_string())
     })
 }
 
@@ -57,7 +55,7 @@ pub fn sync(cmd: &SyncCommand) -> CliResult<()> {
             SyncCommand::Export => {
                 let c = db.sync_export(&project, &dir).await?;
                 crate::out!(
-                    "{}: {} memorias, {} enlaces, {} disparadores, {} reglas. Haz commit de la carpeta.",
+                    "{}: {} memories, {} links, {} triggers, {} rules. Commit the folder.",
                     dir.display(),
                     c.memories,
                     c.links,
@@ -68,13 +66,13 @@ pub fn sync(cmd: &SyncCommand) -> CliResult<()> {
             SyncCommand::Import => {
                 if !dir.is_dir() {
                     return Err(CliError::Usage(format!(
-                        "no existe {}: haz git pull o sai sync export",
+                        "{} does not exist: git pull or run sai sync export",
                         dir.display()
                     )));
                 }
                 let r = db.sync_import(&project, &dir).await?;
                 crate::out!(
-                    "{} nuevas, {} actualizadas, {} sin cambios; {} enlaces, {} disparadores, {} reglas",
+                    "{} new, {} updated, {} unchanged; {} links, {} triggers, {} rules",
                     r.added,
                     r.updated,
                     r.unchanged,
@@ -101,7 +99,7 @@ pub fn export(cmd: &ExportCommand) -> CliResult<()> {
             MemoryScope::for_project(current_project(&db, false).await?.map(|p| p.id))
         };
         let n = db.export_obsidian(scope, out).await?;
-        crate::out!("{n} notas en {}", out.display());
+        crate::out!("{n} notes in {}", out.display());
         Ok(())
     })
 }

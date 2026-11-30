@@ -1,8 +1,8 @@
 use serde_json::Value;
 
-pub const CORRECTION_REMINDER: &str = "El usuario te está corrigiendo. Al resolverlo, si es una regla duradera, guárdala como `preference` (o actualiza la existente con su `topic_key`). Si fue un error tuyo con causa no obvia, guárdalo como `bugfix` con la causa.";
+pub const CORRECTION_REMINDER: &str = "The user is correcting you. Once resolved, if it is a lasting rule, save it as a `preference` (or update the existing one through its `topic_key`). If it was your own mistake with a non-obvious cause, save it as a `bugfix` with that cause.";
 
-pub const STOP_REMINDER: &str = "Hubo correcciones o errores de herramientas sin guardar lección en saispace. Si queda una regla duradera guárdala como `preference` (o actualiza con `topic_key`), y si hubo causa no obvia como `bugfix`; si no aporta nada duradero, termina sin guardar.";
+pub const STOP_REMINDER: &str = "There were corrections or tool errors with no lesson saved in saispace. Save a lasting rule as a `preference` (or update it through its `topic_key`) and a non-obvious cause as a `bugfix`; if nothing lasting came out of it, finish without saving.";
 
 const MAX_PROMPT_CHARS: usize = 800;
 /// Token emitted at the start of the text and after each sentence break.
@@ -1075,7 +1075,7 @@ mod tests {
     fn reminder_constants_fit_budget() {
         assert!(CORRECTION_REMINDER.chars().count() <= 300);
         assert!(STOP_REMINDER.chars().count() <= 300);
-        assert!(STOP_REMINDER.contains("si no aporta nada duradero, termina sin guardar"));
+        assert!(STOP_REMINDER.contains("if nothing lasting came out of it, finish without saving"));
     }
 
     #[test]

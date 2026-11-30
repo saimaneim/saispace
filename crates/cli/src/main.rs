@@ -56,7 +56,7 @@ pub type CliResult<T> = Result<T, CliError>;
 #[command(
     name = "sai",
     version = VERSION,
-    about = "saispace: reglas verificables y memoria persistente para agentes de IA"
+    about = "saispace: verifiable rules and persistent memory for AI agents"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -65,64 +65,62 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Ejecuta las comprobaciones de .agents/checks sobre el repositorio")]
+    #[command(about = "Run the .agents/checks rules over the repository")]
     Check(rules::CheckArgs),
-    #[command(
-        about = "Revisa la base de datos, el índice, la clave del vault y los agentes conectados (solo lectura)"
-    )]
+    #[command(about = "Check the database, index, vault key and connected agents (read-only)")]
     Doctor(doctor::DoctorArgs),
-    #[command(about = "Comparte la memoria del proyecto por git, sin nube ni claves")]
+    #[command(about = "Share project memory through git, with no cloud or keys")]
     #[command(subcommand)]
     Sync(sync::SyncCommand),
-    #[command(about = "Exporta la memoria a otros formatos")]
+    #[command(about = "Export memory to other formats")]
     #[command(subcommand)]
     Export(sync::ExportCommand),
     #[command(
-        about = "Fija este repo a un proyecto con .saispace.toml (el nombre sobrevive a clones y renombres)"
+        about = "Pin this repo to a project with .saispace.toml (the name survives clones and renames)"
     )]
     Init {
-        #[arg(help = "Nombre del proyecto (por defecto, la carpeta)")]
+        #[arg(help = "Project name (default: the folder)")]
         name: Option<String>,
     },
-    #[command(about = "Crea, lista o elimina reglas")]
+    #[command(about = "Create, list or delete rules")]
     #[command(subcommand)]
     Rule(rules::RuleCommand),
-    #[command(about = "Muestra las reglas y guías que aplican a uno o más ficheros")]
+    #[command(about = "Show the rules and guides that apply to one or more files")]
     Context(rules::ContextArgs),
-    #[command(about = "Memoria persistente compartida con el MCP y la app")]
+    #[command(about = "Persistent memory shared with the MCP server and the app")]
     #[command(subcommand)]
     Memory(memory::MemoryCommand),
-    #[command(about = "Importa memoria de otras herramientas")]
+    #[command(about = "Import memory from other tools")]
     #[command(subcommand)]
     Import(ImportCommand),
-    #[command(about = "Plan del proyecto en dos niveles: objetivos y tareas")]
+    #[command(about = "Two-level project plan: goals and tasks")]
     Plan {
         #[command(subcommand)]
         command: Option<plan::PlanCommand>,
     },
-    #[command(about = "Claves guardadas: los agentes las usan con permiso, sin ver su valor")]
+    #[command(about = "Stored secrets: agents use them with permission, never seeing their value")]
     #[command(subcommand)]
     Secret(secret::SecretCommand),
-    #[command(about = "Skills de .agents/skills para los agentes que no las leen solos")]
+    #[command(about = "Skills from .agents/skills for agents that do not read them on their own")]
     #[command(subcommand)]
     Skills(SkillsCommand),
-    #[command(about = "Instala la integración de saispace en un agente")]
+    #[command(about = "Install the saispace integration in an agent")]
     #[command(subcommand)]
     Setup(setup::SetupCommand),
-    #[command(about = "Mide calidad y eficiencia de memoria sobre fixtures deterministas")]
+    #[command(about = "Measure memory quality and efficiency on deterministic fixtures")]
     Bench(bench::BenchArgs),
-    #[command(about = "Muestra los KPIs diarios de memoria y aprendizaje")]
+    #[command(about = "Show the daily memory and learning KPIs")]
     Kpi(kpi::KpiArgs),
-    #[command(about = "Instala la última versión publicada de sai, el MCP y la app")]
+    #[command(about = "Install the latest release of sai, the MCP server and the app")]
     Update(update::UpdateArgs),
-    #[command(about = "Explora memorias, enlaces y estado en la terminal (solo lectura)")]
+    #[command(about = "Browse memories, links and status in the terminal (read-only)")]
     Tui,
 }
 
 #[derive(Subcommand)]
 enum ImportCommand {
     #[command(
-        about = "Importa las observaciones y sesiones de engram (igual que `sai memory import-engram`)"
+        about = "Import engram observations and sessions (same as `sai memory import-engram`)"
     )]
     Engram(memory::EngramImportArgs),
 }
@@ -130,7 +128,7 @@ enum ImportCommand {
 #[derive(Subcommand)]
 enum SkillsCommand {
     #[command(
-        about = "Enlaza .agents/skills en .claude/skills (Claude Code no lee .agents); no sobrescribe nada"
+        about = "Link .agents/skills into .claude/skills (Claude Code does not read .agents); never overwrites anything"
     )]
     Sync(skills::SyncArgs),
 }

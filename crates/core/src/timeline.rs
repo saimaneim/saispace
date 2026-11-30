@@ -45,20 +45,20 @@ pub struct CommitTitle {
     pub pr: Option<u32>,
 }
 
-/// Plain Spanish label of a Conventional Commit type.
+/// Plain label of a Conventional Commit type.
 #[must_use]
 pub fn commit_label(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "feat" | "feature" => "Nuevo",
-        "fix" | "hotfix" => "Arreglo",
-        "perf" => "Más rápido",
-        "refactor" => "Mejora interna",
-        "docs" => "Documentación",
-        "test" | "tests" => "Pruebas",
-        "style" => "Estilo",
-        "build" | "ci" | "chore" | "deps" => "Mantenimiento",
-        "revert" => "Revertido",
-        "security" => "Seguridad",
+        "feat" | "feature" => "New",
+        "fix" | "hotfix" => "Fix",
+        "perf" => "Faster",
+        "refactor" => "Internal",
+        "docs" => "Docs",
+        "test" | "tests" => "Tests",
+        "style" => "Style",
+        "build" | "ci" | "chore" | "deps" => "Maintenance",
+        "revert" => "Reverted",
+        "security" => "Security",
         _ => return None,
     })
 }
@@ -312,7 +312,7 @@ fn commit_item(
 
 fn release_item(tag: &GitTag, web_url: Option<&str>) -> TimelineItem {
     let mut entry = item(TimelineKind::Release, tag.at, tag.name.clone());
-    entry.label = Some("Versión".to_string());
+    entry.label = Some("Release".to_string());
     entry.detail.clone_from(&tag.message);
     entry.link = web_url.map(|base| format!("{base}/releases/tag/{}", tag.name));
     entry
@@ -320,9 +320,9 @@ fn release_item(tag: &GitTag, web_url: Option<&str>) -> TimelineItem {
 
 fn memory_label(kind: MemoryKind) -> &'static str {
     match kind {
-        MemoryKind::Decision => "Decisión",
-        MemoryKind::Architecture => "Arquitectura",
-        _ => "Nota",
+        MemoryKind::Decision => "Decision",
+        MemoryKind::Architecture => "Architecture",
+        _ => "Note",
     }
 }
 

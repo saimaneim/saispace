@@ -24,7 +24,7 @@ pub fn validate_project_path(path: &str) -> Result<String, CoreError> {
     let canonical = canonicalize_path(path);
     if !std::path::Path::new(&canonical).is_dir() {
         return Err(CoreError::Validation(
-            "La ruta no existe o no es un directorio".to_string(),
+            "The path does not exist or is not a directory".to_string(),
         ));
     }
     Ok(canonical)

@@ -27,15 +27,15 @@ fn heading(text: &str) -> Line<'static> {
 #[must_use]
 pub fn kind_label(kind: MemoryKind) -> &'static str {
     match kind {
-        MemoryKind::Decision => "decisión",
-        MemoryKind::Architecture => "arquitectura",
-        MemoryKind::Bugfix => "arreglo",
-        MemoryKind::Pattern => "patrón",
+        MemoryKind::Decision => "decision",
+        MemoryKind::Architecture => "architecture",
+        MemoryKind::Bugfix => "bugfix",
+        MemoryKind::Pattern => "pattern",
         MemoryKind::Config => "config",
-        MemoryKind::Discovery => "hallazgo",
-        MemoryKind::Preference => "preferencia",
-        MemoryKind::SessionSummary => "sesión",
-        MemoryKind::Note => "nota",
+        MemoryKind::Discovery => "discovery",
+        MemoryKind::Preference => "preference",
+        MemoryKind::SessionSummary => "session",
+        MemoryKind::Note => "note",
     }
 }
 
@@ -86,9 +86,9 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
     }
     if app.memories.is_empty() {
         let text = if app.query.is_empty() {
-            "Sin memorias"
+            "No memories"
         } else {
-            "Sin resultados"
+            "No results"
         };
         frame.render_widget(Line::styled(text, dim()), rows);
         return;
@@ -139,7 +139,7 @@ fn detail_text(detail: &Detail) -> Text<'static> {
 
     if !detail.links.is_empty() {
         lines.push(Line::raw(""));
-        lines.push(heading("Enlaces"));
+        lines.push(heading("Links"));
         for link in &detail.links {
             let arrow = match link.direction {
                 LinkDirection::Out => "→",
@@ -156,7 +156,7 @@ fn detail_text(detail: &Detail) -> Text<'static> {
 
     if !detail.timeline.is_empty() {
         lines.push(Line::raw(""));
-        lines.push(heading("Historial"));
+        lines.push(heading("History"));
         for day in &detail.timeline {
             lines.push(Line::styled(
                 day.date.format("%Y-%m-%d").to_string(),
@@ -176,7 +176,7 @@ fn detail_text(detail: &Detail) -> Text<'static> {
 
 fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App) {
     let Some(detail) = &app.detail else {
-        frame.render_widget(Line::styled("Ninguna memoria abierta", dim()), area);
+        frame.render_widget(Line::styled("No memory open", dim()), area);
         return;
     };
     let paragraph = Paragraph::new(detail_text(detail)).wrap(Wrap { trim: false });
@@ -189,17 +189,17 @@ fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App) {
 
 fn draw_status(frame: &mut Frame, area: Rect, status: Option<&StatusInfo>) {
     let Some(status) = status else {
-        frame.render_widget(Line::styled("Cargando…", dim()), area);
+        frame.render_widget(Line::styled("Loading…", dim()), area);
         return;
     };
     let mut lines = Vec::new();
     if !status.checks.is_empty() {
-        lines.push(heading("Comprobaciones"));
+        lines.push(heading("Checks"));
         for check in &status.checks {
             let (mark, color) = if check.ok {
                 ("ok ", Color::Green)
             } else {
-                ("MAL", Color::Red)
+                ("FAIL", Color::Red)
             };
             lines.push(Line::from(vec![
                 Span::styled(mark, Style::new().fg(color).add_modifier(Modifier::BOLD)),
@@ -209,14 +209,14 @@ fn draw_status(frame: &mut Frame, area: Rect, status: Option<&StatusInfo>) {
         }
         lines.push(Line::raw(""));
     }
-    lines.push(heading("Memoria"));
+    lines.push(heading("Memory"));
     lines.push(Line::raw(format!(
-        "{} memorias · {} sin usar",
+        "{} memories · {} unused",
         status.total_memories, status.never_used
     )));
     lines.push(Line::raw(""));
     lines.push(heading(&format!(
-        "Conflictos pendientes: {}",
+        "Open conflicts: {}",
         status.conflicts.len()
     )));
     for conflict in &status.conflicts {
@@ -239,11 +239,11 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
 
 fn hints(app: &App) -> &'static str {
     match (app.mode, app.view) {
-        (Mode::Search, _) => "Enter fijar · Esc borrar · ↑↓ mover",
+        (Mode::Search, _) => "Enter keep · Esc clear · ↑↓ move",
         (Mode::Normal, View::List) => {
-            "j/k mover · Enter abrir · / buscar · c copiar · Tab vista · q salir"
+            "j/k move · Enter open · / search · c copy · Tab view · q quit"
         }
-        (Mode::Normal, View::Detail) => "j/k desplazar · c copiar · Esc volver · q salir",
-        (Mode::Normal, View::Status) => "Tab vista · Esc volver · q salir",
+        (Mode::Normal, View::Detail) => "j/k scroll · c copy · Esc back · q quit",
+        (Mode::Normal, View::Status) => "Tab view · Esc back · q quit",
     }
 }

@@ -1,10 +1,10 @@
-# saispace en Codex
+# saispace in Codex
 
 ```sh
-sai setup codex   # conecta el MCP de saispace (~/.codex/config.toml)
-sai setup rules   # tus reglas y el flujo de saispace en ~/.codex/AGENTS.md
+sai setup codex   # connect the saispace MCP server (~/.codex/config.toml)
+sai setup rules   # your rules and the saispace workflow in ~/.codex/AGENTS.md
 ```
 
-`sai setup rules` escribe dos bloques con marcas en `$CODEX_HOME/AGENTS.md` (por defecto `~/.codex/AGENTS.md`): tus reglas globales (`saispace:rules`) y el flujo de trabajo (`saispace:workflow`, de [`../agents/workflow.md`](../agents/workflow.md)). El texto fuera de las marcas no se toca y, si el fichero ya tenía texto tuyo, la primera vez se guarda una copia `.bak`.
+`sai setup rules` writes two marked blocks into `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`): your global rules (`saispace:rules`) and the workflow (`saispace:workflow`, from [`../agents/workflow.md`](../agents/workflow.md)). Text outside the markers is never touched, and if the file already had text of yours a `.bak` copy is saved the first time.
 
-Para quitarlo: `sai setup rules --uninstall` (solo borra los bloques de saispace).
+To remove it: `sai setup rules --uninstall` (only deletes the saispace blocks).

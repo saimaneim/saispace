@@ -1,12 +1,12 @@
-# saispace en Cursor
+# saispace in Cursor
 
 ```sh
-sai setup cursor   # conecta el MCP de saispace (~/.cursor/mcp.json)
-sai setup rules    # dentro del repositorio: crea .cursor/rules/saispace.mdc
+sai setup cursor   # connect the saispace MCP server (~/.cursor/mcp.json)
+sai setup rules    # inside the repository: creates .cursor/rules/saispace.mdc
 ```
 
-Cursor no tiene un fichero global de reglas, así que `sai setup rules`, ejecutado dentro de un repositorio git, escribe `.cursor/rules/saispace.mdc` en su raíz con `alwaysApply: true` y el flujo de [`../agents/workflow.md`](../agents/workflow.md). Fuera de un repositorio solo indica cómo hacerlo. Tus reglas globales se pegan a mano en Settings > Rules.
+Cursor has no global rules file, so `sai setup rules`, run inside a git repository, writes `.cursor/rules/saispace.mdc` at its root with `alwaysApply: true` and the workflow from [`../agents/workflow.md`](../agents/workflow.md). Outside a repository it only explains how. Paste your global rules by hand in Settings > Rules.
 
-Si ya existe un `saispace.mdc` que no escribió saispace, se deja igual.
+A `saispace.mdc` that saispace did not write is left as is.
 
-Para quitarlo: `sai setup rules --uninstall` desde el repositorio (borra el `.mdc` solo si es de saispace).
+To remove it: `sai setup rules --uninstall` from the repository (deletes the `.mdc` only when it is saispace's).

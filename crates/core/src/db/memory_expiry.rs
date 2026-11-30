@@ -18,7 +18,7 @@ pub fn parse_until(raw: &str, now: DateTime<Utc>) -> CoreResult<DateTime<Utc>> {
     let raw = raw.trim();
     let invalid = || {
         CoreError::Validation(format!(
-            "fecha de caducidad no válida: {raw} (usa 2026-12-01, 2026-12-01T10:00:00Z, 6h o 3d)"
+            "invalid expiry: {raw} (use 2026-12-01, 2026-12-01T10:00:00Z, 6h or 3d)"
         ))
     };
     let at = if let Ok(at) = DateTime::parse_from_rfc3339(raw) {
@@ -40,7 +40,9 @@ pub fn parse_until(raw: &str, now: DateTime<Utc>) -> CoreResult<DateTime<Utc>> {
         now.checked_add_signed(span).ok_or_else(invalid)?
     };
     if at <= now {
-        return Err(CoreError::Validation(format!("la caducidad {raw} ya pasó")));
+        return Err(CoreError::Validation(format!(
+            "expiry {raw} is already past"
+        )));
     }
     Ok(at)
 }

@@ -20,7 +20,7 @@ pub fn context_budget_from_env() -> usize {
         .map_or(CONTEXT_BUDGET, |n| n.max(MIN_CONTEXT_BUDGET))
 }
 
-const CUT_NOTE: &str = "- … más con `sai memory search`\n";
+const CUT_NOTE: &str = "- … more with `sai memory search`\n";
 
 /// Appends `line` while it fits in `budget`; once one line does not fit,
 /// every later line is dropped and a single cut note is written.
@@ -70,7 +70,7 @@ impl Budget {
 
 /// Notice prepended to the session-start index after Claude Code compacts the
 /// conversation, reminding the agent to persist what it worked on.
-pub const COMPACT_NOTICE: &str = "## Primera acción tras compactar\nGuarda un `session_summary` con lo trabajado antes de compactar (Goal, Discoveries, Accomplished, Next steps): `save_memory` con kind session_summary, o `sai memory save --kind session_summary`. Usa el mismo topic_key de la sesión si ya guardaste uno.\n";
+pub const COMPACT_NOTICE: &str = "## First action after compaction\nSave a `session_summary` of the work done before compaction (Goal, Discoveries, Accomplished, Next steps): `save_memory` with kind session_summary, or `sai memory save --kind session_summary`. Reuse the session topic_key if you already saved one.\n";
 
 #[must_use]
 pub fn render_compact_notice() -> &'static str {
@@ -134,7 +134,7 @@ fn render_environment(out: &mut String, budget: &mut Budget, context: &MemoryCon
         .map(|h| crate::recall::host_label(h))
         .collect();
     let header = format!(
-        "\n## Entorno: {}\nLecciones de este entorno: aplícalas sin esperar a que el usuario lo recuerde.\n",
+        "\n## Environment: {}\nLessons for this environment: apply them without waiting for the user to remind you.\n",
         hosts.join(" + ")
     );
     let lines = context.environment.iter().map(|m| {
@@ -151,7 +151,7 @@ fn render_environment(out: &mut String, budget: &mut Budget, context: &MemoryCon
 fn render_temporary(out: &mut String, budget: &mut Budget, context: &MemoryContext) {
     let lines = context.temporary.iter().map(|t| {
         format!(
-            "- {}: {} · hasta {} [{}]\n",
+            "- {}: {} · until {} [{}]\n",
             t.memory.title,
             rule_preview(&t.memory.content, 160),
             t.expires_at.format("%Y-%m-%d %H:%M UTC"),
@@ -160,7 +160,7 @@ fn render_temporary(out: &mut String, budget: &mut Budget, context: &MemoryConte
     });
     budget.section(
         out,
-        "\n## Estado temporal\nHechos con caducidad: tenlos en cuenta antes de actuar (p. ej. no delegues a un proveedor sin cuota).\n",
+        "\n## Temporary state\nFacts that expire: weigh them before acting (e.g. do not delegate to a provider out of quota).\n",
         lines,
     );
 }
@@ -168,8 +168,8 @@ fn render_temporary(out: &mut String, budget: &mut Budget, context: &MemoryConte
 fn render_open_tasks(out: &mut String, budget: &mut Budget, context: &MemoryContext) {
     let lines = context.open_tasks.iter().map(|t| {
         let status = match t.status {
-            TaskStatus::InProgress => " (en curso)",
-            TaskStatus::Blocked => " (bloqueada)",
+            TaskStatus::InProgress => " (in progress)",
+            TaskStatus::Blocked => " (blocked)",
             _ => "",
         };
         let goal = t
@@ -184,7 +184,7 @@ fn render_open_tasks(out: &mut String, budget: &mut Budget, context: &MemoryCont
     });
     budget.section(
         out,
-        "\n## Pendiente del plan\nTareas sin cerrar. Termínalas o di al usuario por qué no; al acabar una, `sai plan done <id>` (o complete_task).\n",
+        "\n## Open plan tasks\nFinish them or tell the user why not; when one is done, `sai plan done <id>` (or complete_task).\n",
         lines,
     );
 }
@@ -208,13 +208,13 @@ pub fn render_context_within(
     };
     match project {
         Some(p) => {
-            let _ = writeln!(out, "# Memoria de {} ({})", p.name, p.path);
+            let _ = writeln!(out, "# {} memory ({})", p.name, p.path);
         }
-        None => out.push_str("# Memoria global (este directorio aún no tiene memorias propias)\n"),
+        None => out.push_str("# Global memory (this directory has no memories of its own yet)\n"),
     }
     out.push_str(
-        "`sai memory get <id>` abre una (con sus enlaces); `sai memory search \"<texto>\"` busca.\n\
-         Guarda decisiones, causas raíz y pendientes con `sai memory save --topic <tema>` (mismo tema = actualiza). Si el usuario te corrige, guárdalo con `--kind preference`.\n",
+        "`sai memory get <id>` opens one (with its links); `sai memory search \"<text>\"` searches.\n\
+         Save decisions, root causes and pending work with `sai memory save --topic <topic>` (same topic = update). When the user corrects you, save it with `--kind preference`.\n",
     );
     let preferences = context.preferences.iter().map(|m| {
         format!(
@@ -224,7 +224,7 @@ pub fn render_context_within(
             short_id(m.id)
         )
     });
-    budget.section(&mut out, "\n## Preferencias del usuario\n", preferences);
+    budget.section(&mut out, "\n## User preferences\n", preferences);
     render_environment(&mut out, &mut budget, context);
     render_temporary(&mut out, &mut budget, context);
     let pinned = context.pinned.iter().map(|m| {
@@ -236,11 +236,11 @@ pub fn render_context_within(
             excerpt(&m.content, 240)
         )
     });
-    budget.section(&mut out, "\n## Fijadas\n", pinned);
+    budget.section(&mut out, "\n## Pinned\n", pinned);
     render_open_tasks(&mut out, &mut budget, context);
     if let Some(m) = &context.last_session {
         let header = format!(
-            "\n## Última sesión · {} · {}\n",
+            "\n## Last session · {} · {}\n",
             m.updated_at.format("%Y-%m-%d"),
             short_id(m.id),
         );
@@ -259,7 +259,7 @@ pub fn render_context_within(
             short_id(m.id)
         )
     });
-    budget.section(&mut out, "\n## Memorias\n", memories);
+    budget.section(&mut out, "\n## Memories\n", memories);
     let consolidate = context.consolidate.iter().map(|hint| {
         format!(
             "- {} {} ≈ {} {}\n",
@@ -271,7 +271,7 @@ pub fn render_context_within(
     });
     budget.section(
         &mut out,
-        "\n## Para consolidar\nParecen la misma memoria: si lo son, únelas antes de terminar con `consolidate_memories` o `sai memory merge` (no se borra nada).\n",
+        "\n## To consolidate\nThese look like the same memory: if they are, merge them before you finish with `consolidate_memories` or `sai memory merge` (nothing is deleted).\n",
         consolidate,
     );
     if context.preferences.is_empty()
@@ -282,7 +282,7 @@ pub fn render_context_within(
         && context.open_tasks.is_empty()
         && context.temporary.is_empty()
     {
-        out.push_str("\nSin memorias todavía.\n");
+        out.push_str("\nNo memories yet.\n");
     }
     out
 }
@@ -291,18 +291,18 @@ pub fn render_context_within(
 pub fn relation_label(link: &MemoryLink) -> &'static str {
     use crate::models::LinkDirection::{In, Out};
     match (link.relation, link.direction) {
-        (MemoryRelation::Related, _) => "relacionada",
-        (MemoryRelation::DependsOn, Out) => "depende de",
-        (MemoryRelation::DependsOn, In) => "la necesita",
-        (MemoryRelation::Supersedes, Out) => "absorbió",
-        (MemoryRelation::Supersedes, In) => "absorbida por",
+        (MemoryRelation::Related, _) => "related",
+        (MemoryRelation::DependsOn, Out) => "depends on",
+        (MemoryRelation::DependsOn, In) => "needed by",
+        (MemoryRelation::Supersedes, Out) => "absorbed",
+        (MemoryRelation::Supersedes, In) => "absorbed by",
     }
 }
 
 #[must_use]
 pub fn render_memory(m: &Memory, links: &[MemoryLink]) -> String {
     let mut out = format!(
-        "# {}\n{} · {} · {} · actualizada {}{}{}\n\n{}",
+        "# {}\n{} · {} · {} · updated {}{}{}\n\n{}",
         m.title,
         kind_label(m.kind),
         m.project_name.as_deref().unwrap_or("global"),
@@ -310,15 +310,15 @@ pub fn render_memory(m: &Memory, links: &[MemoryLink]) -> String {
         m.updated_at.format("%Y-%m-%d %H:%M"),
         m.topic_key
             .as_deref()
-            .map_or_else(String::new, |t| format!(" · tema {t}")),
+            .map_or_else(String::new, |t| format!(" · topic {t}")),
         m.superseded_by.map_or_else(String::new, |by| format!(
-            " · archivada: consolidada en {}",
+            " · archived: merged into {}",
             short_id(by)
         )),
         m.content.trim()
     );
     if !links.is_empty() {
-        out.push_str("\n\n## Enlaces\n");
+        out.push_str("\n\n## Links\n");
         for link in links {
             let _ = writeln!(
                 out,
@@ -326,7 +326,7 @@ pub fn render_memory(m: &Memory, links: &[MemoryLink]) -> String {
                 relation_label(link),
                 link.title,
                 short_id(link.id),
-                if link.archived { " (archivada)" } else { "" }
+                if link.archived { " (archived)" } else { "" }
             );
         }
     }
@@ -368,7 +368,7 @@ mod tests {
     fn test_render_context_empty_state() {
         let context = MemoryContext::default();
         let rendered = render_context(None, &context);
-        assert!(rendered.contains("Sin memorias todavía."));
+        assert!(rendered.contains("No memories yet."));
     }
 
     #[test]
@@ -385,8 +385,8 @@ mod tests {
         };
         let context = MemoryContext::default();
         let rendered = render_context(Some(&project), &context);
-        assert!(rendered.contains("# Memoria de mi-proyecto (/home/user/mi-proyecto)"));
-        assert!(!rendered.contains("# Memoria global"));
+        assert!(rendered.contains("# mi-proyecto memory (/home/user/mi-proyecto)"));
+        assert!(!rendered.contains("# Global memory"));
     }
 
     #[test]
@@ -394,7 +394,7 @@ mod tests {
         let context = MemoryContext::default();
         let rendered = render_context(None, &context);
         assert!(
-            rendered.contains("# Memoria global (este directorio aún no tiene memorias propias)")
+            rendered.contains("# Global memory (this directory has no memories of its own yet)")
         );
     }
 
@@ -425,7 +425,7 @@ mod tests {
             ..MemoryContext::default()
         };
         let rendered = render_context(None, &context);
-        assert!(rendered.contains("- … más con `sai memory search`"));
+        assert!(rendered.contains("- … more with `sai memory search`"));
     }
 
     #[test]
@@ -440,7 +440,7 @@ mod tests {
         let rendered = render_context_within(None, &context, 2_000);
         assert!(rendered.len() <= 2_000, "{}", rendered.len());
         assert!(rendered.contains("Preferencia 0"));
-        assert_eq!(rendered.matches("… más con").count(), 1);
+        assert_eq!(rendered.matches("… more with").count(), 1);
     }
 
     #[test]
@@ -458,7 +458,7 @@ mod tests {
         };
         let rendered = render_context_within(None, &context, 1_000);
         assert!(rendered.len() <= 1_000, "{}", rendered.len());
-        assert_eq!(rendered.matches("… más con").count(), 1);
+        assert_eq!(rendered.matches("… more with").count(), 1);
     }
 
     fn memory(title: &str, content: &str) -> Memory {
@@ -505,7 +505,7 @@ mod tests {
             ..MemoryContext::default()
         };
         let rendered = render_context(None, &context);
-        assert!(rendered.contains("## Para consolidar"));
+        assert!(rendered.contains("## To consolidate"));
         assert!(rendered.contains("consolidate_memories"));
         assert!(rendered.contains(&format!(
             "- {} Auth con cookies ≈ {} Auth cookies v2",
@@ -528,12 +528,9 @@ mod tests {
             archived: false,
         }];
         let rendered = render_memory(&archived, &links);
+        assert!(rendered.contains(&format!("archived: merged into {}", short_id(survivor.id))));
         assert!(rendered.contains(&format!(
-            "archivada: consolidada en {}",
-            short_id(survivor.id)
-        )));
-        assert!(rendered.contains(&format!(
-            "- absorbida por Superviviente [{}]",
+            "- absorbed by Superviviente [{}]",
             short_id(survivor.id)
         )));
     }

@@ -366,7 +366,7 @@ fn scan_opencode(inv: &mut AiInventory, home: &Path) {
 }
 
 fn scan_others(inv: &mut AiInventory, home: &Path) {
-    scan_skills(inv, "Compartidas", &home.join(".agents").join("skills"));
+    scan_skills(inv, "Shared", &home.join(".agents").join("skills"));
     push_instruction(inv, "Gemini", &home.join(".gemini").join("GEMINI.md"));
     push_instruction(inv, "Codex", &home.join(".codex").join("AGENTS.md"));
     let mut warnings = Vec::new();

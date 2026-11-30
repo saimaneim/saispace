@@ -45,6 +45,16 @@ interface Look {
 }
 
 const COMMIT_LOOKS: Record<string, Omit<Look, "label">> = {
+  New: { icon: Sparkles, tone: "text-signal-teal" },
+  Fix: { icon: Wrench, tone: "text-status-amber" },
+  Faster: { icon: Zap, tone: "text-status-amber" },
+  Internal: { icon: RefreshCw, tone: "text-fog" },
+  Docs: { icon: BookOpen, tone: "text-fog" },
+  Tests: { icon: FlaskConical, tone: "text-fog" },
+  Style: { icon: Palette, tone: "text-fog" },
+  Maintenance: { icon: Settings2, tone: "text-fog" },
+  Reverted: { icon: Undo2, tone: "text-coral-red" },
+  Security: { icon: ShieldCheck, tone: "text-coral-red" },
   Nuevo: { icon: Sparkles, tone: "text-signal-teal" },
   Arreglo: { icon: Wrench, tone: "text-status-amber" },
   "Más rápido": { icon: Zap, tone: "text-status-amber" },

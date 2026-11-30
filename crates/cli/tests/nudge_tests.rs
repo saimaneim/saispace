@@ -369,6 +369,6 @@ fn stop_names_repeated_errors_and_suggests_a_trigger() {
     assert_eq!(value["decision"], "block");
     let reason = value["reason"].as_str().expect("reason");
     assert!(reason.starts_with(STOP_REMINDER), "{reason}");
-    assert!(reason.contains("`exit code 144` (2 veces)"), "{reason}");
+    assert!(reason.contains("`exit code 144` (2 times)"), "{reason}");
     assert!(reason.contains("--trigger"), "{reason}");
 }

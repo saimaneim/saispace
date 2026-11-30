@@ -222,7 +222,7 @@ pub async fn memory_stale(
     let project_id = match project_id {
         Some(raw) => Some(
             Uuid::parse_str(&raw)
-                .map_err(|err| CoreError::Validation(format!("project_id inválido: {err}")))?,
+                .map_err(|err| CoreError::Validation(format!("invalid project_id: {err}")))?,
         ),
         None => None,
     };

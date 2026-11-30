@@ -93,9 +93,9 @@ impl Db {
                     let key_str = topic_key
                         .as_deref()
                         .filter(|k| !k.is_empty())
-                        .unwrap_or("indicado");
+                        .unwrap_or("given");
                     Err(CoreError::Validation(format!(
-                        "ya existe una memoria con el tema '{key_str}' en este proyecto"
+                        "a memory with topic '{key_str}' already exists in this project"
                     )))
                 } else {
                     Err(CoreError::Database(err))

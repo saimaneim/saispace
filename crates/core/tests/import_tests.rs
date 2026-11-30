@@ -318,7 +318,7 @@ async fn invalid_newest_observation_does_not_hide_an_older_valid_one() {
             .unwrap();
     assert_eq!(content, "Local first, no cloud", "{report:?}");
     assert!(
-        report.skipped.iter().any(|s| s.contains("sin título")),
+        report.skipped.iter().any(|s| s.contains("no title")),
         "{report:?}"
     );
 }
