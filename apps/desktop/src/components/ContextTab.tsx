@@ -232,13 +232,16 @@ export function ContextTab({ project }: ContextTabProps) {
   const [openCategories, setOpenCategories] = useState<Set<string>>(new Set(["guidelines"]));
   const [openSkills, setOpenSkills] = useState<Set<string>>(new Set());
 
+  const filesSeq = useRef(0);
   const loadFiles = useCallback(async () => {
+    const seq = ++filesSeq.current;
     try {
       const list = await api.listContextFiles(project.id);
+      if (seq !== filesSeq.current) return;
       setFiles(list);
       setFilesFresh(true);
     } catch {
-      setFiles([]);
+      if (seq === filesSeq.current) setFiles([]);
     }
   }, [project.id]);
 
