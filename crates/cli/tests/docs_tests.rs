@@ -64,5 +64,8 @@ fn readme_names_every_import_source() {
         .into_iter()
         .filter(|name| !readme.contains(&format!("sai import {name}")))
         .collect();
-    assert!(missing.is_empty(), "README.md does not mention: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "README.md does not mention: {missing:?}"
+    );
 }
