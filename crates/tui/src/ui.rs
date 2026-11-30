@@ -1,14 +1,17 @@
 //! Rendering. Only foreground colors from the ANSI base set and modifiers:
 //! backgrounds stay `Color::Reset` so the user's terminal theme shows through.
 
-use crate::app::{App, Detail, Mode, Notice, StatusInfo, View};
+use crate::app::{App, Detail, Lang, Mode, Notice, StatusInfo, View};
 use chrono::Local;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
-use saispace_core::{LinkDirection, MemoryKind, short_id};
+use saispace_core::{
+    GoalStatus, LinkDirection, MemoryKind, Plan, TaskStatus, TechRule, TimelineDay, TimelineKind,
+    short_id,
+};
 
 const ACCENT: Color = Color::Blue;
 
@@ -24,18 +27,111 @@ fn heading(text: &str) -> Line<'static> {
     Line::styled(text.to_string(), accent())
 }
 
+/// Picks the English or Spanish text without allocating.
+fn tr<'a>(lang: Lang, en: &'a str, es: &'a str) -> &'a str {
+    match lang {
+        Lang::En => en,
+        Lang::Es => es,
+    }
+}
+
 #[must_use]
-pub fn kind_label(kind: MemoryKind) -> &'static str {
-    match kind {
-        MemoryKind::Decision => "decision",
-        MemoryKind::Architecture => "architecture",
-        MemoryKind::Bugfix => "bugfix",
-        MemoryKind::Pattern => "pattern",
-        MemoryKind::Config => "config",
-        MemoryKind::Discovery => "discovery",
-        MemoryKind::Preference => "preference",
-        MemoryKind::SessionSummary => "session",
-        MemoryKind::Note => "note",
+pub fn kind_label(kind: MemoryKind, lang: Lang) -> &'static str {
+    match (kind, lang) {
+        (MemoryKind::Decision, Lang::En) => "decision",
+        (MemoryKind::Decision, Lang::Es) => "decisión",
+        (MemoryKind::Architecture, Lang::En) => "architecture",
+        (MemoryKind::Architecture, Lang::Es) => "arquitectura",
+        (MemoryKind::Bugfix, Lang::En) => "bugfix",
+        (MemoryKind::Bugfix, Lang::Es) => "arreglo",
+        (MemoryKind::Pattern, Lang::En) => "pattern",
+        (MemoryKind::Pattern, Lang::Es) => "patrón",
+        (MemoryKind::Config, Lang::En | Lang::Es) => "config",
+        (MemoryKind::Discovery, Lang::En) => "discovery",
+        (MemoryKind::Discovery, Lang::Es) => "hallazgo",
+        (MemoryKind::Preference, Lang::En) => "preference",
+        (MemoryKind::Preference, Lang::Es) => "preferencia",
+        (MemoryKind::SessionSummary, Lang::En) => "session",
+        (MemoryKind::SessionSummary, Lang::Es) => "sesión",
+        (MemoryKind::Note, Lang::En) => "note",
+        (MemoryKind::Note, Lang::Es) => "nota",
+    }
+}
+
+fn goal_label(status: GoalStatus, lang: Lang) -> &'static str {
+    match (status, lang) {
+        (GoalStatus::Active, Lang::En) => "active",
+        (GoalStatus::Active, Lang::Es) => "activo",
+        (GoalStatus::Completed, Lang::En) => "completed",
+        (GoalStatus::Completed, Lang::Es) => "completado",
+        (GoalStatus::Archived, Lang::En) => "archived",
+        (GoalStatus::Archived, Lang::Es) => "archivado",
+    }
+}
+
+fn task_label(status: TaskStatus, lang: Lang) -> &'static str {
+    match (status, lang) {
+        (TaskStatus::Todo, Lang::En) => "todo",
+        (TaskStatus::Todo, Lang::Es) => "pendiente",
+        (TaskStatus::InProgress, Lang::En) => "in progress",
+        (TaskStatus::InProgress, Lang::Es) => "en curso",
+        (TaskStatus::Blocked, Lang::En) => "blocked",
+        (TaskStatus::Blocked, Lang::Es) => "bloqueada",
+        (TaskStatus::Done, Lang::En) => "done",
+        (TaskStatus::Done, Lang::Es) => "hecha",
+        (TaskStatus::Cancelled, Lang::En) => "cancelled",
+        (TaskStatus::Cancelled, Lang::Es) => "cancelada",
+    }
+}
+
+fn timeline_label(kind: TimelineKind, lang: Lang) -> &'static str {
+    match (kind, lang) {
+        (TimelineKind::GoalCompleted, Lang::En) => "goal",
+        (TimelineKind::GoalCompleted, Lang::Es) => "objetivo",
+        (TimelineKind::Release, Lang::En) => "release",
+        (TimelineKind::Release, Lang::Es) => "versión",
+        (TimelineKind::TaskCompleted, Lang::En) => "task",
+        (TimelineKind::TaskCompleted, Lang::Es) => "tarea",
+        (TimelineKind::Commit, Lang::En) => "change",
+        (TimelineKind::Commit, Lang::Es) => "cambio",
+        (TimelineKind::Memory, Lang::En) => "memory",
+        (TimelineKind::Memory, Lang::Es) => "memoria",
+    }
+}
+
+fn kpi_label(name: &str, lang: Lang) -> &'static str {
+    match (name, lang) {
+        ("memories_active", Lang::En) => "Active memories",
+        ("memories_active", Lang::Es) => "Memorias activas",
+        ("memories_archived", Lang::En) => "Archived memories",
+        ("memories_archived", Lang::Es) => "Memorias archivadas",
+        ("preferences_active", Lang::En) => "Active preferences",
+        ("preferences_active", Lang::Es) => "Preferencias activas",
+        ("duplicate_pairs", Lang::En) => "Duplicate pairs",
+        ("duplicate_pairs", Lang::Es) => "Pares duplicados",
+        ("stale_memories", Lang::En) => "Stale memories",
+        ("stale_memories", Lang::Es) => "Memorias desactualizadas",
+        ("link_density", Lang::En) => "Link density",
+        ("link_density", Lang::Es) => "Densidad de enlaces",
+        ("topic_key_ratio", Lang::En) => "Topic key usage",
+        ("topic_key_ratio", Lang::Es) => "Uso de topic key",
+        ("reuse_rate_30d", Lang::En) => "Reuse rate (30d)",
+        ("reuse_rate_30d", Lang::Es) => "Reutilización (30d)",
+        ("saves_7d", Lang::En) => "Saved (7d)",
+        ("saves_7d", Lang::Es) => "Guardadas (7d)",
+        ("agents_active_7d", Lang::En) => "Active agents (7d)",
+        ("agents_active_7d", Lang::Es) => "Agentes activos (7d)",
+        ("index_bytes", Lang::En) => "Index size",
+        ("index_bytes", Lang::Es) => "Tamaño del índice",
+        ("corrections_7d", Lang::En) => "Corrections (7d)",
+        ("corrections_7d", Lang::Es) => "Correcciones (7d)",
+        ("stop_blocks_7d", Lang::En) => "Stop blocks (7d)",
+        ("stop_blocks_7d", Lang::Es) => "Paradas (7d)",
+        ("recalls_7d", Lang::En) => "Recalls (7d)",
+        ("recalls_7d", Lang::Es) => "Recuperaciones (7d)",
+        ("lesson_conversion_7d", Lang::En) => "Lesson conversion (7d)",
+        ("lesson_conversion_7d", Lang::Es) => "Conversión de lecciones (7d)",
+        _ => "",
     }
 }
 
@@ -48,26 +144,46 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .areas(frame.area());
     draw_header(frame, header, app);
     match app.view {
-        View::List => draw_list(frame, body, app),
+        View::Memories => draw_list(frame, body, app),
         View::Detail => draw_detail(frame, body, app),
-        View::Status => draw_status(frame, body, app.status.as_ref()),
+        View::Plan => {
+            let text = plan_text(app.plan.as_ref(), app.lang);
+            render_scroll(frame, body, text, &mut app.plan_scroll);
+        }
+        View::History => {
+            let text = history_text(app.history.as_deref(), app.lang);
+            render_scroll(frame, body, text, &mut app.history_scroll);
+        }
+        View::Status => {
+            let text = status_text(app.status.as_ref(), app.lang);
+            render_scroll(frame, body, text, &mut app.status_scroll);
+        }
     }
     draw_footer(frame, footer, app);
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let mut spans = Vec::new();
-    for view in View::ALL {
+    for (index, view) in View::ALL.into_iter().enumerate() {
         let style = if view == app.view {
             accent().add_modifier(Modifier::UNDERLINED)
         } else {
             dim()
         };
-        spans.push(Span::styled(view.title(), style));
+        spans.push(Span::styled(
+            format!("{} {}", index + 1, view.title(app.lang)),
+            style,
+        ));
         spans.push(Span::raw("  "));
     }
     if let Some(project) = &app.project {
-        spans.push(Span::styled(project.clone(), dim()));
+        spans.push(Span::styled(project.name.clone(), dim()));
+    }
+    if app.global {
+        spans.push(Span::styled(
+            tr(app.lang, "  global only", "  solo global"),
+            dim(),
+        ));
     }
     frame.render_widget(Line::from(spans), area);
 }
@@ -86,9 +202,9 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
     }
     if app.memories.is_empty() {
         let text = if app.query.is_empty() {
-            "No memories"
+            tr(app.lang, "No memories", "Sin memorias")
         } else {
-            "No results"
+            tr(app.lang, "No results", "Sin resultados")
         };
         frame.render_widget(Line::styled(text, dim()), rows);
         return;
@@ -99,7 +215,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         .map(|m| {
             let preview = m.content.lines().next().unwrap_or_default();
             ListItem::new(Line::from(vec![
-                Span::styled(format!("{:<13}", kind_label(m.kind)), dim()),
+                Span::styled(format!("{:<13}", kind_label(m.kind, app.lang)), dim()),
                 Span::raw(m.title.clone()),
                 Span::styled(format!("  {preview}"), dim()),
             ]))
@@ -115,11 +231,11 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
     app.list_offset = state.offset();
 }
 
-fn detail_text(detail: &Detail) -> Text<'static> {
+fn detail_text(detail: &Detail, lang: Lang) -> Text<'static> {
     let m = &detail.memory;
     let mut lines = vec![heading(&m.title)];
     let mut meta = vec![
-        kind_label(m.kind).to_string(),
+        kind_label(m.kind, lang).to_string(),
         m.project_name
             .clone()
             .filter(|p| !p.is_empty())
@@ -139,7 +255,7 @@ fn detail_text(detail: &Detail) -> Text<'static> {
 
     if !detail.links.is_empty() {
         lines.push(Line::raw(""));
-        lines.push(heading("Links"));
+        lines.push(heading(tr(lang, "Links", "Enlaces")));
         for link in &detail.links {
             let arrow = match link.direction {
                 LinkDirection::Out => "→",
@@ -156,14 +272,14 @@ fn detail_text(detail: &Detail) -> Text<'static> {
 
     if !detail.timeline.is_empty() {
         lines.push(Line::raw(""));
-        lines.push(heading("History"));
+        lines.push(heading(tr(lang, "History", "Historial")));
         for day in &detail.timeline {
             lines.push(Line::styled(
                 day.date.format("%Y-%m-%d").to_string(),
                 Style::new().add_modifier(Modifier::BOLD),
             ));
             for item in &day.items {
-                let label = item.label.clone().unwrap_or_default();
+                let label = timeline_label(item.kind, lang);
                 lines.push(Line::from(vec![
                     Span::styled(format!("  {label:<12}"), dim()),
                     Span::raw(item.title.clone()),
@@ -176,25 +292,114 @@ fn detail_text(detail: &Detail) -> Text<'static> {
 
 fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App) {
     let Some(detail) = &app.detail else {
-        frame.render_widget(Line::styled("No memory open", dim()), area);
+        frame.render_widget(
+            Line::styled(
+                tr(app.lang, "No memory open", "Ninguna memoria abierta"),
+                dim(),
+            ),
+            area,
+        );
         return;
     };
-    let paragraph = Paragraph::new(detail_text(detail)).wrap(Wrap { trim: false });
-    let total = paragraph.line_count(area.width);
-    let max_scroll =
-        u16::try_from(total.saturating_sub(usize::from(area.height))).unwrap_or(u16::MAX);
-    app.clamp_detail_scroll(max_scroll);
-    frame.render_widget(paragraph.scroll((app.detail_scroll, 0)), area);
+    let text = detail_text(detail, app.lang);
+    render_scroll(frame, area, text, &mut app.detail_scroll);
 }
 
-fn draw_status(frame: &mut Frame, area: Rect, status: Option<&StatusInfo>) {
+fn plan_text(plan: Option<&Plan>, lang: Lang) -> Text<'static> {
+    let Some(plan) = plan else {
+        return Text::from(Line::styled(tr(lang, "Loading…", "Cargando…"), dim()));
+    };
+    let mut lines = vec![heading(tr(lang, "Goals", "Objetivos"))];
+    if plan.goals.is_empty() {
+        lines.push(Line::styled(tr(lang, "No goals", "Sin objetivos"), dim()));
+    }
+    for item in &plan.goals {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  [{}] ", goal_label(item.goal.status, lang)),
+                dim(),
+            ),
+            Span::raw(item.goal.title.clone()),
+            Span::styled(format!("  {}/{}", item.done, item.total), dim()),
+        ]));
+        if let Some(criteria) = &item.goal.criteria {
+            lines.push(Line::styled(
+                format!("    {}: {criteria}", tr(lang, "criteria", "criterio")),
+                dim(),
+            ));
+        }
+        for task in &item.tasks {
+            lines.push(task_line(task.status, &task.title, lang));
+        }
+    }
+    lines.push(Line::raw(""));
+    lines.push(heading(tr(lang, "Unattached tasks", "Tareas sin objetivo")));
+    if plan.loose_tasks.is_empty() {
+        lines.push(Line::styled(
+            tr(lang, "No unattached tasks", "Sin tareas sueltas"),
+            dim(),
+        ));
+    }
+    for task in &plan.loose_tasks {
+        lines.push(task_line(task.status, &task.title, lang));
+    }
+    Text::from(lines)
+}
+
+fn task_line(status: TaskStatus, title: &str, lang: Lang) -> Line<'static> {
+    let (mark, style) = match status {
+        TaskStatus::Done => ("[x]", dim()),
+        TaskStatus::Cancelled => ("[-]", dim()),
+        TaskStatus::Todo | TaskStatus::InProgress | TaskStatus::Blocked => ("[ ]", Style::new()),
+    };
+    let status_note = match status {
+        TaskStatus::Todo | TaskStatus::Done | TaskStatus::Cancelled => String::new(),
+        TaskStatus::InProgress | TaskStatus::Blocked => {
+            format!(" ({})", task_label(status, lang))
+        }
+    };
+    Line::from(vec![
+        Span::styled(format!("    {mark} "), style),
+        Span::styled(title.to_string(), style),
+        Span::styled(status_note, dim()),
+    ])
+}
+
+fn history_text(history: Option<&[TimelineDay]>, lang: Lang) -> Text<'static> {
+    let Some(history) = history else {
+        return Text::from(Line::styled(tr(lang, "Loading…", "Cargando…"), dim()));
+    };
+    if history.is_empty() {
+        return Text::from(Line::styled(tr(lang, "No history", "Sin historial"), dim()));
+    }
+    let mut lines = Vec::new();
+    for day in history {
+        lines.push(Line::styled(
+            day.date.format("%Y-%m-%d").to_string(),
+            accent(),
+        ));
+        for item in &day.items {
+            let label = timeline_label(item.kind, lang);
+            let mut spans = vec![
+                Span::styled(format!("  {label:<12}"), dim()),
+                Span::raw(item.title.clone()),
+            ];
+            if let Some(goal) = &item.goal {
+                spans.push(Span::styled(format!("  · {goal}"), dim()));
+            }
+            lines.push(Line::from(spans));
+        }
+    }
+    Text::from(lines)
+}
+
+fn status_text(status: Option<&StatusInfo>, lang: Lang) -> Text<'static> {
     let Some(status) = status else {
-        frame.render_widget(Line::styled("Loading…", dim()), area);
-        return;
+        return Text::from(Line::styled(tr(lang, "Loading…", "Cargando…"), dim()));
     };
     let mut lines = Vec::new();
     if !status.checks.is_empty() {
-        lines.push(heading("Checks"));
+        lines.push(heading(tr(lang, "Checks", "Comprobaciones")));
         for check in &status.checks {
             let (mark, color) = if check.ok {
                 ("ok ", Color::Green)
@@ -209,23 +414,87 @@ fn draw_status(frame: &mut Frame, area: Rect, status: Option<&StatusInfo>) {
         }
         lines.push(Line::raw(""));
     }
-    lines.push(heading("Memory"));
-    lines.push(Line::raw(format!(
-        "{} memories · {} unused",
-        status.total_memories, status.never_used
-    )));
+    lines.push(heading(tr(lang, "Memory", "Memoria")));
+    let usage = match lang {
+        Lang::En => format!(
+            "{} memories · {} unused",
+            status.total_memories, status.never_used
+        ),
+        Lang::Es => format!(
+            "{} memorias · {} sin usar",
+            status.total_memories, status.never_used
+        ),
+    };
+    lines.push(Line::raw(usage));
     lines.push(Line::raw(""));
-    lines.push(heading(&format!(
-        "Open conflicts: {}",
-        status.conflicts.len()
-    )));
+    lines.push(heading("KPIs"));
+    if status.kpis.is_empty() {
+        lines.push(Line::styled(tr(lang, "No KPIs", "Sin KPIs"), dim()));
+    }
+    for kpi in &status.kpis {
+        let label = kpi_label(&kpi.name, lang);
+        let label = if label.is_empty() {
+            kpi.name.as_str()
+        } else {
+            label
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {label:<26}"), dim()),
+            Span::raw(format_kpi(kpi.value)),
+        ]));
+    }
+    lines.push(Line::raw(""));
+    lines.push(heading(tr(lang, "Tech rules", "Reglas técnicas")));
+    if status.tech_rules.is_empty() {
+        lines.push(Line::styled(
+            tr(lang, "No tech rules", "Sin reglas técnicas"),
+            dim(),
+        ));
+    }
+    for rule in &status.tech_rules {
+        lines.push(tech_rule_line(rule));
+    }
+    lines.push(Line::raw(""));
+    lines.push(heading(&match lang {
+        Lang::En => format!("Open conflicts: {}", status.conflicts.len()),
+        Lang::Es => format!("Conflictos abiertos: {}", status.conflicts.len()),
+    }));
     for conflict in &status.conflicts {
         lines.push(Line::raw(format!(
             "{}  ↔  {}",
             conflict.left, conflict.right
         )));
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+    Text::from(lines)
+}
+
+fn tech_rule_line(rule: &TechRule) -> Line<'static> {
+    let version = rule
+        .version_req
+        .as_deref()
+        .filter(|v| !v.is_empty())
+        .map_or_else(String::new, |v| format!(" {v}"));
+    Line::from(vec![
+        Span::styled(format!("  {}{version}: ", rule.technology), dim()),
+        Span::raw(rule.rule.clone()),
+    ])
+}
+
+fn format_kpi(value: f64) -> String {
+    if value.fract().abs() < f64::EPSILON {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+    }
+}
+
+fn render_scroll(frame: &mut Frame, area: Rect, text: Text<'static>, scroll: &mut u16) {
+    let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
+    let total = paragraph.line_count(area.width);
+    let max_scroll =
+        u16::try_from(total.saturating_sub(usize::from(area.height))).unwrap_or(u16::MAX);
+    *scroll = (*scroll).min(max_scroll);
+    frame.render_widget(paragraph.scroll((*scroll, 0)), area);
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
@@ -238,12 +507,28 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn hints(app: &App) -> &'static str {
-    match (app.mode, app.view) {
-        (Mode::Search, _) => "Enter keep · Esc clear · ↑↓ move",
-        (Mode::Normal, View::List) => {
-            "j/k move · Enter open · / search · c copy · Tab view · q quit"
+    match (app.lang, app.mode, app.view) {
+        (Lang::En, Mode::Search, _) => "Enter keep · Esc clear · ↑↓ move",
+        (Lang::Es, Mode::Search, _) => "Enter mantiene · Esc limpia · ↑↓ mover",
+        (Lang::En, Mode::Normal, View::Memories) => {
+            "j/k move · Enter open · / search · g scope · p project · Tab · L · q quit"
         }
-        (Mode::Normal, View::Detail) => "j/k scroll · c copy · Esc back · q quit",
-        (Mode::Normal, View::Status) => "Tab view · Esc back · q quit",
+        (Lang::Es, Mode::Normal, View::Memories) => {
+            "j/k mover · Enter abrir · / buscar · g ámbito · p proyecto · Tab · L · q salir"
+        }
+        (Lang::En, Mode::Normal, View::Detail) => {
+            "j/k scroll · c copy · Esc back · p project · L lang · q quit"
+        }
+        (Lang::Es, Mode::Normal, View::Detail) => {
+            "j/k scroll · c copiar · Esc volver · p proyecto · L idioma · q salir"
+        }
+        (Lang::En, Mode::Normal, View::Plan | View::History) => {
+            "j/k scroll · Esc back · p project · L lang · q quit"
+        }
+        (Lang::Es, Mode::Normal, View::Plan | View::History) => {
+            "j/k scroll · Esc volver · p proyecto · L idioma · q salir"
+        }
+        (Lang::En, Mode::Normal, View::Status) => "j/k scroll · Esc back · L lang · q quit",
+        (Lang::Es, Mode::Normal, View::Status) => "j/k scroll · Esc volver · L idioma · q salir",
     }
 }

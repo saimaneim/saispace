@@ -116,8 +116,8 @@ enum Command {
         visible_alias = "update"
     )]
     Upgrade(upgrade::UpgradeArgs),
-    #[command(about = "Browse memories, links and status in the terminal (read-only)")]
-    Tui,
+    #[command(about = "Browse memories, the plan, history and status in the terminal (read-only)")]
+    Tui(tui::TuiArgs),
 }
 
 #[derive(Subcommand)]
@@ -164,7 +164,7 @@ fn main() -> ExitCode {
         Command::Setup(cmd) => setup::run(&cmd),
         Command::Bench(args) => bench::run(&args),
         Command::Kpi(args) => kpi::run(&args).map(|()| ExitCode::SUCCESS),
-        Command::Tui => tui::run().map(|()| ExitCode::SUCCESS),
+        Command::Tui(args) => tui::run(&args).map(|()| ExitCode::SUCCESS),
     };
     match result {
         Ok(code) => code,
