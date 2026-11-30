@@ -1,10 +1,10 @@
 id = "mcp-client-paths-single-source"
-description = "Las rutas de configuración MCP de cada agente viven solo en core/src/mcp_clients.rs"
+description = "Each agent's MCP config path lives only in core/src/mcp_clients.rs"
 severity = "error"
 files = ["crates/*/src/**/*.rs", "apps/desktop/src-tauri/src/**/*.rs"]
 exclude = ["crates/core/src/mcp_clients.rs"]
-fix = "Usa McpClient::config_path / install_dir"
+fix = "Use McpClient::config_path / install_dir"
 
 [check]
 kind = "forbid"
-pattern = 'join\("[^"]*(\.cursor/mcp\.json|windsurf/mcp_config\.json|claude_desktop_config\.json|cline_mcp_settings\.json|\.junie/mcp|mcp-config\.json|\.factory/mcp\.json|\.lmstudio/mcp\.json)|join\("\.(cursor|junie|factory|lmstudio|copilot|kiro)"\)\s*\.join\("(settings|mcp)'
+pattern = 'join\(r?#*"[^"]*(\.cursor/mcp\.json|windsurf/mcp_config\.json|claude_desktop_config\.json|cline_mcp_settings\.json|\.junie/mcp|mcp-config\.json|\.factory/mcp\.json|\.lmstudio/mcp\.json)|join\(r?#*"\.(cursor|junie|factory|lmstudio|copilot|kiro)"\)\s*\.join\("(settings|mcp)'

@@ -1,11 +1,11 @@
 id = "rust-no-unwrap"
-description = "Sin .unwrap()/.expect() en código de producción"
+description = "No .unwrap()/.expect() in production code"
 severity = "error"
 files = [
     "crates/*/src/**/*.rs",
     "apps/desktop/src-tauri/src/**/*.rs",
 ]
-fix = "Propaga el error con ? y un error tipado"
+fix = "Propagate the error with ? and a typed error"
 
 [check]
 kind = "forbid"

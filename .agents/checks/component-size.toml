@@ -1,5 +1,5 @@
 id = "component-size"
-description = "Componentes de menos de 800 líneas: parte los más grandes"
+description = "Components under 800 lines: split the bigger ones"
 severity = "warn"
 files = ["apps/desktop/src/components/**/*.tsx"]
 

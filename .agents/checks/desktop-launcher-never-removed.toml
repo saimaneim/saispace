@@ -1,8 +1,8 @@
 id = "desktop-launcher-never-removed"
-description = "El lanzador de la app nunca se borra: un icono anclado en la barra apunta a su nombre y queda en blanco"
+description = "The app launcher is never removed: a taskbar pin points at its file name and turns blank"
 severity = "error"
 files = ["apps/desktop/src-tauri/src/desktop_entry.rs"]
-fix = "Escribe o actualiza el .desktop con el mismo nombre; no lo borres"
+fix = "Write or update the .desktop file under the same name; never delete it"
 
 [check]
 kind = "forbid"

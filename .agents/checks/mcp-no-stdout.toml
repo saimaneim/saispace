@@ -1,8 +1,8 @@
 id = "mcp-no-stdout"
-description = "El MCP habla por stdout: nada de println!/print!"
+description = "The MCP server talks over stdout: no println!/print!"
 severity = "error"
 files = ["crates/mcp/src/**/*.rs"]
-fix = "Usa tracing (stderr)"
+fix = "Use tracing (stderr)"
 
 [check]
 kind = "forbid"
