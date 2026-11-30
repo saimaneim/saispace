@@ -161,12 +161,21 @@ fn set_new_file_mode(_: &fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `path` with `home` shown as `~`.
+/// `path` with `home` shown as `~`, also when one side is canonical and the
+/// other is not (macOS `/var` is `/private/var`).
 #[must_use]
 pub(crate) fn pretty(path: &Path, home: &Path) -> String {
-    match path.strip_prefix(home) {
-        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
-        _ => path.display().to_string(),
+    if home.as_os_str().is_empty() {
+        return path.display().to_string();
+    }
+    let canonical_home = fs::canonicalize(home).ok();
+    let rest = path
+        .strip_prefix(home)
+        .ok()
+        .or_else(|| path.strip_prefix(canonical_home.as_deref()?).ok());
+    match rest {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 
