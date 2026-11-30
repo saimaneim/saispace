@@ -34,9 +34,11 @@ describe("flujo: guardar y leer memoria", () => {
     expect(screen.getAllByText("Decisión").length).toBeGreaterThan(0);
     expect(screen.queryByText("De otro proyecto")).not.toBeInTheDocument();
     expect(screen.queryByText("Global, vive en la vista Global")).not.toBeInTheDocument();
-    expect(backend.callsTo("list_memories").at(-1)?.args).toMatchObject({
-      projectId: project.id,
-    });
+    // Other projects are prefetched in the background, so look for this
+    // project's read rather than the latest one.
+    expect(
+      backend.callsTo("list_memories").some((call) => call.args?.projectId === project.id),
+    ).toBe(true);
   });
 
   it("filtra memorias por texto y abre la seleccionada", async () => {

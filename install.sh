@@ -8,6 +8,18 @@ set -eu
 repo="saimaneim/saispace"
 bin_dir="${SAISPACE_BIN_DIR:-$HOME/.local/bin}"
 version="${SAISPACE_VERSION:-}"
+desktop_bin="${SAISPACE_DESKTOP_BIN:-}"
+if [ -z "$desktop_bin" ]; then
+  if [ ! -e "$bin_dir/saispace" ] && [ -e "$bin_dir/saispace-desktop" ]; then
+    desktop_bin="saispace-desktop"
+  else
+    desktop_bin="saispace"
+  fi
+fi
+case "$desktop_bin" in
+  saispace|saispace-desktop) ;;
+  *) echo "Unsupported desktop binary name: $desktop_bin" >&2; exit 1 ;;
+esac
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) target=linux-x64 ;;
@@ -17,17 +29,17 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 if [ -z "$version" ]; then
-  version=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+  version=$(curl -fsSL --connect-timeout 10 --max-time 30 "https://api.github.com/repos/$repo/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
 fi
 [ -n "$version" ] || { echo "Cannot find the latest version" >&2; exit 1; }
 
 archive="saispace-$version-$target.tar.gz"
 base="https://github.com/$repo/releases/download/$version"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp"; rm -f "$bin_dir"/.*.new.$$' EXIT
 
-curl -fsSL -o "$tmp/$archive" "$base/$archive"
-curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
+curl -fsSL --connect-timeout 10 --max-time 300 --speed-time 30 --speed-limit 1024 -o "$tmp/$archive" "$base/$archive"
+curl -fsSL --connect-timeout 10 --max-time 30 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
 expected=$(grep " $archive\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
 if command -v sha256sum >/dev/null 2>&1; then
   actual=$(sha256sum "$tmp/$archive" | cut -d' ' -f1)
@@ -38,12 +50,20 @@ fi
 
 mkdir -p "$bin_dir"
 tar -xzf "$tmp/$archive" -C "$tmp"
-# Each binary goes in under a temp name and is renamed over the old one, so a
-# running copy (the app, the MCP server or `sai update` itself) keeps working.
+# Every binary is staged first under a name unique to this run, then each is
+# renamed over the old one: a running copy (the app, the MCP server or
+# `sai update` itself) keeps working, two runs never share a staging file and
+# a failed copy leaves the old set in place.
+staged=""
 for bin in sai saispace-mcp saispace; do
   [ -f "$tmp/$bin" ] || continue
-  install -m 755 "$tmp/$bin" "$bin_dir/.$bin.new"
-  mv -f "$bin_dir/.$bin.new" "$bin_dir/$bin"
+  dest="$bin"
+  [ "$bin" = "saispace" ] && dest="$desktop_bin"
+  install -m 755 "$tmp/$bin" "$bin_dir/.$dest.new.$$"
+  staged="$staged $dest"
+done
+for bin in $staged; do
+  mv -f "$bin_dir/.$bin.new.$$" "$bin_dir/$bin"
 done
 echo "Installed $version in $bin_dir. Next: sai setup <agent> and sai doctor. To update: sai update"
 case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Add $bin_dir to your PATH" ;; esac

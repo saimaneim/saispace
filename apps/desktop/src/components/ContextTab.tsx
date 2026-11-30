@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, formatError } from "../lib/api";
+import { api, cached, formatError } from "../lib/api";
 import type { ContextFile, Project } from "../lib/types";
 import { cn } from "../lib/utils";
 import { Markdown } from "./Markdown";
@@ -215,7 +215,8 @@ Contexto y directrices principales de este proyecto.
 `;
 
 export function ContextTab({ project }: ContextTabProps) {
-  const [files, setFiles] = useState<ContextFile[]>([]);
+  const [files, setFiles] = useState<ContextFile[]>(() => cached.contextFiles(project.id) ?? []);
+  const [filesFresh, setFilesFresh] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [content, setContent] = useState("");
   const [savedContent, setSavedContent] = useState("");
@@ -231,12 +232,17 @@ export function ContextTab({ project }: ContextTabProps) {
   const [openCategories, setOpenCategories] = useState<Set<string>>(new Set(["guidelines"]));
   const [openSkills, setOpenSkills] = useState<Set<string>>(new Set());
 
+  const filesSeq = useRef(0);
   const loadFiles = useCallback(async () => {
+    const seq = ++filesSeq.current;
+    setFilesFresh(false);
     try {
       const list = await api.listContextFiles(project.id);
+      if (seq !== filesSeq.current) return;
       setFiles(list);
+      setFilesFresh(true);
     } catch {
-      setFiles([]);
+      // Keep the last known list so a failed refresh does not wipe the selection.
     }
   }, [project.id]);
 
@@ -278,6 +284,12 @@ export function ContextTab({ project }: ContextTabProps) {
       others[0]?.path
     );
   }, [files]);
+
+  // A file picked from the cached list may be gone from the fresh one.
+  useEffect(() => {
+    const vanished = selectedKey !== null && !files.some((f) => f.path === selectedKey);
+    if (filesFresh && vanished && content === savedContent) setSelectedKey(null);
+  }, [filesFresh, files, selectedKey, content, savedContent]);
 
   useEffect(() => {
     if (selectedKey === null && defaultKey) {

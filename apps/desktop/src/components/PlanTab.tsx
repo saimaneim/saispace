@@ -12,7 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, cached } from "../lib/api";
 import type { GoalWithTasks, Plan, PlanFilter, Project, Task, UpdateGoalInput } from "../lib/types";
 import { cn, formatTimeAgo } from "../lib/utils";
 
@@ -386,8 +386,8 @@ export function PlanTab({ project, refreshKey, onError, onChanged }: PlanTabProp
   // at the end. Archived goals stay out of the way.
   const filter: PlanFilter = "all";
   const [doneCollapsed, setDoneCollapsed] = useState(true);
-  const [plan, setPlan] = useState<Plan | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [plan, setPlan] = useState<Plan | null>(() => cached.plan(project.id, filter) ?? null);
+  const [loading, setLoading] = useState(plan === null);
   const [goalTitle, setGoalTitle] = useState("");
   const [criteria, setCriteria] = useState("");
   const [showCriteria, setShowCriteria] = useState(false);

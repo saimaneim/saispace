@@ -1,6 +1,6 @@
 import { ExternalLink, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, formatError } from "../lib/api";
+import { api, cached, formatError } from "../lib/api";
 import type { Project, Technology } from "../lib/types";
 import { cn } from "../lib/utils";
 import { TechIcon } from "./TechIcon";
@@ -147,8 +147,9 @@ function TechRow({
 }
 
 export function TechnologiesTab({ project }: TechnologiesTabProps) {
-  const [items, setItems] = useState<Technology[]>([]);
-  const [isLoaded, setIsLoaded] = useState(false);
+  const cachedItems = cached.technologies(project.id);
+  const [items, setItems] = useState<Technology[]>(cachedItems ?? []);
+  const [isLoaded, setIsLoaded] = useState(cachedItems !== undefined);
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [syncCount, setSyncCount] = useState(0);

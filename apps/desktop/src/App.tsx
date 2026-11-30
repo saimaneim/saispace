@@ -23,7 +23,7 @@ import { SearchDialog } from "./components/SearchDialog";
 import { Sidebar } from "./components/Sidebar";
 import { TechnologiesTab } from "./components/TechnologiesTab";
 import { WindowControls } from "./components/WindowControls";
-import { api, formatError } from "./lib/api";
+import { api, formatError, prefetchProject } from "./lib/api";
 import { type DefaultTabId, readDefaultTab } from "./lib/preferences";
 import type { ActivityEvent, Project, ProjectStatus, SearchHit, Task } from "./lib/types";
 import { cn } from "./lib/utils";
@@ -136,6 +136,21 @@ export function App() {
     const timer = window.setInterval(refreshPending, 5000);
     return () => window.clearInterval(timer);
   }, [refreshPending]);
+
+  useEffect(() => {
+    if (activeProjectId) prefetchProject(activeProjectId);
+  }, [activeProjectId]);
+
+  // Once the project list is in, warm every project in the background so
+  // the first visit to any of them paints from cache.
+  const warmed = useRef(false);
+  useEffect(() => {
+    if (warmed.current || projects.length === 0) return;
+    warmed.current = true;
+    projects.forEach((project, index) => {
+      window.setTimeout(() => prefetchProject(project.id), 300 + index * 80);
+    });
+  }, [projects]);
 
   const selectProject = useCallback((id: string) => {
     setIsGlobal(false);

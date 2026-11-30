@@ -11,6 +11,7 @@ import {
 } from "@dnd-kit/core";
 import { FolderOpen, Globe, Plus, Search, Settings, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Logo } from "./Logo";
 import type { Project, ProjectStatus } from "../lib/types";
 import { cn } from "../lib/utils";
 import { ProjectIcon } from "./ProjectIcon";
@@ -311,20 +312,7 @@ export function Sidebar({
     >
       <div className="text-mist flex h-full w-64 flex-col">
         <div data-tauri-drag-region className="flex h-12 flex-shrink-0 items-center gap-2.5 px-4">
-          <svg
-            width="20"
-            height="20"
-            viewBox="80 88 352 336"
-            fill="none"
-            strokeWidth="36"
-            xmlns="http://www.w3.org/2000/svg"
-            className="pointer-events-none flex-shrink-0"
-            aria-hidden="true"
-          >
-            <rect x="216" y="104" width="200" height="200" rx="48" className="stroke-paper" />
-            <rect x="96" y="208" width="200" height="200" rx="48" className="stroke-paper" />
-            <path d="M234 208H248A48 48 0 0 1 296 256V368" className="stroke-accent" />
-          </svg>
+          <Logo className="pointer-events-none flex-shrink-0" />
           <span className="text-paper pointer-events-none text-sm font-semibold tracking-tight">
             saispace
           </span>
