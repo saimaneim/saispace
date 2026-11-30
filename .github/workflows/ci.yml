@@ -183,7 +183,7 @@ jobs:
         with:
           bun-version: latest
       - name: Type check
-        run: bunx tsc --noEmit -p .
+        run: bun check
       - name: Test
         run: bun test
 

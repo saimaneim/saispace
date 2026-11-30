@@ -90,7 +90,7 @@ Releases are cut by [release-please](https://github.com/googleapis/release-pleas
 cargo test --workspace
 
 cd apps/desktop   # needs Bun 1.4.5+
-bun run check   # tsc --noEmit
+bun run check   # typecheck (`bun check --no-script`)
 bun run lint    # bun lint + bun fmt --check
 bun test        # frontend end-to-end tests
 ```
