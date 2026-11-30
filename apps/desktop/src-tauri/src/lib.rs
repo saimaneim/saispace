@@ -1,4 +1,6 @@
 pub mod commands;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 pub mod error;
 pub mod error_log;
 
@@ -35,12 +37,20 @@ use saispace_core::Db;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
+fn register_launcher() {
+    #[cfg(target_os = "linux")]
+    if let Err(err) = desktop_entry::ensure_installed() {
+        log_error("desktop entry", &err);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
         .setup(|app| {
             let db_path = saispace_core::default_db_path().map_err(CommandError::from)?;
             let app_handle = app.handle().clone();
+            register_launcher();
 
             tauri::async_runtime::block_on(async {
                 let db = Db::open(&db_path).await?;
