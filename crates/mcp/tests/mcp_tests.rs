@@ -95,7 +95,7 @@ async fn assert_expected_tools(
     // Every session loads this list: keep it within budget.
     let listed = serde_json::to_string(&tools_list.tools).expect("serialize tools");
     assert!(
-        listed.len() <= 8_600,
+        listed.len() <= 9_300,
         "tools/list grew to {} bytes",
         listed.len()
     );
@@ -127,6 +127,8 @@ async fn assert_expected_tools(
         "delete_memory",
         "link_memories",
         "consolidate_memories",
+        "memory_timeline",
+        "tidy_memories",
         "list_secrets",
         "request_secret_access",
     ] {
@@ -1375,6 +1377,80 @@ async fn test_links_and_consolidation_over_mcp() {
     );
     assert_eq!(hits.as_array().expect("hits").len(), 1);
     assert_eq!(hits[0]["id"], base_id);
+
+    client.cancel().await.expect("cancel client failed");
+    let _ = server_task.await;
+}
+
+#[tokio::test]
+async fn test_memory_timeline_lists_recent_decisions() {
+    let server = setup_test_server().await;
+    let (client, server_task) = connect(server).await;
+    let project_id = register_test_project(&client, "Timeline Proj", "/dev/timeline-proj").await;
+    let saved = call(
+        &client,
+        "save_memory",
+        json!({ "project_id": project_id, "title": "Usar SQLite", "content": "Local", "kind": "decision" }),
+    )
+    .await;
+    assert_eq!(saved.is_error, Some(false));
+
+    let timeline = text_json(
+        &call(
+            &client,
+            "memory_timeline",
+            json!({ "project_id": project_id, "days": 3 }),
+        )
+        .await,
+    );
+    let days = timeline.as_array().expect("days");
+    assert_eq!(days.len(), 1, "{timeline}");
+    assert_eq!(days[0]["items"][0], "decision: Usar SQLite");
+
+    let missing = call(
+        &client,
+        "memory_timeline",
+        json!({ "project_id": uuid::Uuid::new_v4().to_string() }),
+    )
+    .await;
+    assert_eq!(missing.is_error, Some(true));
+
+    client.cancel().await.expect("cancel client failed");
+    let _ = server_task.await;
+}
+
+#[tokio::test]
+async fn test_tidy_memories_plans_then_applies() {
+    let server = setup_test_server().await;
+    let (client, server_task) = connect(server).await;
+    let project_id = register_test_project(&client, "Tidy Proj", "/dev/tidy-proj").await;
+    for content in ["Lectores concurrentes.", "Y busy_timeout de 5 s."] {
+        let saved = call(
+            &client,
+            "save_memory",
+            json!({ "project_id": project_id, "title": "Usar SQLite en modo WAL", "content": content, "kind": "decision" }),
+        )
+        .await;
+        assert_eq!(saved.is_error, Some(false));
+    }
+
+    let args = json!({ "project_id": project_id });
+    let plan = text_json(&call(&client, "tidy_memories", args.clone()).await);
+    assert_eq!(list(&plan, "duplicates").len(), 1, "{plan}");
+    assert!(plan.get("applied").is_none());
+    let again = text_json(&call(&client, "tidy_memories", args.clone()).await);
+    assert_eq!(
+        list(&again, "duplicates").len(),
+        1,
+        "planning changes nothing"
+    );
+
+    let mut apply = args.clone();
+    apply["apply"] = json!(true);
+    let done = text_json(&call(&client, "tidy_memories", apply).await);
+    assert_eq!(done["applied"]["merged"], 1, "{done}");
+    let after = text_json(&call(&client, "tidy_memories", args).await);
+    assert!(list(&after, "duplicates").is_empty(), "{after}");
 
     client.cancel().await.expect("cancel client failed");
     let _ = server_task.await;
