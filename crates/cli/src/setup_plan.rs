@@ -22,7 +22,7 @@ pub(crate) struct Step {
     pub action: Action,
     /// Copy of the current file made once, before the first change.
     pub backup: Option<PathBuf>,
-    /// What changes inside the file, for the dry-run (`añade mcpServers.saispace`).
+    /// What changes inside the file, for the dry-run (`adds mcpServers.saispace`).
     pub detail: String,
 }
 
@@ -131,7 +131,7 @@ pub(crate) fn write_atomic(path: &Path, content: &str) -> CliResult<()> {
 fn write_atomic_at(path: &Path, content: &str) -> CliResult<()> {
     let parent = path
         .parent()
-        .ok_or_else(|| CliError::Usage(format!("ruta sin directorio: {}", path.display())))?;
+        .ok_or_else(|| CliError::Usage(format!("path without a directory: {}", path.display())))?;
     fs::create_dir_all(parent)?;
     // Random name, created exclusively with owner-only access (no clobbering
     // or reading through a pre-planted path).
@@ -205,17 +205,20 @@ pub(crate) fn describe(steps: &[Step], home: &Path) -> Vec<String> {
         };
         lines.push(match step.action {
             Action::Write { .. } if fs::symlink_metadata(&step.path).is_ok() => {
-                format!("modifica {path}{detail}")
+                format!("modifies {path}{detail}")
             }
             Action::Write { .. } => match missing_dir(&step.path) {
-                Some(dir) => format!("crea {path}{detail} (y la carpeta {})", pretty(dir, home)),
-                None => format!("crea {path}{detail}"),
+                Some(dir) => format!(
+                    "creates {path}{detail} (and the folder {})",
+                    pretty(dir, home)
+                ),
+                None => format!("creates {path}{detail}"),
             },
-            Action::Remove => format!("borra {path}{detail}"),
-            Action::RemoveDir => format!("borra la carpeta {path}{detail}"),
+            Action::Remove => format!("deletes {path}{detail}"),
+            Action::RemoveDir => format!("deletes the folder {path}{detail}"),
         });
         if let Some(backup) = &step.backup {
-            lines.push(format!("copia de seguridad en {}", pretty(backup, home)));
+            lines.push(format!("backup at {}", pretty(backup, home)));
         }
     }
     lines
@@ -224,7 +227,7 @@ pub(crate) fn describe(steps: &[Step], home: &Path) -> Vec<String> {
 /// Prints the dry-run for `name`.
 pub(crate) fn print_dry_run(name: &str, steps: &[Step], home: &Path) {
     if steps.is_empty() {
-        crate::out!("{name}: nada que cambiar");
+        crate::out!("{name}: nothing to change");
         return;
     }
     crate::out!("{name}:");

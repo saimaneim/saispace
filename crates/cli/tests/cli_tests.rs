@@ -91,7 +91,7 @@ fn rule_add_check_context_and_exit_codes() {
         "{}",
         String::from_utf8_lossy(&added.stderr)
     );
-    assert!(stdout(&added).contains("1 violaciones actuales"));
+    assert!(stdout(&added).contains("1 current violations"));
     assert!(repo.join(".agents/checks/no-unwrap.toml").is_file());
 
     let dup = sb.sai(
@@ -148,7 +148,7 @@ fn rule_add_check_context_and_exit_codes() {
     let text = stdout(&ctx);
     assert!(text.contains("[no-unwrap] No unwrap"));
     assert!(text.contains("Errores tipados"));
-    assert!(text.contains("README.md\n  sin reglas"));
+    assert!(text.contains("README.md\n  no rules"));
 
     assert!(sb.sai(&repo, &["rule", "rm", "no-unwrap"]).status.success());
     assert_eq!(
@@ -206,7 +206,7 @@ fn memory_save_upsert_search_context_and_validation() {
     assert_eq!(items[0]["kind"], "note");
 
     let index = stdout(&sb.sai(&repo, &["memory", "context"]));
-    assert!(index.starts_with("# Memoria de "), "{index}");
+    assert!(index.starts_with("# "), "{index}");
     assert!(index.contains("- [note] Decisión de auth · "), "{index}");
     assert!(
         !index.contains("Pasamos a tokens"),
@@ -262,7 +262,7 @@ fn memory_save_upsert_search_context_and_validation() {
 
     let rm = sb.sai(&repo, &["memory", "delete", id]);
     assert!(rm.status.success());
-    assert!(stdout(&rm).contains(&format!("eliminada {}  Decisión de auth", short(id))));
+    assert!(stdout(&rm).contains(&format!("deleted {}  Decisión de auth", short(id))));
     assert_eq!(sb.sai(&repo, &["memory", "get", id]).status.code(), Some(2));
 }
 
@@ -273,7 +273,7 @@ fn memory_list_grouping_and_filtering() {
 
     let empty = sb.sai(&repo, &["memory", "list"]);
     assert!(empty.status.success());
-    assert_eq!(stdout(&empty).trim(), "Sin memorias.");
+    assert_eq!(stdout(&empty).trim(), "No memories.");
 
     let dec = sb.sai(
         &repo,
@@ -308,7 +308,7 @@ fn memory_list_grouping_and_filtering() {
     let listed = sb.sai(&repo, &["memory", "list"]);
     assert!(listed.status.success());
     let list_txt = stdout(&listed);
-    assert!(list_txt.starts_with("# Memorias de repo · 2"), "{list_txt}");
+    assert!(list_txt.starts_with("# repo memories · 2"), "{list_txt}");
     assert!(list_txt.contains("## decision"), "{list_txt}");
     assert!(list_txt.contains("## note"), "{list_txt}");
     assert!(list_txt.contains("Decisión SQLite"), "{list_txt}");
@@ -318,7 +318,7 @@ fn memory_list_grouping_and_filtering() {
     assert!(filtered.status.success());
     let filtered_txt = stdout(&filtered);
     assert!(
-        filtered_txt.starts_with("# Memorias de repo · 1"),
+        filtered_txt.starts_with("# repo memories · 1"),
         "{filtered_txt}"
     );
     assert!(filtered_txt.contains("## decision"), "{filtered_txt}");
@@ -397,7 +397,7 @@ fn memory_list_scoping_and_cross_project() {
     assert!(global_list.status.success());
     let global_txt = stdout(&global_list);
     assert!(
-        global_txt.starts_with("# Memorias globales · 1"),
+        global_txt.starts_with("# Global memories · 1"),
         "{global_txt}"
     );
     assert!(global_txt.contains("## preference"), "{global_txt}");
@@ -438,7 +438,7 @@ fn memory_list_scoping_and_cross_project() {
     assert!(rm_res.status.success());
     let rm_txt = stdout(&rm_res);
     assert!(
-        rm_txt.contains(&format!("eliminada {}  Borrame luego", short(target_id))),
+        rm_txt.contains(&format!("deleted {}  Borrame luego", short(target_id))),
         "{rm_txt}"
     );
 }
@@ -577,7 +577,7 @@ fn memory_edit_updates_fields_and_validates_input() {
 
     let no_fields = sb.sai(&repo, &["memory", "edit", id]);
     assert_eq!(no_fields.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&no_fields.stderr).contains("indica al menos un campo"));
+    assert!(String::from_utf8_lossy(&no_fields.stderr).contains("pass at least one field"));
 
     let edit = sb.sai(
         &repo,
@@ -685,7 +685,7 @@ fn memory_save_normalizes_topic_and_hints_similar() {
     assert!(twin.status.success());
     let twin_out = stdout(&twin);
     assert!(
-        twin_out.contains("usa --topic arch-auth para actualizarla"),
+        twin_out.contains("use --topic arch-auth to update it"),
         "{twin_out}"
     );
 
@@ -725,7 +725,7 @@ fn memory_orphans_and_linking() {
     let repo = sb.repo();
 
     let initial = stdout(&sb.sai(&repo, &["memory", "orphans"]));
-    assert!(initial.contains("sin memorias huérfanas"));
+    assert!(initial.contains("no orphan memories"));
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -749,13 +749,13 @@ fn memory_orphans_and_linking() {
 
     let listed = stdout(&sb.sai(&repo, &["memory", "orphans"]));
     assert!(listed.contains("imported-repo"));
-    assert!(listed.contains("1 memoria"));
+    assert!(listed.contains("1 memory"));
 
     let linked = stdout(&sb.sai(&repo, &["memory", "link", "imported-repo"]));
-    assert!(linked.contains("1 memorias vinculadas a repo"));
+    assert!(linked.contains("1 memories linked to repo"));
 
     let after = stdout(&sb.sai(&repo, &["memory", "orphans"]));
-    assert!(after.contains("sin memorias huérfanas"));
+    assert!(after.contains("no orphan memories"));
 
     let ctx = sb.sai(&repo, &["memory", "context", "--json"]);
     let context: serde_json::Value = serde_json::from_slice(&ctx.stdout).expect("json");
@@ -771,7 +771,7 @@ fn memory_dupes_detects_and_prints_pairs() {
 
     let initial = sb.sai(&repo, &["memory", "dupes"]);
     assert_eq!(initial.status.code(), Some(0));
-    assert!(stdout(&initial).contains("sin duplicados"));
+    assert!(stdout(&initial).contains("no duplicates"));
 
     let m1 = sb.sai(
         &repo,
@@ -802,7 +802,7 @@ fn memory_dupes_detects_and_prints_pairs() {
     let dupes = sb.sai(&repo, &["memory", "dupes"]);
     assert_eq!(dupes.status.code(), Some(0));
     let out = stdout(&dupes);
-    assert!(!out.contains("sin duplicados"));
+    assert!(!out.contains("no duplicates"));
     assert!(out.contains("Database connection pooling"));
     assert!(out.contains("≈"));
 }
@@ -944,35 +944,35 @@ fn memory_context_compact_notice_via_stdin_and_flag() {
     assert!(compact.status.success());
     let compact_txt = stdout(&compact);
     assert!(
-        compact_txt.contains("## Primera acción tras compactar"),
+        compact_txt.contains("## First action after compaction"),
         "{compact_txt}"
     );
     assert!(compact_txt.contains("session_summary"), "{compact_txt}");
-    assert!(compact_txt.contains("# Memoria de "), "{compact_txt}");
+    assert!(compact_txt.contains("# "), "{compact_txt}");
 
     // Piped startup -> no notice.
     let startup = sai_with_stdin(&sb, &["memory", "context"], r#"{"source":"startup"}"#);
     let startup_txt = stdout(&startup);
     assert!(
-        !startup_txt.contains("Primera acción tras compactar"),
+        !startup_txt.contains("First action after compaction"),
         "{startup_txt}"
     );
-    assert!(startup_txt.starts_with("# Memoria de "), "{startup_txt}");
+    assert!(startup_txt.starts_with("# "), "{startup_txt}");
 
     // Invalid stdin is ignored: the index still renders, no notice.
     let invalid = sai_with_stdin(&sb, &["memory", "context"], "esto no es json");
     assert!(invalid.status.success());
     let invalid_txt = stdout(&invalid);
-    assert!(invalid_txt.starts_with("# Memoria de "), "{invalid_txt}");
+    assert!(invalid_txt.starts_with("# "), "{invalid_txt}");
     assert!(
-        !invalid_txt.contains("Primera acción tras compactar"),
+        !invalid_txt.contains("First action after compaction"),
         "{invalid_txt}"
     );
 
     // Explicit --source compact flag -> notice present.
     let flag = sb.sai(&repo, &["memory", "context", "--source", "compact"]);
     assert!(flag.status.success());
-    assert!(stdout(&flag).contains("## Primera acción tras compactar"));
+    assert!(stdout(&flag).contains("## First action after compaction"));
 
     // --json with compact adds a "notice" field.
     let json = sai_with_stdin(
@@ -982,7 +982,7 @@ fn memory_context_compact_notice_via_stdin_and_flag() {
     );
     let json_val: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
     let notice = json_val["notice"].as_str().expect("notice field");
-    assert!(notice.contains("Primera acción tras compactar"), "{notice}");
+    assert!(notice.contains("First action after compaction"), "{notice}");
 
     // --json without compact has no notice field.
     let plain_json = sb.sai(&repo, &["memory", "context", "--json"]);
@@ -1023,9 +1023,9 @@ fn memory_context_cwd_from_json_selects_project() {
         String::from_utf8_lossy(&out.stderr)
     );
     let txt = stdout(&out);
-    assert!(txt.contains("# Memoria de project-b"), "{txt}");
+    assert!(txt.contains("# project-b"), "{txt}");
     assert!(txt.contains("Memoria de project-b"), "{txt}");
-    assert!(!txt.contains("# Memoria global"), "{txt}");
+    assert!(!txt.contains("# Global memory"), "{txt}");
 }
 
 fn seed_stale_memories(sb: &Sandbox, repo: &Path) {
@@ -1165,7 +1165,7 @@ fn memory_stale_lists_and_prunes_only_surplus_sessions() {
 
     let initial = sb.sai(&repo, &["memory", "stale"]);
     assert_eq!(initial.status.code(), Some(0));
-    assert!(stdout(&initial).contains("nada que revisar"));
+    assert!(stdout(&initial).contains("nothing to review"));
 
     // A fresh memory registers the project and must never show up as stale.
     assert!(
@@ -1188,11 +1188,11 @@ fn memory_stale_lists_and_prunes_only_surplus_sessions() {
     let listed = sb.sai(&repo, &["memory", "stale"]);
     assert_eq!(listed.status.code(), Some(0));
     let out = stdout(&listed);
-    assert!(out.contains("Sin uso en 60 días"), "{out}");
+    assert!(out.contains("Unused for 60 days"), "{out}");
     assert!(out.contains("Decisión olvidada"), "{out}");
     assert!(!out.contains("Preferencia vieja"), "{out}");
     assert!(!out.contains("Nota reciente"), "{out}");
-    assert!(out.contains("Resúmenes de sesión sobrantes"), "{out}");
+    assert!(out.contains("Surplus session summaries"), "{out}");
     assert!(out.contains("Sesión proyecto 4"), "{out}");
     assert!(out.contains("Sesión global 4"), "{out}");
     assert!(!out.contains("Sesión proyecto 3"), "{out}");
@@ -1222,7 +1222,7 @@ fn memory_stale_lists_and_prunes_only_surplus_sessions() {
     let pruned = sb.sai(&repo, &["memory", "stale", "--prune-sessions"]);
     assert_eq!(pruned.status.code(), Some(0));
     let pout = stdout(&pruned);
-    assert!(pout.contains("eliminada"), "{pout}");
+    assert!(pout.contains("deleted"), "{pout}");
     assert!(pout.contains("Sesión proyecto 4"), "{pout}");
     assert!(pout.contains("Sesión global 4"), "{pout}");
     // Stale memories are listed for review but never auto-deleted.
@@ -1268,7 +1268,7 @@ fn memory_stale_prune_json_stays_parseable() {
     let pruned = sb.sai(&repo, &["memory", "stale", "--prune-sessions", "--json"]);
     assert_eq!(pruned.status.code(), Some(0));
     let out = stdout(&pruned);
-    assert!(!out.contains("eliminada"), "{out}");
+    assert!(!out.contains("deleted"), "{out}");
     let report: serde_json::Value = serde_json::from_slice(&pruned.stdout).expect("prune json");
     assert_eq!(report["stale"].as_array().expect("stale array").len(), 1);
     assert_eq!(

@@ -17,10 +17,10 @@ pub fn run(name: Option<&str>) -> CliResult<()> {
         .filter(|n| !n.is_empty())
         .map(String::from)
         .or_else(|| root.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .ok_or_else(|| CliError::Usage("indica un nombre: sai init <nombre>".to_string()))?;
+        .ok_or_else(|| CliError::Usage("pass a name: sai init <name>".to_string()))?;
     if name.contains('"') || name.contains('\n') {
         return Err(CliError::Usage(
-            "el nombre no puede llevar comillas ni saltos de línea".to_string(),
+            "the name cannot contain quotes or line breaks".to_string(),
         ));
     }
     let marker = root.join(PROJECT_MARKER);
@@ -55,7 +55,7 @@ pub fn run(name: Option<&str>) -> CliResult<()> {
             CliResult::Ok(project)
         })?;
     crate::out!(
-        "{} → proyecto «{}». Haz commit de {PROJECT_MARKER} para que cada clon use este nombre.",
+        "{} → project «{}». Commit {PROJECT_MARKER} so every clone uses this name.",
         marker.display(),
         project.name
     );

@@ -13,13 +13,13 @@ case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) target=linux-x64 ;;
   Darwin-arm64) target=macos-arm64 ;;
   Darwin-x86_64) target=macos-x64 ;;
-  *) echo "Sistema no soportado: $(uname -s) $(uname -m). Compila con cargo install --path crates/cli" >&2; exit 1 ;;
+  *) echo "Unsupported system: $(uname -s) $(uname -m). Build with cargo install --path crates/cli" >&2; exit 1 ;;
 esac
 
 if [ -z "$version" ]; then
   version=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
 fi
-[ -n "$version" ] || { echo "No encuentro la última versión" >&2; exit 1; }
+[ -n "$version" ] || { echo "Cannot find the latest version" >&2; exit 1; }
 
 archive="saispace-$version-$target.tar.gz"
 base="https://github.com/$repo/releases/download/$version"
@@ -34,7 +34,7 @@ if command -v sha256sum >/dev/null 2>&1; then
 else
   actual=$(shasum -a 256 "$tmp/$archive" | cut -d' ' -f1)
 fi
-[ -n "$expected" ] && [ "$expected" = "$actual" ] || { echo "El checksum no coincide" >&2; exit 1; }
+[ -n "$expected" ] && [ "$expected" = "$actual" ] || { echo "Checksum mismatch" >&2; exit 1; }
 
 mkdir -p "$bin_dir"
 tar -xzf "$tmp/$archive" -C "$tmp"
@@ -45,5 +45,5 @@ for bin in sai saispace-mcp saispace; do
   install -m 755 "$tmp/$bin" "$bin_dir/.$bin.new"
   mv -f "$bin_dir/.$bin.new" "$bin_dir/$bin"
 done
-echo "Instalado $version en $bin_dir. Siguiente: sai setup <agente> y sai doctor. Para actualizar: sai update"
-case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Añade $bin_dir a tu PATH" ;; esac
+echo "Installed $version in $bin_dir. Next: sai setup <agent> and sai doctor. To update: sai update"
+case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Add $bin_dir to your PATH" ;; esac

@@ -264,10 +264,10 @@ fn renders_the_list_without_painting_backgrounds() {
         .draw(|frame| ui::draw(frame, &mut app))
         .expect("draw");
     let text = screen(&terminal);
-    assert!(text.contains("Memorias"), "{text}");
+    assert!(text.contains("Memories"), "{text}");
     assert!(text.contains("Usar SQLite con FTS5"), "{text}");
     assert!(text.contains("Terminal con ratatui"), "{text}");
-    assert!(text.contains("q salir"), "{text}");
+    assert!(text.contains("q quit"), "{text}");
     let buffer = terminal.backend().buffer();
     assert!(buffer.content.iter().all(|c| c.bg == Color::Reset));
     assert!(buffer.content.iter().all(|c| c.fg != Color::Yellow));
@@ -314,7 +314,7 @@ fn detail_shows_content_and_links() {
     let text = screen(&terminal);
     assert_eq!(app.view, View::Detail);
     assert!(text.contains("Interfaz de terminal"), "{text}");
-    assert!(text.contains("Enlaces"), "{text}");
+    assert!(text.contains("Links"), "{text}");
     assert!(text.contains("depends_on"), "{text}");
     assert!(text.contains("Usar SQLite con FTS5"), "{text}");
     assert_eq!(
@@ -347,8 +347,8 @@ fn status_view_lists_totals_and_conflicts() {
         .draw(|frame| ui::draw(frame, &mut app))
         .expect("draw");
     let text = screen(&terminal);
-    assert!(text.contains("2 memorias"), "{text}");
-    assert!(text.contains("Conflictos pendientes: 0"), "{text}");
+    assert!(text.contains("2 memories"), "{text}");
+    assert!(text.contains("Open conflicts: 0"), "{text}");
 }
 
 #[test]

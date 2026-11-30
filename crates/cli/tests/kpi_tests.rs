@@ -204,7 +204,7 @@ async fn context_auto_snapshots_and_kpi_reports_deltas() {
 
     let by_name_text = sb.sai(&repo, &["kpi", "--project", "repo"], None);
     assert!(by_name_text.status.success());
-    assert!(String::from_utf8_lossy(&by_name_text.stdout).contains("proyecto repo"));
+    assert!(String::from_utf8_lossy(&by_name_text.stdout).contains("project repo"));
 
     let global_json_out = sb.sai(&repo, &["kpi", "--global", "--json"], None);
     assert!(global_json_out.status.success());
@@ -240,7 +240,7 @@ async fn context_auto_snapshots_and_kpi_reports_deltas() {
     let text_out = sb.sai(&repo, &["kpi", "--global"], None);
     assert!(text_out.status.success());
     let text = String::from_utf8_lossy(&text_out.stdout);
-    assert!(text.contains("Memorias activas"));
+    assert!(text.contains("Active memories"));
     assert!(text.contains("✓"));
     assert!(text.contains("·"), "volumes move without a verdict");
 

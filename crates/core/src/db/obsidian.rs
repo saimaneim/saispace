@@ -71,7 +71,7 @@ fn render_note(m: &Memory, links: &[(String, String)]) -> String {
     let _ = writeln!(out, "tags: [{}]", yaml(&format!("saispace/{kind}")));
     let _ = writeln!(out, "---\n\n# {}\n\n{}", m.title, m.content.trim_end());
     if !links.is_empty() {
-        out.push_str("\n## Enlaces\n");
+        out.push_str("\n## Links\n");
         for (relation, target) in links {
             let _ = writeln!(out, "- {relation}: [[{target}]]");
         }

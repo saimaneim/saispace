@@ -132,14 +132,14 @@ async fn read_observations(
 ) -> CoreResult<Vec<Observation>> {
     let columns = table_columns(source, "observations").await?;
     if columns.is_empty() {
-        skipped.push("sin tabla observations".to_string());
+        skipped.push("no observations table".to_string());
         return Ok(Vec::new());
     }
     if let Some(missing) = ["id", "type", "title", "content"]
         .into_iter()
         .find(|c| !columns.contains(*c))
     {
-        skipped.push(format!("observations sin columna {missing}"));
+        skipped.push(format!("observations has no {missing} column"));
         return Ok(Vec::new());
     }
     let optional = [
@@ -226,13 +226,13 @@ fn session_candidate(row: Session) -> Candidate {
     let updated_at = parse_optional_time(row.ended_at.as_deref()).or(started);
     let project = non_empty(row.project);
     let title = match (&project, started) {
-        (Some(p), Some(at)) => format!("Resumen de sesión: {p} · {}", at.format("%Y-%m-%d")),
-        (Some(p), None) => format!("Resumen de sesión: {p}"),
-        (None, Some(at)) => format!("Resumen de sesión · {}", at.format("%Y-%m-%d")),
-        (None, None) => "Resumen de sesión".to_string(),
+        (Some(p), Some(at)) => format!("Session summary: {p} · {}", at.format("%Y-%m-%d")),
+        (Some(p), None) => format!("Session summary: {p}"),
+        (None, Some(at)) => format!("Session summary · {}", at.format("%Y-%m-%d")),
+        (None, None) => "Session summary".to_string(),
     };
     Candidate {
-        source: format!("sesión {}", row.id),
+        source: format!("session {}", row.id),
         kind: MemoryKind::SessionSummary,
         title,
         content: row.summary,
@@ -255,7 +255,7 @@ fn matches_project(candidate: &Candidate, filter: Option<&str>) -> bool {
 async fn open_read_only(path: &Path) -> CoreResult<SqlitePool> {
     if !path.is_file() {
         return Err(CoreError::Validation(format!(
-            "no existe la base de datos de engram: {}",
+            "engram database not found: {}",
             path.display()
         )));
     }
@@ -412,7 +412,7 @@ impl Db {
         if topic_key.is_empty() {
             report
                 .skipped
-                .push(format!("{}: tema vacío", candidate.source));
+                .push(format!("{}: empty topic", candidate.source));
             return Ok(());
         }
         let (title, title_redactions) =
@@ -422,12 +422,12 @@ impl Db {
         if title.is_empty() || content.is_empty() {
             report
                 .skipped
-                .push(format!("{}: sin título o contenido", candidate.source));
+                .push(format!("{}: no title or content", candidate.source));
             return Ok(());
         }
         if !seen.insert((project_name.clone(), topic_key.clone())) {
             report.skipped.push(format!(
-                "{}: versión antigua de {topic_key}",
+                "{}: older version of {topic_key}",
                 candidate.source
             ));
             return Ok(());
@@ -452,14 +452,14 @@ impl Db {
             }
             let Some(updated_at) = candidate.updated_at else {
                 report.skipped.push(format!(
-                    "{}: sin fecha en engram, se conserva la de saispace",
+                    "{}: no date in engram, keeping the saispace one",
                     candidate.source
                 ));
                 return Ok(());
             };
             if existing.updated_at > updated_at {
                 report.skipped.push(format!(
-                    "{}: editada después en saispace, se conserva",
+                    "{}: edited later in saispace, kept",
                     candidate.source
                 ));
                 return Ok(());
@@ -483,7 +483,7 @@ impl Db {
                 Ok(Some(_)) => {}
                 Ok(None) => {
                     report.skipped.push(format!(
-                        "{}: editada después en saispace, se conserva",
+                        "{}: edited later in saispace, kept",
                         candidate.source
                     ));
                     return Ok(());

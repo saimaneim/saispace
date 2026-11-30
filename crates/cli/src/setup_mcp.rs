@@ -119,9 +119,9 @@ pub(crate) fn plan_install(client: Client, path: &Path, command: &str) -> CliRes
             return Ok(Vec::new());
         }
         let verb = if stripped == current {
-            "añade"
+            "adds"
         } else {
-            "actualiza"
+            "updates"
         };
         return Ok(vec![
             Step::write(path, next, format!("{verb} [mcp_servers.{SERVER}]")).with_backup_of(path),
@@ -132,15 +132,15 @@ pub(crate) fn plan_install(client: Client, path: &Path, command: &str) -> CliRes
     let key = client.servers_key();
     let obj = root
         .as_object_mut()
-        .ok_or_else(|| CliError::Usage(format!("{} no es un objeto JSON", path.display())))?;
+        .ok_or_else(|| CliError::Usage(format!("{} is not a JSON object", path.display())))?;
     let servers = obj.entry(key).or_insert_with(|| Value::Object(Map::new()));
     let servers = servers
         .as_object_mut()
-        .ok_or_else(|| CliError::Usage(format!("{}: «{key}» no es un objeto", path.display())))?;
+        .ok_or_else(|| CliError::Usage(format!("{}: «{key}» is not an object", path.display())))?;
     let verb = match servers.get(SERVER) {
         Some(current) if current == &entry => return Ok(Vec::new()),
-        Some(_) => "actualiza",
-        None => "añade",
+        Some(_) => "updates",
+        None => "adds",
     };
     servers.insert(SERVER.to_string(), entry);
     Ok(vec![json_step(
@@ -171,7 +171,7 @@ pub(crate) fn plan_uninstall(client: Client, path: &Path) -> CliResult<Vec<Step>
             None => stripped,
         };
         return Ok(vec![
-            Step::write(path, next, format!("quita [mcp_servers.{SERVER}]")).with_backup_of(path),
+            Step::write(path, next, format!("removes [mcp_servers.{SERVER}]")).with_backup_of(path),
         ]);
     }
     let mut root = read_settings_object(path)?;
@@ -190,7 +190,7 @@ pub(crate) fn plan_uninstall(client: Client, path: &Path) -> CliResult<Vec<Step>
     Ok(vec![json_step(
         path,
         &root,
-        format!("quita {key}.{SERVER}"),
+        format!("removes {key}.{SERVER}"),
     )?])
 }
 
@@ -201,12 +201,12 @@ pub fn manual(command: &str) -> String {
         "mcpServers": { SERVER: {
             "command": command,
             "args": [],
-            "env": { "SAISPACE_AGENT_NAME": "<tu-cliente>" },
+            "env": { "SAISPACE_AGENT_NAME": "<your-client>" },
         }}
     }))
     .unwrap_or_default();
     format!(
-        "JSON (Cursor, Windsurf, Claude Desktop, Gemini y la mayoría):\n{json}\n\nTOML (Codex):\n{}",
+        "JSON (Cursor, Windsurf, Claude Desktop, Gemini and most others):\n{json}\n\nTOML (Codex):\n{}",
         toml_block(command)
     )
 }

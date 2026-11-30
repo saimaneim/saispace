@@ -1,33 +1,33 @@
-# Plugin de saispace para OpenCode
+# saispace plugin for OpenCode
 
-Para OpenCode 2.4 o posterior (API de plugins v2: export por defecto con `id` y `setup`).
+For OpenCode 2.4 or later (plugin API v2: default export with `id` and `setup`).
 
-En la primera ejecución de cada sesión principal guarda la salida de `sai memory context` como instrucción de sesión (`saispace-memory`). El agente ve el índice de memorias del proyecto sin que se toque el prompt base de OpenCode.
+On the first run of each main session it stores the output of `sai memory context` as a session instruction (`saispace-memory`). The agent sees the project memory index without touching OpenCode's base prompt.
 
-- Tras compactar, durante una ejecución, muestra la variante `--source compact`, que pide guardar un `session_summary`. Después vuelve al índice normal.
-- Ignora las sesiones hijas (subagentes).
-- `sai` corre con stdin cerrado y se mata a los 3 s. El índice se limita a 8 KB. Ante cualquier fallo no inyecta nada y lo reintenta en la siguiente ejecución.
+- After compaction, during a run, it shows the `--source compact` variant, which asks for a `session_summary`. Then it goes back to the normal index.
+- Child sessions (subagents) are ignored.
+- `sai` runs with stdin closed and is killed after 3 s. The index is capped at 8 KB. On any failure nothing is injected and it retries on the next run.
 
-## Aprendizaje automático de errores
+## Automatic learning from mistakes
 
-Con cada mensaje del usuario (evento `session.inbox.enqueued`), el plugin envía el texto como JSON a `sai memory nudge` por stdin:
+On every user message (`session.inbox.enqueued` event), the plugin sends the text as JSON to `sai memory nudge` over stdin:
 
 ```json
-{"hook_event_name":"UserPromptSubmit","prompt":"<texto del usuario>"}
+{"hook_event_name":"UserPromptSubmit","prompt":"<user text>"}
 ```
 
-Si el CLI detecta que el prompt es una corrección, devuelve un recordatorio corto (≤ 300 caracteres). El plugin lo guarda como entrada de instrucciones `saispace-nudge` y la quita al terminar ese turno. Si no hay corrección, no se inyecta nada. Errores y timeouts (1.5 s) se ignoran silenciosamente.
+When the CLI detects that the prompt is a correction, it returns a short reminder (≤ 300 characters). The plugin stores it as the `saispace-nudge` instruction entry and removes it when that turn ends. Without a correction nothing is injected. Errors and timeouts (1.5 s) are ignored silently.
 
-Cada llamada a herramienta que termina (`session.tool.success` / `session.tool.failed`) se envía a `sai memory nudge` como `PostToolUse` / `PostToolUseFailure` (nombre y entrada de la herramienta, salida y error). Si su texto coincide con los disparadores de una lección guardada (`sai memory save --trigger "…"`), el plugin la guarda como entrada `saispace-recall` hasta que termina la ejecución. `sai` corre con `SAISPACE_HOST=opencode`, así que las lecciones con `env:opencode` salen en el índice al empezar.
+Every finished tool call (`session.tool.success` / `session.tool.failed`) is sent to `sai memory nudge` as `PostToolUse` / `PostToolUseFailure` (tool name and input, output and error). When its text matches the triggers of a saved lesson (`sai memory save --trigger "…"`), the plugin keeps it as the `saispace-recall` entry until the run ends. `sai` runs with `SAISPACE_HOST=opencode`, so lessons with `env:opencode` show up in the index at start.
 
-## Instalación
+## Install
 
-Necesitas `sai` en el `PATH`:
+`sai` must be on the `PATH`:
 
 ```sh
 sai setup opencode
 ```
 
-Copia el plugin incluido en `sai` a `~/.config/opencode/plugins/saispace.ts` y su módulo a `~/.config/opencode/saispace-plugin/`. Repite el comando tras actualizar `sai`; `--uninstall` lo quita. Si había el enlace antiguo al repo, lo sustituye.
+It copies the plugin bundled in `sai` to `~/.config/opencode/plugins/saispace.ts` and its module to `~/.config/opencode/saispace-plugin/`. Run it again after updating `sai`; `--uninstall` removes it. An old link to the repo is replaced.
 
-Reinicia OpenCode (o su servicio en segundo plano) para que cargue el plugin.
+Restart OpenCode (or its background service) so it loads the plugin.

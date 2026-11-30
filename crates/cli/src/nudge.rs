@@ -320,10 +320,10 @@ fn stop_reason(repeated: &[(String, usize)]) -> String {
     let list: Vec<String> = repeated
         .iter()
         .take(3)
-        .map(|(sig, n)| format!("`{sig}` ({n} veces)"))
+        .map(|(sig, n)| format!("`{sig}` ({n} times)"))
         .collect();
     format!(
-        "{STOP_REMINDER} Errores repetidos: {}. Si encontraste la solución, guárdala como `bugfix` con `--trigger \"<firma>\"` (o `triggers` en save_memory) para que vuelva sola la próxima vez.",
+        "{STOP_REMINDER} Repeated errors: {}. If you found the fix, save it as a `bugfix` with `--trigger \"<signature>\"` (or `triggers` in save_memory) so it comes back on its own next time.",
         list.join(", ")
     )
 }

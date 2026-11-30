@@ -16,7 +16,7 @@ use uuid::Uuid;
 pub const KPI_CATALOG: &[KpiMetricDef] = &[
     KpiMetricDef {
         name: "memories_active",
-        label: "Memorias activas",
+        label: "Active memories",
         unit: "count",
         higher_is_better: None,
         global_only: false,
@@ -24,7 +24,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "memories_archived",
-        label: "Memorias archivadas",
+        label: "Archived memories",
         unit: "count",
         higher_is_better: None,
         global_only: false,
@@ -48,7 +48,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "stale_memories",
-        label: "Memorias obsoletas",
+        label: "Stale memories",
         unit: "count",
         higher_is_better: Some(false),
         global_only: false,
@@ -56,7 +56,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "link_density",
-        label: "Densidad de enlaces",
+        label: "Link density",
         unit: "links_per_memory",
         higher_is_better: Some(true),
         global_only: false,
@@ -64,7 +64,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "topic_key_ratio",
-        label: "Uso de topic_key",
+        label: "topic_key usage",
         unit: "ratio",
         higher_is_better: Some(true),
         global_only: false,
@@ -72,7 +72,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "reuse_rate_30d",
-        label: "Tasa de reuso (30d)",
+        label: "Reuse rate (30d)",
         unit: "ratio",
         higher_is_better: Some(true),
         global_only: false,
@@ -88,7 +88,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "agents_active_7d",
-        label: "Agentes activos (7d)",
+        label: "Active agents (7d)",
         unit: "count",
         higher_is_better: None,
         global_only: false,
@@ -96,7 +96,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "index_bytes",
-        label: "Tamaño del índice",
+        label: "Index size",
         unit: "bytes",
         higher_is_better: Some(false),
         global_only: false,
@@ -104,7 +104,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "corrections_7d",
-        label: "Correcciones (7d)",
+        label: "Corrections (7d)",
         unit: "count",
         higher_is_better: Some(false),
         global_only: true,
@@ -112,7 +112,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "stop_blocks_7d",
-        label: "Bloqueos en Stop (7d)",
+        label: "Stop blocks (7d)",
         unit: "count",
         higher_is_better: Some(false),
         global_only: true,
@@ -120,7 +120,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "recalls_7d",
-        label: "Lecciones recordadas por error (7d)",
+        label: "Lessons recalled on error (7d)",
         unit: "count",
         higher_is_better: None,
         global_only: true,
@@ -128,7 +128,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "lesson_conversion_7d",
-        label: "Conversión a lección (7d)",
+        label: "Lesson conversion (7d)",
         unit: "ratio",
         higher_is_better: Some(true),
         global_only: true,

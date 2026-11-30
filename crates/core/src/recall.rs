@@ -118,25 +118,25 @@ pub fn normalize_trigger(raw: &str) -> Result<String, String> {
             Ok(format!("env:{host}"))
         } else {
             Err(format!(
-                "host desconocido en '{raw}': usa env:{}",
+                "unknown host in '{raw}': use env:{}",
                 KNOWN_HOSTS.join(", env:")
             ))
         };
     }
     if GENERIC_TRIGGERS.contains(&pattern.trim_end_matches([':', '.']).trim()) {
         return Err(format!(
-            "disparador '{raw}' demasiado genérico: usa el texto propio del error (p. ej. 'permission denied (publickey)')"
+            "trigger '{raw}' is too generic: use the error's own text (e.g. 'permission denied (publickey)')"
         ));
     }
     let chars = pattern.chars().count();
     if chars < MIN_TRIGGER_CHARS {
         return Err(format!(
-            "disparador '{raw}' demasiado corto (mínimo {MIN_TRIGGER_CHARS} caracteres)"
+            "trigger '{raw}' is too short (at least {MIN_TRIGGER_CHARS} characters)"
         ));
     }
     if chars > MAX_TRIGGER_CHARS {
         return Err(format!(
-            "disparador demasiado largo (máximo {MAX_TRIGGER_CHARS} caracteres): usa la línea clave del error"
+            "trigger too long (at most {MAX_TRIGGER_CHARS} characters): use the key line of the error"
         ));
     }
     Ok(pattern)
@@ -157,7 +157,7 @@ pub fn normalize_triggers<S: AsRef<str>>(raw: &[S]) -> Result<Vec<String>, Strin
         }
     }
     if out.len() > MAX_TRIGGERS {
-        return Err(format!("máximo {MAX_TRIGGERS} disparadores por memoria"));
+        return Err(format!("at most {MAX_TRIGGERS} triggers per memory"));
     }
     Ok(out)
 }
@@ -196,7 +196,7 @@ pub fn lesson_text(content: &str, max: usize) -> String {
 #[must_use]
 pub fn render_recall(hits: &[Memory]) -> String {
     let mut out = String::from(
-        "saispace: esto ya pasó antes. Aplica la lección guardada antes de reintentar o de pedir ayuda al usuario:\n",
+        "saispace: this happened before. Apply the saved lesson before retrying or asking the user for help:\n",
     );
     for m in hits {
         let _ = writeln!(
@@ -208,7 +208,7 @@ pub fn render_recall(hits: &[Memory]) -> String {
         );
     }
     out.push_str(
-        "Si la lección ya no sirve o estaba mal, corrígela con el mismo topic_key en vez de ignorarla.",
+        "If the lesson no longer applies or was wrong, fix it under the same topic_key instead of ignoring it.",
     );
     out
 }

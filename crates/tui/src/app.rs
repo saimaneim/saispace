@@ -19,9 +19,9 @@ impl View {
     #[must_use]
     pub fn title(self) -> &'static str {
         match self {
-            Self::List => "Memorias",
-            Self::Detail => "Detalle",
-            Self::Status => "Estado",
+            Self::List => "Memories",
+            Self::Detail => "Detail",
+            Self::Status => "Status",
         }
     }
 

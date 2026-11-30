@@ -1,7 +1,8 @@
-# Instrucciones del proyecto saispace
+# saispace project instructions
 
-- Conversación en español; código, identificadores, commits y nombres de archivo en inglés.
-- No hagas `git commit` ni `git push` salvo que se pida.
-- No toques zonas del repo ajenas al encargo. Si algo no se puede verificar, dilo.
-- La verificación es automática: `.githooks/pre-push` (activa con `git config core.hooksPath .githooks`) y el CI ejecutan fmt, clippy, tests, `sai check` y `sai bench --compare`. Al preparar un PR, registra la línea con `sai bench --record` y pon los deltas en el resumen.
-- Si terminas sin push, ejecuta `.githooks/pre-push` a mano antes de dar el trabajo por hecho.
+- English first: code, identifiers, comments, docs, CLI output, commits, PR titles and bodies, and review replies are in English. The desktop app and TUI default to English with Spanish as an option. Chat with the user in their language.
+- Do not `git commit` or `git push` unless asked.
+- Do not touch parts of the repo outside the task. If something cannot be verified, say so.
+- Verification is automatic: `.githooks/pre-push` (enable with `git config core.hooksPath .githooks`) and CI run fmt, clippy, tests, `sai check` and `sai bench --compare`. When preparing a PR, record a baseline with `sai bench --record` and put the deltas in the summary.
+- If you finish without pushing, run `.githooks/pre-push` by hand before calling the work done.
+- Each git worktree builds into its own `target/`: sharing one across branches mixes crate artifacts.

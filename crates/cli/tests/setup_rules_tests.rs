@@ -84,9 +84,9 @@ fn workflow_is_installed_idempotently_and_uninstalled_to_the_original_bytes() {
         "idempotent"
     );
     let again = String::from_utf8_lossy(&again.stdout);
-    assert!(again.contains("flujo al día"), "{again}");
+    assert!(again.contains("workflow up to date"), "{again}");
     assert!(
-        !again.contains("actualizado") && !again.contains("flujo de saispace en"),
+        !again.contains("updated") && !again.contains("saispace workflow in"),
         "nothing rewritten on a second run: {again}"
     );
 
@@ -108,7 +108,7 @@ fn workflow_without_rules_source_and_foreign_cursor_rule_is_left_alone() {
 
     let out = sb.sai(&sb.repo(), &["setup", "rules"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("no es de saispace"), "{stdout}");
+    assert!(stdout.contains("is not from saispace"), "{stdout}");
     assert_eq!(read(&mdc), "mi regla propia\n");
     assert!(read(&sb.home().join(".codex/AGENTS.md")).contains("saispace:workflow:start"));
 
@@ -124,7 +124,7 @@ fn outside_a_git_repo_cursor_gets_a_hint() {
     fs::create_dir_all(&outside).expect("mkdir");
     let out = sb.sai(&outside, &["setup", "rules"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("dentro de un repositorio git"), "{stdout}");
+    assert!(stdout.contains("inside a git repository"), "{stdout}");
 }
 
 #[test]
@@ -155,18 +155,23 @@ fn dry_run_describes_workflow_and_cursor_changes_without_touching_disk() {
     let out = sb.sai(&sb.repo(), &["setup", "rules", "--dry-run"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("modifica ~/.codex/AGENTS.md: añade el flujo de saispace"),
+        stdout.contains("modifies ~/.codex/AGENTS.md: adds the saispace workflow"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("copia de seguridad en ~/.codex/AGENTS.md.bak"),
+        stdout.contains("backup at ~/.codex/AGENTS.md.bak"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("crea ~/.codeium/windsurf/memories/global_rules.md: añade el flujo"),
+        stdout.contains(
+            "creates ~/.codeium/windsurf/memories/global_rules.md: adds the saispace workflow"
+        ),
         "{stdout}"
     );
-    assert!(stdout.contains("saispace.mdc: añade el flujo"), "{stdout}");
+    assert!(
+        stdout.contains("saispace.mdc: adds the saispace workflow"),
+        "{stdout}"
+    );
     assert_eq!(read(&codex), "Mis reglas\n");
     assert!(!mdc.exists() && !sb.repo().join(".cursor").exists());
 
@@ -174,9 +179,9 @@ fn dry_run_describes_workflow_and_cursor_changes_without_touching_disk() {
     let installed = [read(&codex), read(&mdc)];
     let out = sb.sai(&sb.repo(), &["setup", "rules", "--uninstall", "--dry-run"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("quita el flujo de saispace"), "{stdout}");
-    assert!(stdout.contains("borra"), "{stdout}");
-    assert!(stdout.contains("borra la carpeta"), "{stdout}");
+    assert!(stdout.contains("removes the saispace workflow"), "{stdout}");
+    assert!(stdout.contains("deletes"), "{stdout}");
+    assert!(stdout.contains("deletes the folder"), "{stdout}");
     assert_eq!(
         [read(&codex), read(&mdc)],
         installed,

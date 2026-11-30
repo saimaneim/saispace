@@ -8,15 +8,15 @@ use std::process::ExitCode;
 
 #[derive(Args)]
 pub struct CheckArgs {
-    #[arg(help = "Solo estas rutas (ficheros o carpetas)")]
+    #[arg(help = "Only these paths (files or folders)")]
     pub paths: Vec<PathBuf>,
-    #[arg(help = "Solo estas reglas")]
+    #[arg(help = "Only these rules")]
     #[arg(long = "rule")]
     pub rules: Vec<String>,
-    #[arg(help = "Salida JSON para agentes")]
+    #[arg(help = "JSON output for agents")]
     #[arg(long)]
     pub json: bool,
-    #[arg(help = "Falla también con avisos")]
+    #[arg(help = "Fail on warnings too")]
     #[arg(long)]
     pub strict: bool,
 }
@@ -29,57 +29,55 @@ pub enum SeverityArg {
 
 #[derive(Args)]
 pub struct AddArgs {
-    #[arg(help = "Identificador en minúsculas con guiones")]
+    #[arg(help = "Lowercase identifier with dashes")]
     #[arg(long)]
     pub id: String,
-    #[arg(help = "Mensaje que verá quien rompa la regla")]
+    #[arg(help = "Message shown to whoever breaks the rule")]
     #[arg(long)]
     pub description: String,
-    #[arg(help = "Globs de ficheros a los que aplica (repetible)")]
+    #[arg(help = "File globs it applies to (repeatable)")]
     #[arg(long = "files", required = true)]
     pub files: Vec<String>,
-    #[arg(help = "Globs excluidos (repetible)")]
+    #[arg(help = "Excluded globs (repeatable)")]
     #[arg(long = "exclude")]
     pub exclude: Vec<String>,
-    #[arg(help = "Regex prohibida por línea")]
+    #[arg(help = "Regex forbidden on each line")]
     #[arg(long, conflicts_with_all = ["require", "max_lines"])]
     pub forbid: Option<String>,
-    #[arg(
-        help = "Deja de buscar a partir de la línea que cumpla esta regex (p. ej. módulos de test)"
-    )]
+    #[arg(help = "Stop searching from the line matching this regex (e.g. test modules)")]
     #[arg(long, requires = "forbid")]
     pub stop_at: Option<String>,
-    #[arg(help = "Regex que debe aparecer en cada fichero")]
+    #[arg(help = "Regex that must appear in every file")]
     #[arg(long, conflicts_with = "max_lines")]
     pub require: Option<String>,
-    #[arg(help = "Máximo de líneas por fichero")]
+    #[arg(help = "Maximum lines per file")]
     #[arg(long)]
     pub max_lines: Option<usize>,
-    #[arg(help = "Cómo arreglarlo")]
+    #[arg(help = "How to fix it")]
     #[arg(long)]
     pub fix: Option<String>,
-    #[arg(help = "Guía de contexto (sin verificación) para `sai context`")]
+    #[arg(help = "Context guide (not verified) for `sai context`")]
     #[arg(long)]
     pub guide: Option<String>,
     #[arg(long, value_enum, default_value = "error")]
     pub severity: SeverityArg,
-    #[arg(help = "Reemplaza una regla con el mismo id")]
+    #[arg(help = "Replace a rule with the same id")]
     #[arg(long)]
     pub force: bool,
 }
 
 #[derive(Subcommand)]
 pub enum RuleCommand {
-    #[command(about = "Añade una regla y muestra cuántas violaciones encuentra ya")]
+    #[command(about = "Add a rule and show how many violations it already finds")]
     Add(Box<AddArgs>),
-    #[command(about = "Lista las reglas")]
+    #[command(about = "List the rules")]
     List {
         #[arg(long)]
         json: bool,
     },
-    #[command(about = "Muestra una regla en TOML")]
+    #[command(about = "Show a rule as TOML")]
     Show { id: String },
-    #[command(about = "Elimina una regla")]
+    #[command(about = "Delete a rule")]
     Rm { id: String },
 }
 
@@ -118,7 +116,7 @@ fn print_findings(findings: &[Finding]) {
             crate::out!("    {}", f.snippet);
         }
         if let Some(fix) = &f.fix {
-            crate::out!("    arreglo: {fix}");
+            crate::out!("    fix: {fix}");
         }
     }
 }
@@ -145,10 +143,10 @@ pub fn check(args: &CheckArgs) -> CliResult<ExitCode> {
         let status = if report.findings.is_empty() {
             "ok"
         } else {
-            "fallos"
+            "failures"
         };
         crate::out!(
-            "\n{status}: {} errores, {} avisos · {} reglas · {} ficheros",
+            "\n{status}: {} errors, {} warnings · {} rules · {} files",
             report.errors(),
             report.warnings(),
             report.rules,
@@ -172,19 +170,16 @@ pub fn rule(cmd: RuleCommand) -> CliResult<()> {
             if json {
                 crate::out!("{}", serde_json::to_string_pretty(&rules)?);
             } else if rules.is_empty() {
-                crate::out!(
-                    "sin reglas en {}",
-                    saispace_rules::rules_dir(&root).display()
-                );
+                crate::out!("no rules in {}", saispace_rules::rules_dir(&root).display());
             } else {
                 for r in rules {
                     let kind = match &r.check {
-                        Some(Check::Forbid { .. }) => "prohíbe",
+                        Some(Check::Forbid { .. }) => "forbids",
                         Some(Check::Require { .. }) => "exige",
-                        Some(Check::MaxLines { .. }) => "máx. líneas",
-                        Some(Check::RefsExist { .. }) => "rutas válidas",
+                        Some(Check::MaxLines { .. }) => "max lines",
+                        Some(Check::RefsExist { .. }) => "valid paths",
                         Some(Check::Block { .. }) => "bloques",
-                        Some(Check::UnusedSymbols { .. }) => "sin usar",
+                        Some(Check::UnusedSymbols { .. }) => "unused",
                         Some(Check::SetCovered { .. }) => "conjuntos",
                         Some(Check::Element(_)) => "elementos",
                         Some(Check::Contrast(_) | Check::CssContrast { .. }) => "contraste",
@@ -194,7 +189,7 @@ pub fn rule(cmd: RuleCommand) -> CliResult<()> {
                             | Check::CssScale { .. }
                             | Check::CssRefs { .. },
                         ) => "tokens CSS",
-                        None => "guía",
+                        None => "guide",
                     };
                     crate::out!(
                         "{:<28} {:<5} {:<11} {}",
@@ -218,7 +213,7 @@ pub fn rule(cmd: RuleCommand) -> CliResult<()> {
         }
         RuleCommand::Rm { id } => {
             let path = remove_rule(&root, &id)?;
-            crate::out!("eliminada {}", path.display());
+            crate::out!("deleted {}", path.display());
             Ok(())
         }
     }
@@ -263,9 +258,9 @@ fn add(root: &Path, args: AddArgs) -> CliResult<()> {
     };
     let path = write_rule(root, &rule, args.force)?;
     let report = Engine::new(std::slice::from_ref(&rule))?.check_tree(root, &[]);
-    crate::out!("guardada {}", path.display());
+    crate::out!("saved {}", path.display());
     crate::out!(
-        "aplica a {} ficheros · {} violaciones actuales",
+        "applies to {} files · {} current violations",
         report.files_scanned,
         report.findings.len()
     );
@@ -275,7 +270,7 @@ fn add(root: &Path, args: AddArgs) -> CliResult<()> {
 
 pub fn context(args: &ContextArgs) -> CliResult<()> {
     if args.files.is_empty() {
-        return Err(CliError::Usage("indica al menos un fichero".to_string()));
+        return Err(CliError::Usage("pass at least one file".to_string()));
     }
     let root = root()?;
     let rules = load_rules(&root)?;
@@ -293,7 +288,7 @@ pub fn context(args: &ContextArgs) -> CliResult<()> {
         if !args.json {
             crate::out!("{rel}");
             if applying.is_empty() {
-                crate::out!("  sin reglas");
+                crate::out!("  no rules");
             }
             for r in applying {
                 crate::out!("  [{}] {}", r.id, r.description);

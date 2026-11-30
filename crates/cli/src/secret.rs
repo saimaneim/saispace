@@ -10,26 +10,26 @@ const EXIT_NO_ACCESS: u8 = 3;
 
 #[derive(Subcommand)]
 pub enum SecretCommand {
-    #[command(about = "Lista las claves guardadas (solo nombres) y tu permiso sobre cada una")]
+    #[command(about = "List stored secrets (names only) and your access to each")]
     List {
         #[arg(long)]
         json: bool,
     },
-    #[command(about = "Pide permiso al usuario para usar una clave; se aprueba en la app")]
+    #[command(about = "Ask the user for access to a secret; it is approved in the app")]
     Request {
         name: String,
         #[arg(long, default_value = "")]
         reason: String,
     },
-    #[command(about = "Ejecuta un comando con claves como variables de entorno, sin mostrarlas")]
+    #[command(about = "Run a command with secrets as environment variables, never showing them")]
     Run(RunArgs),
-    #[command(about = "Guarda o reemplaza una clave leyendo el valor de stdin")]
+    #[command(about = "Store or replace a secret, reading its value from stdin")]
     Set {
         name: String,
         #[arg(long, default_value = "")]
         description: String,
     },
-    #[command(about = "Elimina una clave y sus permisos")]
+    #[command(about = "Delete a secret and its grants")]
     Rm { name: String },
 }
 
@@ -39,16 +39,16 @@ pub struct RunArgs {
         short = 's',
         long = "secret",
         required = true,
-        help = "NOMBRE o NOMBRE=VARIABLE; repetible"
+        help = "NAME or NAME=VARIABLE; repeatable"
     )]
     secrets: Vec<String>,
     #[arg(
         long,
         default_value = "",
-        help = "Motivo que verá el usuario si falta permiso"
+        help = "Reason the user sees when access is missing"
     )]
     reason: String,
-    #[arg(last = true, required = true, help = "Comando tras --")]
+    #[arg(last = true, required = true, help = "Command after --")]
     command: Vec<String>,
 }
 
@@ -74,7 +74,7 @@ fn status_label(grant: Option<&SecretGrant>) -> &'static str {
         Some(GrantStatus::Approved) => "aprobado",
         Some(GrantStatus::Pending) => "pendiente",
         Some(GrantStatus::Denied) => "denegado",
-        None => "sin pedir",
+        None => "not requested",
     }
 }
 
@@ -95,7 +95,7 @@ async fn run_async(cmd: SecretCommand) -> CliResult<ExitCode> {
                 .request_secret_access(&name, &ctx.agent, &reason)
                 .await?;
             crate::out!(
-                "{}: {} para {}. El usuario lo aprueba en saispace → Global → Claves.",
+                "{}: {} for {}. The user approves it in saispace → Global → Secrets.",
                 grant.secret_name,
                 status_label(Some(&grant)),
                 grant.agent
@@ -108,11 +108,11 @@ async fn run_async(cmd: SecretCommand) -> CliResult<ExitCode> {
                 .db
                 .set_secret(&ctx.vault, &name, &value, &description)
                 .await?;
-            crate::out!("{} guardada", meta.name);
+            crate::out!("{} saved", meta.name);
         }
         SecretCommand::Rm { name } => {
             ctx.db.delete_secret(&name).await?;
-            crate::out!("{name} eliminada");
+            crate::out!("{name} deleted");
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -141,10 +141,10 @@ async fn list(ctx: &Context, json: bool) -> CliResult<()> {
         return Ok(());
     }
     if secrets.is_empty() {
-        crate::out!("No hay claves. El usuario las añade en saispace → Global → Claves.");
+        crate::out!("No secrets. The user adds them in saispace → Global → Secrets.");
         return Ok(());
     }
-    crate::out!("Agente: {}", ctx.agent);
+    crate::out!("Agent: {}", ctx.agent);
     for s in &secrets {
         crate::out!(
             "{:<28} {:<10} {}",
@@ -159,7 +159,7 @@ async fn list(ctx: &Context, json: bool) -> CliResult<()> {
 fn read_value() -> CliResult<String> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
-        eprint!("Valor (Enter para terminar): ");
+        eprint!("Value (Enter to finish): ");
         std::io::stderr().flush()?;
         let mut line = String::new();
         stdin.lock().read_line(&mut line)?;
@@ -180,7 +180,7 @@ async fn run_with_secrets(ctx: &Context, args: RunArgs) -> CliResult<ExitCode> {
     for raw in &args.secrets {
         let (name, var) = parse_binding(raw);
         if var.is_empty() {
-            return Err(CliError::Usage(format!("variable vacía en '{raw}'")));
+            return Err(CliError::Usage(format!("empty variable in '{raw}'")));
         }
         match ctx.db.reveal_secret(&ctx.vault, name, &ctx.agent).await {
             Ok(value) => env.push((var.to_string(), value)),
@@ -197,14 +197,14 @@ async fn run_with_secrets(ctx: &Context, args: RunArgs) -> CliResult<ExitCode> {
     }
     if !blocked.is_empty() {
         eprintln!(
-            "Sin permiso para {} como agente '{}'. Pide al usuario que lo apruebe en saispace → Global → Claves y vuelve a ejecutar.",
+            "No access to {} as agent '{}'. Ask the user to approve it in saispace → Global → Secrets and run again.",
             blocked.join(", "),
             ctx.agent
         );
         return Ok(ExitCode::from(EXIT_NO_ACCESS));
     }
     let Some((program, rest)) = args.command.split_first() else {
-        return Err(CliError::Usage("falta el comando tras --".to_string()));
+        return Err(CliError::Usage("missing command after --".to_string()));
     };
     let mut child = std::process::Command::new(program)
         .args(rest)

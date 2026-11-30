@@ -25,11 +25,11 @@ const CLAUDE_HOOKS: &[(&str, &str)] = &[
     ("PostToolUseFailure", "sai memory nudge 2>/dev/null || true"),
 ];
 
-const DRY_RUN_HELP: &str = "Muestra qué ficheros cambiaría sin tocar nada";
+const DRY_RUN_HELP: &str = "Show which files would change without touching anything";
 
 #[derive(clap::Args, Clone, Copy)]
 pub struct McpArgs {
-    #[arg(help = "Quita la conexión", long)]
+    #[arg(help = "Remove the connection", long)]
     uninstall: bool,
     #[arg(help = DRY_RUN_HELP, long)]
     dry_run: bool,
@@ -38,80 +38,77 @@ pub struct McpArgs {
 #[derive(Subcommand)]
 pub enum SetupCommand {
     #[command(
-        about = "Instala o actualiza el plugin de OpenCode (índice de memoria al empezar y tras compactar)"
+        about = "Install or update the OpenCode plugin (memory index at start and after compaction)"
     )]
     Opencode {
-        #[arg(help = "Quita el plugin en vez de instalarlo", long)]
+        #[arg(help = "Remove the plugin instead of installing it", long)]
         uninstall: bool,
         #[arg(help = DRY_RUN_HELP, long)]
         dry_run: bool,
-        #[arg(help = "Sustituye un saispace.ts que no instaló sai", long)]
+        #[arg(help = "Replace a saispace.ts that sai did not install", long)]
         force: bool,
     },
     #[command(
-        about = "Instala o quita los hooks de memoria de saispace en Claude Code (~/.claude/settings.json)"
+        about = "Install or remove the saispace memory hooks in Claude Code (~/.claude/settings.json)"
     )]
     Claude {
-        #[arg(help = "Quita los hooks de saispace en vez de instalarlos", long)]
+        #[arg(help = "Remove the saispace hooks instead of installing them", long)]
         uninstall: bool,
         #[arg(help = DRY_RUN_HELP, long)]
         dry_run: bool,
     },
     #[command(
-        about = "Copia tus reglas globales al fichero propio de cada agente instalado (Claude, OpenCode, Codex, Gemini, Windsurf, Kiro) y el flujo de saispace a Codex, Windsurf y Cursor (.cursor/rules del repositorio)"
+        about = "Copy your global rules into each installed agent's own file (Claude, OpenCode, Codex, Gemini, Windsurf, Kiro) and the saispace workflow into Codex, Windsurf and Cursor (the repository's .cursor/rules)"
     )]
     Rules {
-        #[arg(
-            help = "Fichero de reglas (por defecto ~/.config/saispace/rules.md)",
-            long
-        )]
+        #[arg(help = "Rules file (default ~/.config/saispace/rules.md)", long)]
         from: Option<PathBuf>,
-        #[arg(help = "Quita los bloques de saispace de cada fichero", long)]
+        #[arg(help = "Remove the saispace blocks from every file", long)]
         uninstall: bool,
         #[arg(help = DRY_RUN_HELP, long)]
         dry_run: bool,
     },
-    #[command(about = "Conecta el MCP de saispace a Cursor (~/.cursor/mcp.json)")]
+    #[command(about = "Connect the saispace MCP to Cursor (~/.cursor/mcp.json)")]
     Cursor(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Windsurf")]
+    #[command(about = "Connect the saispace MCP to Windsurf")]
     Windsurf(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a VS Code (Copilot)")]
+    #[command(about = "Connect the saispace MCP to VS Code (Copilot)")]
     Vscode(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Codex (~/.codex/config.toml)")]
+    #[command(about = "Connect the saispace MCP to Codex (~/.codex/config.toml)")]
     Codex(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Gemini CLI")]
+    #[command(about = "Connect the saispace MCP to Gemini CLI")]
     GeminiCli(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Antigravity")]
+    #[command(about = "Connect the saispace MCP to Antigravity")]
     Antigravity(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Claude Desktop")]
+    #[command(about = "Connect the saispace MCP to Claude Desktop")]
     ClaudeDesktop(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Zed")]
+    #[command(about = "Connect the saispace MCP to Zed")]
     Zed(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Cline")]
+    #[command(about = "Connect the saispace MCP to Cline")]
     Cline(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Roo Code")]
+    #[command(about = "Connect the saispace MCP to Roo Code")]
     RooCode(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Kilo Code")]
+    #[command(about = "Connect the saispace MCP to Kilo Code")]
     KiloCode(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Amp")]
+    #[command(about = "Connect the saispace MCP to Amp")]
     Amp(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Qwen Code")]
+    #[command(about = "Connect the saispace MCP to Qwen Code")]
     QwenCode(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Crush")]
+    #[command(about = "Connect the saispace MCP to Crush")]
     Crush(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Kiro")]
+    #[command(about = "Connect the saispace MCP to Kiro")]
     Kiro(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Junie (JetBrains)")]
+    #[command(about = "Connect the saispace MCP to Junie (JetBrains)")]
     Junie(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a GitHub Copilot CLI")]
+    #[command(about = "Connect the saispace MCP to GitHub Copilot CLI")]
     CopilotCli(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Factory Droid")]
+    #[command(about = "Connect the saispace MCP to Factory Droid")]
     Droid(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a Continue")]
+    #[command(about = "Connect the saispace MCP to Continue")]
     Continue(McpArgs),
-    #[command(about = "Conecta el MCP de saispace a LM Studio")]
+    #[command(about = "Connect the saispace MCP to LM Studio")]
     LmStudio(McpArgs),
-    #[command(about = "Muestra la configuración para pegarla en cualquier otro cliente MCP")]
+    #[command(about = "Print the config to paste into any other MCP client")]
     Manual,
 }
 
@@ -168,9 +165,9 @@ fn run_mcp(client: crate::setup_mcp::Client, remove: bool, dry_run: bool) -> Cli
         crate::out!(
             "{name}: {}",
             if changed {
-                format!("saispace quitado de {}", path.display())
+                format!("saispace removed from {}", path.display())
             } else {
-                "no estaba conectado".to_string()
+                "was not connected".to_string()
             }
         );
         return Ok(());
@@ -178,14 +175,14 @@ fn run_mcp(client: crate::setup_mcp::Client, remove: bool, dry_run: bool) -> Cli
     crate::out!(
         "{name}: {} {}",
         if changed {
-            "conectado en"
+            "connected in"
         } else {
-            "ya conectado en"
+            "already connected in"
         },
         path.display()
     );
     if changed {
-        crate::out!("Reinicia {name} para cargarlo. Comprueba con: sai doctor");
+        crate::out!("Restart {name} to load it. Check with: sai doctor");
     }
     Ok(())
 }
@@ -235,24 +232,20 @@ fn plan_install(config: &Path, force: bool) -> CliResult<(Installed, Vec<Step>)>
     let is_ours = is_link || fs::read_to_string(&entry).is_ok_and(|text| text.starts_with(MARKER));
     if existing.is_some() && !is_ours && !force {
         return Err(CliError::Usage(format!(
-            "{} ya existe y no lo instaló sai: revísalo o usa --force",
+            "{} already exists and sai did not install it: review it or use --force",
             entry.display()
         )));
     }
 
     let entry_ts = format!("{MARKER}\nexport {{ default }} from \"../{MODULE_DIR}/index\";\n");
     let files = [
-        (
-            module.join("core.ts"),
-            CORE_TS.to_string(),
-            "módulo del plugin",
-        ),
+        (module.join("core.ts"), CORE_TS.to_string(), "plugin module"),
         (
             module.join("index.ts"),
             PLUGIN_TS.to_string(),
-            "módulo del plugin",
+            "plugin module",
         ),
-        (entry, entry_ts, "entrada del plugin"),
+        (entry, entry_ts, "plugin entry"),
     ];
     let steps = files
         .into_iter()
@@ -285,11 +278,11 @@ fn plan_uninstall(config: &Path) -> (bool, Vec<Step>) {
     let ours = fs::read_to_string(&entry).is_ok_and(|text| text.starts_with(MARKER));
     let mut steps = Vec::new();
     if ours {
-        steps.push(Step::remove(entry, "entrada del plugin"));
+        steps.push(Step::remove(entry, "plugin entry"));
     }
     let module = config.join(MODULE_DIR);
     if module.is_dir() {
-        steps.push(Step::remove_dir(module, "módulo del plugin"));
+        steps.push(Step::remove_dir(module, "plugin module"));
     }
     (ours, steps)
 }
@@ -322,7 +315,7 @@ pub(crate) fn read_settings_object(path: &Path) -> CliResult<Value> {
 pub(crate) fn json_step(path: &Path, value: &Value, detail: String) -> CliResult<Step> {
     let is_link = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
     if !is_link && value.as_object().is_some_and(Map::is_empty) {
-        return Ok(Step::remove(path, format!("{detail} y queda vacío")).with_backup_of(path));
+        return Ok(Step::remove(path, format!("{detail} and leaves it empty")).with_backup_of(path));
     }
     let mut serialized = serde_json::to_string_pretty(value)?;
     serialized.push('\n');
@@ -361,7 +354,7 @@ fn plan_install_claude(config: &Path) -> CliResult<Vec<Step>> {
     let mut root = read_settings_object(&settings_path)?;
     let root_obj = root
         .as_object_mut()
-        .ok_or_else(|| CliError::Usage("settings.json no es un objeto JSON".to_string()))?;
+        .ok_or_else(|| CliError::Usage("settings.json is not a JSON object".to_string()))?;
 
     if root_obj.get("hooks").is_none_or(Value::is_null) {
         root_obj.insert("hooks".to_string(), Value::Object(Map::new()));
@@ -371,7 +364,7 @@ fn plan_install_claude(config: &Path) -> CliResult<Vec<Step>> {
         .and_then(Value::as_object_mut)
         .ok_or_else(|| {
             CliError::Usage(format!(
-                "'hooks' en {} debe ser un objeto JSON",
+                "'hooks' in {} must be a JSON object",
                 settings_path.display()
             ))
         })?;
@@ -386,7 +379,7 @@ fn plan_install_claude(config: &Path) -> CliResult<Vec<Step>> {
             .and_then(Value::as_array_mut)
             .ok_or_else(|| {
                 CliError::Usage(format!(
-                    "'hooks.{event}' en {} debe ser un array JSON",
+                    "'hooks.{event}' in {} must be a JSON array",
                     settings_path.display()
                 ))
             })?;
@@ -404,7 +397,7 @@ fn plan_install_claude(config: &Path) -> CliResult<Vec<Step>> {
     if added.is_empty() {
         return Ok(Vec::new());
     }
-    let detail = format!("añade hooks {}", added.join(", "));
+    let detail = format!("adds hooks {}", added.join(", "));
     Ok(vec![json_step(&settings_path, &root, detail)?])
 }
 
@@ -438,7 +431,7 @@ fn plan_uninstall_claude(config: &Path) -> CliResult<Vec<Step>> {
     }
     let hooks_obj = hooks_val.as_object_mut().ok_or_else(|| {
         CliError::Usage(format!(
-            "'hooks' en {} debe ser un objeto JSON",
+            "'hooks' in {} must be a JSON object",
             settings_path.display()
         ))
     })?;
@@ -453,7 +446,7 @@ fn plan_uninstall_claude(config: &Path) -> CliResult<Vec<Step>> {
         }
         let groups = event_val.as_array_mut().ok_or_else(|| {
             CliError::Usage(format!(
-                "'hooks.{event}' en {} debe ser un array JSON",
+                "'hooks.{event}' in {} must be a JSON array",
                 settings_path.display()
             ))
         })?;
@@ -484,7 +477,7 @@ fn plan_uninstall_claude(config: &Path) -> CliResult<Vec<Step>> {
     if hooks_obj.is_empty() {
         root_obj.remove("hooks");
     }
-    let detail = format!("quita hooks {}", removed.join(", "));
+    let detail = format!("removes hooks {}", removed.join(", "));
     Ok(vec![json_step(&settings_path, &root, detail)?])
 }
 
@@ -535,14 +528,14 @@ fn run_opencode(remove: bool, force: bool, dry_run: bool) -> CliResult<()> {
     }
     execute(&steps)?;
     match (remove, installed) {
-        (true, Some(_)) => crate::out!("plugin de saispace quitado de OpenCode"),
-        (true, None) => crate::out!("no había plugin de saispace instalado por sai"),
+        (true, Some(_)) => crate::out!("saispace plugin removed from OpenCode"),
+        (true, None) => crate::out!("there was no saispace plugin installed by sai"),
         (false, _) if steps.is_empty() => {
-            crate::out!("el plugin ya estaba al día en {}", entry.display());
+            crate::out!("the plugin was already up to date in {}", entry.display());
         }
         (false, installed) => {
             crate::out!(
-                "plugin {} en {}",
+                "plugin {} in {}",
                 if installed == Some(Installed::Fresh) {
                     "instalado"
                 } else {
@@ -550,7 +543,7 @@ fn run_opencode(remove: bool, force: bool, dry_run: bool) -> CliResult<()> {
                 },
                 entry.display()
             );
-            crate::out!("Reinicia OpenCode para cargarlo. Necesita `sai` en el PATH.");
+            crate::out!("Restart OpenCode to load it. Needs `sai` on the PATH.");
         }
     }
     Ok(())
@@ -571,19 +564,16 @@ fn run_claude(remove: bool, dry_run: bool) -> CliResult<()> {
     execute(&steps)?;
     let changed = !steps.is_empty();
     match (remove, changed) {
-        (true, true) => crate::out!("hooks de saispace quitados de {}", settings_path.display()),
-        (true, false) => crate::out!("no había hooks de saispace en Claude Code"),
+        (true, true) => crate::out!("saispace hooks removed from {}", settings_path.display()),
+        (true, false) => crate::out!("there were no saispace hooks in Claude Code"),
         (false, true) => {
+            crate::out!("saispace hooks installed in {}", settings_path.display());
             crate::out!(
-                "hooks de saispace instalados en {}",
-                settings_path.display()
-            );
-            crate::out!(
-                "Reinicia Claude Code o abre una sesión nueva para aplicarlos. Necesita `sai` en el PATH."
+                "Restart Claude Code or open a new session to apply them. Needs `sai` on the PATH."
             );
         }
         (false, false) => crate::out!(
-            "los hooks de saispace ya estaban configurados en {}",
+            "the saispace hooks were already set up in {}",
             settings_path.display()
         ),
     }

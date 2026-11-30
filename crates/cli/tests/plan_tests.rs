@@ -81,9 +81,9 @@ fn create_fixture(sb: &Sandbox) -> PlanFixture {
         String::from_utf8_lossy(&created.stderr)
     );
     let created_out = stdout(&created);
-    assert!(created_out.contains("meta"), "{created_out}");
-    assert!(created_out.contains("2 tareas"), "{created_out}");
-    let goal = short_id_of_line(&created_out, "meta");
+    assert!(created_out.contains("goal"), "{created_out}");
+    assert!(created_out.contains("2 tasks"), "{created_out}");
+    let goal = short_id_of_line(&created_out, "goal");
     let release = short_id_of_line(&created_out, "Preparar release");
     let announce = short_id_of_line(&created_out, "Anunciar");
     assert_eq!(goal.len(), 8);
@@ -91,7 +91,7 @@ fn create_fixture(sb: &Sandbox) -> PlanFixture {
 
     let loose = sb.sai(&["plan", "task", "Avisar a clientes"]);
     assert!(loose.status.success(), "{}", stdout(&loose));
-    let loose_id = short_id_of_line(&stdout(&loose), "creada");
+    let loose_id = short_id_of_line(&stdout(&loose), "created");
     let inner = sb.sai(&["plan", "task", "Repasar README", "--goal", &goal]);
     assert!(
         inner.status.success(),
@@ -100,7 +100,7 @@ fn create_fixture(sb: &Sandbox) -> PlanFixture {
     );
     let inner_out = stdout(&inner);
     assert!(inner_out.contains(&goal), "{inner_out}");
-    let inner_id = short_id_of_line(&inner_out, "creada");
+    let inner_id = short_id_of_line(&inner_out, "created");
 
     PlanFixture {
         goal,
@@ -120,13 +120,13 @@ fn plan_goal_task_done_complete_flow() {
     let plan = sb.sai(&["plan"]);
     assert!(plan.status.success(), "{}", stdout(&plan));
     let plan_out = stdout(&plan);
-    assert!(plan_out.contains("# Plan de"), "{plan_out}");
+    assert!(plan_out.contains(" plan"), "{plan_out}");
     assert!(
         plan_out.contains(&format!("{} 0/3 Publicar la v0", fx.goal)),
         "{plan_out}"
     );
     assert!(
-        plan_out.contains("hecho cuando: Desplegada y anunciada"),
+        plan_out.contains("done when: Desplegada y anunciada"),
         "{plan_out}"
     );
     assert!(plan_out.contains("[todo] Preparar release"), "{plan_out}");
@@ -136,12 +136,12 @@ fn plan_goal_task_done_complete_flow() {
     let done_release = sb.sai(&["plan", "done", &fx.release]);
     assert!(done_release.status.success(), "{}", stdout(&done_release));
     assert!(
-        stdout(&done_release).contains("completada"),
+        stdout(&done_release).contains("completed"),
         "{}",
         stdout(&done_release)
     );
     assert!(
-        !stdout(&done_release).contains("complétalo"),
+        !stdout(&done_release).contains("complete it"),
         "{}",
         stdout(&done_release)
     );
@@ -151,7 +151,7 @@ fn plan_goal_task_done_complete_flow() {
     assert!(done_inner.status.success());
     let done_inner_out = stdout(&done_inner);
     assert!(
-        done_inner_out.contains("complétala con: sai plan complete"),
+        done_inner_out.contains("complete it with: sai plan complete"),
         "{done_inner_out}"
     );
 
@@ -159,7 +159,7 @@ fn plan_goal_task_done_complete_flow() {
     let complete = sb.sai(&["plan", "complete", &fx.goal]);
     assert!(complete.status.success(), "{}", stdout(&complete));
     assert!(
-        stdout(&complete).contains("completada"),
+        stdout(&complete).contains("completed"),
         "{}",
         stdout(&complete)
     );
@@ -170,10 +170,7 @@ fn plan_goal_task_done_complete_flow() {
         !plan_after_out.contains("Publicar la v0"),
         "{plan_after_out}"
     );
-    assert!(
-        plan_after_out.contains("Tareas sueltas"),
-        "{plan_after_out}"
-    );
+    assert!(plan_after_out.contains("Loose tasks"), "{plan_after_out}");
     assert!(
         plan_after_out.contains("Avisar a clientes"),
         "{plan_after_out}"
@@ -191,7 +188,7 @@ fn plan_goal_task_done_complete_flow() {
     let empty = sb.sai(&["plan"]);
     assert!(empty.status.success());
     assert!(
-        stdout(&empty).contains("Sin plan activo"),
+        stdout(&empty).contains("No active plan"),
         "{}",
         stdout(&empty)
     );
@@ -203,7 +200,7 @@ fn plan_outside_project_fails_with_usage() {
     let output = sb.sai(&["plan"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("no es un proyecto"), "{stderr}");
+    assert!(stderr.contains("is not a project"), "{stderr}");
 }
 
 #[test]
@@ -213,7 +210,7 @@ fn session_context_lists_open_tasks_until_done() {
     assert!(sb.sai(&["plan", "done", &fx.release]).status.success());
 
     let context = stdout(&sb.sai(&["memory", "context"]));
-    assert!(context.contains("## Pendiente del plan"), "{context}");
+    assert!(context.contains("## Open plan tasks"), "{context}");
     assert!(
         context.contains(&format!("Anunciar · Publicar la v0 · {}", fx.announce)),
         "{context}"
@@ -228,5 +225,5 @@ fn session_context_lists_open_tasks_until_done() {
         assert!(sb.sai(&["plan", "done", id]).status.success());
     }
     let after = stdout(&sb.sai(&["memory", "context"]));
-    assert!(!after.contains("## Pendiente del plan"), "{after}");
+    assert!(!after.contains("## Open plan tasks"), "{after}");
 }

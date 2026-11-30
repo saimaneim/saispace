@@ -82,7 +82,7 @@ pub async fn run(
         .unwrap_or_else(|err| vec![err.to_string()]);
     let ok = integrity.len() == 1 && integrity[0] == "ok";
     checks.push(check(
-        "integridad",
+        "integrity",
         ok,
         if ok {
             "ok".into()
@@ -103,12 +103,12 @@ pub async fn run(
         .filter(|m| !applied.contains(&m.version))
         .count();
     checks.push(check(
-        "migraciones",
+        "migrations",
         pending == 0,
         if pending == 0 {
-            "al día".to_string()
+            "up to date".to_string()
         } else {
-            format!("{pending} pendientes: se aplican al abrir con sai o la app")
+            format!("{pending} pending: applied on next open by sai or the app")
         },
     ));
 
@@ -120,11 +120,11 @@ pub async fn run(
     .await;
     checks.push(match counts {
         Ok((rows, indexed)) => check(
-            "índice de búsqueda",
+            "search index",
             rows == indexed,
-            format!("{indexed} de {rows} memorias indexadas"),
+            format!("{indexed} of {rows} memories indexed"),
         ),
-        Err(err) => check("índice de búsqueda", false, err.to_string()),
+        Err(err) => check("search index", false, err.to_string()),
     });
 
     checks.push(vault_key_check(&vault_key_path_for(db_path)));
@@ -156,22 +156,22 @@ const MAX_CONFLICTS_COUNTED: usize = 100;
 async fn conflicts_check(db: &Db, project_id: Option<uuid::Uuid>) -> Check {
     let scope = project_id.map_or(MemoryScope::All, MemoryScope::Project);
     match db.memory_conflicts(scope, MAX_CONFLICTS_COUNTED).await {
-        Ok(found) if found.is_empty() => check("conflictos de memoria", true, "ninguno"),
+        Ok(found) if found.is_empty() => check("memory conflicts", true, "none"),
         Ok(found) => check(
-            "conflictos de memoria",
+            "memory conflicts",
             true,
             format!(
-                "{} pares se contradicen: revísalos con sai memory tidy",
+                "{} pairs contradict each other: review them with sai memory tidy",
                 found.len()
             ),
         ),
-        Err(err) => check("conflictos de memoria", false, err.to_string()),
+        Err(err) => check("memory conflicts", false, err.to_string()),
     }
 }
 
 fn vault_key_check(path: &Path) -> Check {
     let Ok(meta) = fs::metadata(path) else {
-        return check("clave del vault", true, "sin crear (no hay claves)");
+        return check("vault key", true, "not created (no secrets yet)");
     };
     #[cfg(unix)]
     {
@@ -180,19 +180,19 @@ fn vault_key_check(path: &Path) -> Check {
         // No group or other bits (the low six) set.
         let private = mode.trailing_zeros() >= 6;
         check(
-            "clave del vault",
+            "vault key",
             private,
             if private {
                 format!("{mode:o}")
             } else {
-                format!("{mode:o}: ejecuta chmod 600 {}", path.display())
+                format!("{mode:o}: run chmod 600 {}", path.display())
             },
         )
     }
     #[cfg(not(unix))]
     {
         let _ = meta;
-        check("clave del vault", true, "presente")
+        check("vault key", true, "present")
     }
 }
 
@@ -245,9 +245,9 @@ fn integration_checks(home: &Path) -> Vec<Check> {
                 name,
                 wired,
                 if wired {
-                    "conectado".to_string()
+                    "connected".to_string()
                 } else {
-                    format!("sin conectar: ejecuta sai setup {setup}")
+                    format!("not connected: run sai setup {setup}")
                 },
             )
         })

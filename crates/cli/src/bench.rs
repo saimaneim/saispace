@@ -39,16 +39,16 @@ const EPSILON: f64 = 1e-9;
 
 #[derive(Args)]
 pub struct BenchArgs {
-    #[arg(long, help = "Muestra los resultados en formato JSON")]
+    #[arg(long, help = "Print the results as JSON")]
     pub json: bool,
-    #[arg(long, help = "Guarda la medición en bench/history.jsonl")]
+    #[arg(long, help = "Record the run in bench/history.jsonl")]
     pub record: bool,
     #[arg(
         long,
-        help = "Compara contra la última medición registrada en bench/history.jsonl"
+        help = "Compare against the last run recorded in bench/history.jsonl"
     )]
     pub compare: bool,
-    #[arg(long, value_name = "DIR", help = "Directorio de fixtures a usar")]
+    #[arg(long, value_name = "DIR", help = "Fixtures directory to use")]
     pub fixtures: Option<PathBuf>,
 }
 
@@ -147,31 +147,28 @@ struct ComparisonRow {
 }
 
 const METRIC_LABELS: &[(&str, &str)] = &[
-    ("correction_precision", "Precisión correcciones"),
-    ("correction_recall", "Cobertura correcciones"),
-    ("correction_f1", "F1 correcciones"),
+    ("correction_precision", "Correction precision"),
+    ("correction_recall", "Correction recall"),
+    ("correction_f1", "Correction F1"),
     (
         "holdout_correction_precision",
-        "Precisión correcciones (ciego)",
+        "Correction precision (holdout)",
     ),
-    (
-        "holdout_correction_recall",
-        "Cobertura correcciones (ciego)",
-    ),
-    ("holdout_correction_f1", "F1 correcciones (ciego)"),
-    ("stop_accuracy", "Exactitud hook Stop"),
-    ("recall_precision", "Precisión recuerdo por error"),
-    ("recall_recall", "Cobertura recuerdo por error"),
-    ("search_recall_at_5", "Recall@5 búsqueda"),
-    ("search_mrr", "MRR búsqueda"),
-    ("dupes_precision", "Precisión duplicados"),
-    ("dupes_recall", "Cobertura duplicados"),
-    ("index_bytes", "Tamaño índice"),
-    ("index_tokens_est", "Tokens índice (est.)"),
-    ("mcp_surface_tokens_est", "Tokens MCP fijos (est.)"),
-    ("latency_context_ms_p50", "Latencia contexto p50 (info)"),
-    ("latency_search_ms_p50", "Latencia búsqueda p50 (info)"),
-    ("latency_save_ms_p50", "Latencia guardado p50 (info)"),
+    ("holdout_correction_recall", "Correction recall (holdout)"),
+    ("holdout_correction_f1", "Correction F1 (holdout)"),
+    ("stop_accuracy", "Stop hook accuracy"),
+    ("recall_precision", "Error recall precision"),
+    ("recall_recall", "Error recall coverage"),
+    ("search_recall_at_5", "Search recall@5"),
+    ("search_mrr", "Search MRR"),
+    ("dupes_precision", "Duplicate precision"),
+    ("dupes_recall", "Duplicate recall"),
+    ("index_bytes", "Index size"),
+    ("index_tokens_est", "Index tokens (est.)"),
+    ("mcp_surface_tokens_est", "MCP fixed tokens (est.)"),
+    ("latency_context_ms_p50", "Context latency p50 (info)"),
+    ("latency_search_ms_p50", "Search latency p50 (info)"),
+    ("latency_save_ms_p50", "Save latency p50 (info)"),
 ];
 
 fn count_to_f64(count: usize) -> f64 {
@@ -302,7 +299,7 @@ fn parse_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> CliResult<Vec<T>> {
         }
         let item = serde_json::from_str::<T>(trimmed).map_err(|err| {
             CliError::Usage(format!(
-                "JSON inválido en {}:{}: {err}",
+                "invalid JSON in {}:{}: {err}",
                 path.display(),
                 idx + 1
             ))
@@ -315,7 +312,7 @@ fn parse_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> CliResult<Vec<T>> {
 fn load_fixtures(dir: &Path) -> CliResult<Fixtures> {
     if !dir.is_dir() {
         return Err(CliError::Usage(format!(
-            "no existe el directorio de fixtures: {}",
+            "fixtures directory not found: {}",
             dir.display()
         )));
     }
@@ -383,20 +380,20 @@ fn validate_fixtures(
         || dupes.is_empty()
     {
         return Err(CliError::Usage(
-            "todos los ficheros de fixtures deben tener al menos un registro".to_string(),
+            "every fixtures file needs at least one record".to_string(),
         ));
     }
     let mut keys = HashSet::with_capacity(memories.len());
     for m in memories {
         if !keys.insert(m.key.as_str()) {
             return Err(CliError::Usage(format!(
-                "clave duplicada en memories.jsonl: {}",
+                "duplicate key in memories.jsonl: {}",
                 m.key
             )));
         }
         if MemoryKind::parse(&m.kind).is_none() {
             return Err(CliError::Usage(format!(
-                "kind desconocido '{}' en memories.jsonl ({})",
+                "unknown kind '{}' in memories.jsonl ({})",
                 m.kind, m.key
             )));
         }
@@ -404,14 +401,14 @@ fn validate_fixtures(
     for q in queries {
         if q.expected.is_empty() {
             return Err(CliError::Usage(format!(
-                "la consulta '{}' debe tener al menos una clave esperada",
+                "query '{}' must expect at least one key",
                 q.query
             )));
         }
         for key in &q.expected {
             if !keys.contains(key.as_str()) {
                 return Err(CliError::Usage(format!(
-                    "consulta '{}' referencia clave inexistente '{key}'",
+                    "query '{}' refers to the missing key '{key}'",
                     q.query
                 )));
             }
@@ -420,7 +417,7 @@ fn validate_fixtures(
     for d in dupes {
         if !keys.contains(d.a.as_str()) || !keys.contains(d.b.as_str()) {
             return Err(CliError::Usage(format!(
-                "par duplicado ({}, {}) referencia clave inexistente",
+                "duplicate pair ({}, {}) refers to a missing key",
                 d.a, d.b
             )));
         }
@@ -449,7 +446,7 @@ fn load_recall_fixtures(dir: &Path) -> CliResult<(Vec<RecallLesson>, Vec<RecallC
             .find(|key| !lessons.iter().any(|l| &l.key == *key))
         {
             return Err(CliError::Usage(format!(
-                "recall_cases.jsonl ({}): lección desconocida '{missing}'",
+                "recall_cases.jsonl ({}): unknown lesson '{missing}'",
                 case.name
             )));
         }
@@ -551,10 +548,7 @@ async fn seed_memories(
     let mut id_to_key = HashMap::with_capacity(memories.len());
     for item in memories {
         let kind = MemoryKind::parse(&item.kind).ok_or_else(|| {
-            CliError::Usage(format!(
-                "kind desconocido '{}' en memories.jsonl",
-                item.kind
-            ))
+            CliError::Usage(format!("unknown kind '{}' in memories.jsonl", item.kind))
         })?;
         let saved = db
             .save_memory(SaveMemoryInput {
@@ -645,10 +639,7 @@ async fn measure_scaled_latencies(fixtures: &Fixtures) -> CliResult<(f64, f64, f
         let base = &fixtures.memories[i % fixtures.memories.len()];
         let batch = i / fixtures.memories.len();
         let kind = MemoryKind::parse(&base.kind).ok_or_else(|| {
-            CliError::Usage(format!(
-                "kind desconocido '{}' en memories.jsonl",
-                base.kind
-            ))
+            CliError::Usage(format!("unknown kind '{}' in memories.jsonl", base.kind))
         })?;
         let (title, content, topic_key) = if batch == 0 {
             (
@@ -707,10 +698,7 @@ async fn measure_scaled_latencies(fixtures: &Fixtures) -> CliResult<(f64, f64, f
     for i in 0..SCALE_SAVE_ITERS {
         let base = &fixtures.memories[i % fixtures.memories.len()];
         let kind = MemoryKind::parse(&base.kind).ok_or_else(|| {
-            CliError::Usage(format!(
-                "kind desconocido '{}' en memories.jsonl",
-                base.kind
-            ))
+            CliError::Usage(format!("unknown kind '{}' in memories.jsonl", base.kind))
         })?;
         let start = Instant::now();
         db.save_memory(SaveMemoryInput {
@@ -954,7 +942,7 @@ fn format_delta(prev: &Metric, curr: &Metric) -> String {
 fn print_report_table(report: &BenchReport) {
     crate::out!("Benchmark saispace · {} · {}", report.git_sha, report.date);
     crate::out!("");
-    crate::out!("{:<32} {:>10}  {}", "Métrica", "Valor", "Unidad");
+    crate::out!("{:<32} {:>10}  {}", "Metric", "Value", "Unit");
     crate::out!("{}", "─".repeat(58));
     let mut seen = HashSet::new();
     for &(key, label) in METRIC_LABELS {
@@ -1002,18 +990,18 @@ fn print_comparison_table(
     has_regression: bool,
 ) {
     crate::out!(
-        "Comparación benchmark saispace · {} vs {}",
+        "saispace benchmark comparison · {} vs {}",
         current.git_sha,
         previous.git_sha
     );
     crate::out!("");
     crate::out!(
         "{:<32} {:>10} {:>10} {:>16}  {}",
-        "Métrica",
-        "Actual",
+        "Metric",
+        "Current",
         "Base",
         "Delta",
-        "Estado"
+        "Status"
     );
     crate::out!("{}", "─".repeat(82));
     for row in rows {
@@ -1021,10 +1009,10 @@ fn print_comparison_table(
         let (base_s, delta_s, status_s) = match &row.previous {
             Some(prev) => {
                 let status = match row.trend {
-                    MetricTrend::Equal => "= igual",
-                    MetricTrend::Better => "+ mejor",
-                    MetricTrend::Worse => "- peor",
-                    MetricTrend::Regressed => "! REGRESIÓN",
+                    MetricTrend::Equal => "= same",
+                    MetricTrend::Better => "+ better",
+                    MetricTrend::Worse => "- worse",
+                    MetricTrend::Regressed => "! REGRESSION",
                 };
                 (
                     format_metric_value(prev),
@@ -1032,7 +1020,7 @@ fn print_comparison_table(
                     status,
                 )
             }
-            None => ("—".to_string(), "nuevo".to_string(), "· sin base"),
+            None => ("—".to_string(), "new".to_string(), "· no baseline"),
         };
         crate::out!(
             "{:<32} {:>10} {:>10} {:>16}  {}",
@@ -1045,9 +1033,9 @@ fn print_comparison_table(
     }
     crate::out!("");
     if has_regression {
-        crate::out!("FALLO: hay regresiones fuera de umbral.");
+        crate::out!("FAIL: regressions beyond the threshold.");
     } else {
-        crate::out!("OK: sin regresiones respecto a la última línea base.");
+        crate::out!("OK: no regressions against the last baseline.");
     }
 }
 
@@ -1081,12 +1069,12 @@ fn apply_history_and_compare(
         print_report_table(report);
         if args.compare {
             crate::out!(
-                "\nSin historial previo en {}; no hay base para comparar.",
+                "\nNo previous history in {}; nothing to compare against.",
                 history_path.display()
             );
         }
         if args.record {
-            crate::out!("\nGuardado en {}.", history_path.display());
+            crate::out!("\nSaved to {}.", history_path.display());
         }
     }
 

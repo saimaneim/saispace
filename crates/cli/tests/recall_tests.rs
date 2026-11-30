@@ -122,7 +122,7 @@ fn recalls_a_lesson_once_per_session_when_its_error_repeats() {
         ],
         &[],
     );
-    assert!(saved.contains("disparadores: exit code 144"), "{saved}");
+    assert!(saved.contains("triggers: exit code 144"), "{saved}");
 
     let first = sb.hook(&failure("s1", &cwd, "pkill -f server", "Exit code 144"));
     let value: serde_json::Value = serde_json::from_str(first.trim()).expect("hook json");
@@ -210,7 +210,7 @@ fn recalls_a_lesson_once_per_session_when_its_error_repeats() {
         ],
         &[],
     );
-    assert!(ssh.contains("disparadores"), "{ssh}");
+    assert!(ssh.contains("triggers"), "{ssh}");
     let success = serde_json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": "s6",
@@ -293,7 +293,7 @@ fn rejects_generic_triggers_without_saving() {
         &[],
     );
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("genérico"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("too generic"));
     let list = sb.ok(&["memory", "list", "--all"], &[]);
     assert!(!list.contains(" x "), "nothing saved: {list}");
 }
@@ -318,14 +318,14 @@ fn session_start_shows_host_lessons_only_inside_that_host() {
         &[],
     );
     let outside = sb.ok(&["memory", "context"], &[]);
-    assert!(!outside.contains("## Entorno"), "{outside}");
+    assert!(!outside.contains("## Environment"), "{outside}");
     assert!(
         outside.contains("T3 Code no tiene TTY"),
         "still a preference: {outside}"
     );
 
     let inside = sb.ok(&["memory", "context"], &[("T3CODE_THREAD_ID", "thread-1")]);
-    assert!(inside.contains("## Entorno: T3 Code"), "{inside}");
+    assert!(inside.contains("## Environment: T3 Code"), "{inside}");
     assert!(
         inside.contains("dale al usuario un comando para su terminal"),
         "{inside}"
@@ -337,12 +337,12 @@ fn session_start_shows_host_lessons_only_inside_that_host() {
     );
 
     let via_plugin = sb.ok(&["memory", "context"], &[("SAISPACE_HOST", "opencode")]);
-    assert!(!via_plugin.contains("## Entorno"), "{via_plugin}");
+    assert!(!via_plugin.contains("## Environment"), "{via_plugin}");
 
     let cleared = sb.ok(&["memory", "edit", "--no-triggers", &short(&outside)], &[]);
-    assert!(cleared.contains("disparadores: ninguno"), "{cleared}");
+    assert!(cleared.contains("triggers: none"), "{cleared}");
     let after = sb.ok(&["memory", "context"], &[("T3CODE_THREAD_ID", "thread-1")]);
-    assert!(!after.contains("## Entorno"), "{after}");
+    assert!(!after.contains("## Environment"), "{after}");
 }
 
 /// Short id of the first preference line (`… [abcd1234]`).

@@ -10,30 +10,30 @@ use saispace_core::{Db, default_db_path, short_id};
 
 #[derive(Subcommand)]
 pub enum PlanCommand {
-    #[command(about = "Crea una meta (milestone) y, con --task, su desglose en tareas")]
+    #[command(about = "Create a goal (milestone) and, with --task, its task breakdown")]
     Goal {
-        #[arg(help = "Título de la meta")]
+        #[arg(help = "Goal title")]
         title: String,
-        #[arg(help = "Cuándo se da por hecho", long)]
+        #[arg(help = "When it counts as done", long)]
         criteria: Option<String>,
-        #[arg(help = "Tarea del desglose (repetible)", long = "task", num_args = 0..)]
+        #[arg(help = "Breakdown task (repeatable)", long = "task", num_args = 0..)]
         tasks: Vec<String>,
     },
-    #[command(about = "Crea una tarea, opcionalmente dentro de una meta")]
+    #[command(about = "Create a task, optionally inside a goal")]
     Task {
-        #[arg(help = "Título de la tarea")]
+        #[arg(help = "Task title")]
         title: String,
-        #[arg(help = "Id de la meta (completo o los 8 últimos dígitos)", long)]
+        #[arg(help = "Goal id (full or the last 8 digits)", long)]
         goal: Option<String>,
     },
-    #[command(about = "Marca una tarea como hecha")]
+    #[command(about = "Mark a task as done")]
     Done {
-        #[arg(help = "Id de la tarea (completo o los 8 últimos dígitos)")]
+        #[arg(help = "Task id (full or the last 8 digits)")]
         id: String,
     },
-    #[command(about = "Completa una meta")]
+    #[command(about = "Complete a goal")]
     Complete {
-        #[arg(help = "Id de la meta (completo o los 8 últimos dígitos)")]
+        #[arg(help = "Goal id (full or the last 8 digits)")]
         id: String,
     },
 }
@@ -47,9 +47,9 @@ fn actor() -> Actor {
 fn status_label(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Todo => "todo",
-        TaskStatus::InProgress => "en curso",
+        TaskStatus::InProgress => "in progress",
         TaskStatus::Blocked => "bloqueada",
-        TaskStatus::Done => "hecha",
+        TaskStatus::Done => "done",
         TaskStatus::Cancelled => "cancelada",
     }
 }
@@ -85,16 +85,16 @@ async fn show_plan(db: &Db) -> CliResult<()> {
     let project = crate::memory::current_project(db, false).await?;
     let Some(project) = project else {
         return Err(CliError::Usage(
-            "este directorio no es un proyecto: entra en la carpeta del proyecto".to_string(),
+            "this directory is not a project: cd into the project folder".to_string(),
         ));
     };
     let plan = db.get_plan(project.id, PlanFilter::Active).await?;
     if plan.goals.is_empty() && plan.loose_tasks.is_empty() {
-        crate::out!("Sin plan activo en {}.", project.name);
-        crate::out!("crea uno con `sai plan goal \"…\"` o `sai plan task \"…\"`");
+        crate::out!("No active plan in {}.", project.name);
+        crate::out!("create one with `sai plan goal \"…\"` or `sai plan task \"…\"`");
         return Ok(());
     }
-    crate::out!("# Plan de {}", project.name);
+    crate::out!("# {} plan", project.name);
     for goal in &plan.goals {
         crate::out!(
             "\n## {} {}/{} {}",
@@ -104,7 +104,7 @@ async fn show_plan(db: &Db) -> CliResult<()> {
             goal.goal.title
         );
         if let Some(criteria) = &goal.goal.criteria {
-            crate::out!("   hecho cuando: {criteria}");
+            crate::out!("   done when: {criteria}");
         }
         for task in &goal.tasks {
             crate::out!(
@@ -116,7 +116,7 @@ async fn show_plan(db: &Db) -> CliResult<()> {
         }
     }
     if !plan.loose_tasks.is_empty() {
-        crate::out!("\n## Tareas sueltas");
+        crate::out!("\n## Loose tasks");
         for task in &plan.loose_tasks {
             crate::out!(
                 "   - {} [{}] {}",
@@ -138,7 +138,7 @@ async fn create_goal(
     let project = crate::memory::current_project(db, true).await?;
     let Some(project) = project else {
         return Err(CliError::Usage(
-            "este directorio no es un proyecto (¿$HOME o ~/Dev?): entra en la carpeta del proyecto"
+            "this directory is not a project ($HOME or ~/Dev?): cd into the project folder"
                 .to_string(),
         ));
     };
@@ -158,14 +158,14 @@ async fn create_goal(
     })
     .await?;
     crate::out!(
-        "meta {} \"{}\" creada ({} {})",
+        "goal {} \"{}\" created ({} {})",
         short_id(created.goal.id),
         created.goal.title,
         created.tasks.len(),
         if created.tasks.len() == 1 {
-            "tarea"
+            "task"
         } else {
-            "tareas"
+            "tasks"
         }
     );
     for task in &created.tasks {
@@ -189,7 +189,7 @@ async fn create_task(db: &Db, title: &str, goal: Option<&str>) -> CliResult<()> 
         let project = crate::memory::current_project(db, true).await?;
         let Some(project) = project else {
             return Err(CliError::Usage(
-                "este directorio no es un proyecto (¿$HOME o ~/Dev?): entra en la carpeta del proyecto"
+                "this directory is not a project ($HOME or ~/Dev?): cd into the project folder"
                     .to_string(),
             ));
         };
@@ -214,13 +214,13 @@ async fn create_task(db: &Db, title: &str, goal: Option<&str>) -> CliResult<()> 
     .await?;
     if let Some(goal_id) = goal_id {
         crate::out!(
-            "tarea {} \"{}\" creada (meta {})",
+            "task {} \"{}\" created (goal {})",
             short_id(task.id),
             task.title,
             short_id(goal_id)
         );
     } else {
-        crate::out!("tarea {} \"{}\" creada", short_id(task.id), task.title);
+        crate::out!("task {} \"{}\" created", short_id(task.id), task.title);
     }
     Ok(())
 }
@@ -246,7 +246,7 @@ async fn complete_task(db: &Db, raw: &str) -> CliResult<()> {
     })
     .await?;
     crate::out!(
-        "tarea {} \"{}\" completada",
+        "task {} \"{}\" completed",
         short_id(updated.task.id),
         updated.task.title
     );
@@ -254,7 +254,7 @@ async fn complete_task(db: &Db, raw: &str) -> CliResult<()> {
         && progress.goal_done
     {
         crate::out!(
-            "¡todas las tareas de la meta {} están hechas! complétala con: sai plan complete {}",
+            "every task of goal {} is done! complete it with: sai plan complete {}",
             short_id(progress.goal_id),
             short_id(progress.goal_id)
         );
@@ -282,6 +282,6 @@ async fn complete_goal(db: &Db, raw: &str) -> CliResult<()> {
         details: Some(serde_json::json!({ "status": "completed" })),
     })
     .await?;
-    crate::out!("meta {} \"{}\" completada", short_id(goal.id), goal.title);
+    crate::out!("goal {} \"{}\" completed", short_id(goal.id), goal.title);
     Ok(())
 }
