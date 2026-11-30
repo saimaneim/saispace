@@ -178,11 +178,18 @@ impl Loader {
     }
 }
 
-/// Memories that contradict each other. Wired to `Db::memory_conflicts`
-/// once that lands; until then nothing is reported.
+/// Memories that contradict each other, shown as their titles.
 #[allow(clippy::unused_async)] // becomes a query when conflict detection lands
-async fn pending_conflicts(_db: &Db, _scope: MemoryScope) -> CoreResult<Vec<PendingConflict>> {
-    Ok(Vec::new())
+async fn pending_conflicts(db: &Db, scope: MemoryScope) -> CoreResult<Vec<PendingConflict>> {
+    Ok(db
+        .memory_conflicts(scope, 20)
+        .await?
+        .into_iter()
+        .map(|c| PendingConflict {
+            left: c.a.title,
+            right: c.b.title,
+        })
+        .collect())
 }
 
 fn runtime() -> Result<Runtime, TuiError> {
