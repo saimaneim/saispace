@@ -476,9 +476,8 @@ impl Db {
                 content,
                 topic_key: Some(candidate.topic_key),
             };
-            let updated_at = candidate.updated_at.unwrap_or_else(Utc::now);
             match self
-                .save_memory_if_newer(input, updated_at, candidate.created_at)
+                .save_memory_if_newer(input, candidate.updated_at, candidate.created_at)
                 .await
             {
                 Ok(Some(_)) => {}

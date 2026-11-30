@@ -265,15 +265,34 @@ async fn conditional_save_keeps_a_newer_stored_row() {
     db.save_memory_at(input("newer"), now, None).await.unwrap();
 
     let older = db
-        .save_memory_if_newer(input("older"), now - Duration::days(1), None)
+        .save_memory_if_newer(input("older"), Some(now - Duration::days(1)), None)
         .await
         .unwrap();
     assert!(older.is_none());
     let later = db
-        .save_memory_if_newer(input("later"), now + Duration::seconds(1), None)
+        .save_memory_if_newer(input("later"), Some(now + Duration::seconds(1)), None)
         .await
         .unwrap();
     assert_eq!(later.map(|m| m.content), Some("later".to_string()));
+
+    let undated = db
+        .save_memory_if_newer(input("undated"), None, None)
+        .await
+        .unwrap();
+    assert!(
+        undated.is_none(),
+        "an undated row never overwrites a stored one"
+    );
+    let fresh = SaveMemoryInput {
+        topic_key: Some("fresh".to_string()),
+        ..input("undated")
+    };
+    assert!(
+        db.save_memory_if_newer(fresh, None, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
