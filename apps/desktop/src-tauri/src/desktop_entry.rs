@@ -1,18 +1,50 @@
 //! Linux launchers match a window to the `.desktop` file named after its app
 //! id, which for this app is the binary name (`WM_CLASS` on X11 too). The
 //! installer only drops a bare binary, so the app registers its own entry and
-//! icon.
+//! icon. Entries are only ever written, never removed: a launcher pinned to
+//! the taskbar points at the file name and turns blank if it disappears.
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
-pub fn ensure_installed(identifier: &str) -> io::Result<()> {
-    let Some(data_dir) = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
-    else {
+
+/// `$XDG_DATA_HOME`, or `~/.local/share` when it is unset, empty or relative
+/// (the XDG spec says to ignore those).
+fn data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map(|home| home.join(".local/share"))
+        })
+}
+
+/// `path` as one `Exec` argument: quoted, with the characters the Desktop
+/// Entry spec reserves escaped.
+fn exec_argument(path: &Path) -> String {
+    let mut quoted = String::from("\"");
+    for c in path.to_string_lossy().chars() {
+        match c {
+            '"' | '`' | '$' => {
+                quoted.push_str("\\\\");
+                quoted.push(c);
+            }
+            '\\' => quoted.push_str("\\\\\\\\"),
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+pub fn ensure_installed() -> io::Result<()> {
+    let Some(data_dir) = data_home() else {
         return Ok(());
     };
     let exe = std::env::current_exe()?;
@@ -29,14 +61,13 @@ pub fn ensure_installed(identifier: &str) -> io::Result<()> {
     let applications = data_dir.join("applications");
     let entry = format!(
         "[Desktop Entry]\nName=saispace\nComment=Memoria y contexto para agentes\nExec={exe}\nIcon={icon}\nType=Application\nCategories=Development;\nStartupWMClass={exe_name}\n",
-        exe = exe.display(),
+        exe = exec_argument(&exe),
         icon = icon_path.display(),
     );
     write_if_changed(
         &applications.join(format!("{exe_name}.desktop")),
         entry.as_bytes(),
-    )?;
-    remove_stale_entry(&applications.join(format!("{identifier}.desktop")), &exe)
+    )
 }
 
 fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -49,15 +80,16 @@ fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
     fs::write(path, contents)
 }
 
-fn remove_stale_entry(path: &Path, exe: &Path) -> io::Result<()> {
-    let Ok(contents) = fs::read_to_string(path) else {
-        return Ok(());
-    };
-    let launches_this_app = contents
-        .lines()
-        .any(|line| line.strip_prefix("Exec=") == Some(&exe.display().to_string()));
-    if launches_this_app {
-        fs::remove_file(path)?;
+#[cfg(test)]
+mod tests {
+    use super::exec_argument;
+    use std::path::Path;
+
+    #[test]
+    fn exec_argument_survives_spaces_and_reserved_characters() {
+        assert_eq!(
+            exec_argument(Path::new("/home/ana/My Apps/100%/sai$")),
+            r#""/home/ana/My Apps/100%%/sai\\$""#
+        );
     }
-    Ok(())
 }

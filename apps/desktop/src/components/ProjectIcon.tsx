@@ -95,8 +95,8 @@ async function prepareIcon(src: string): Promise<string | null> {
   const scale = OUTPUT / side;
   outContext.drawImage(
     img,
-    ((SAMPLE - width) / 2 - left - (side - boxWidth) / 2) * scale,
-    ((SAMPLE - height) / 2 - top - (side - boxHeight) / 2) * scale,
+    ((SAMPLE - width) / 2 - left + (side - boxWidth) / 2) * scale,
+    ((SAMPLE - height) / 2 - top + (side - boxHeight) / 2) * scale,
     width * scale,
     height * scale,
   );
