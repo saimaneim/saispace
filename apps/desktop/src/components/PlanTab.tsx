@@ -16,6 +16,7 @@ import { api, cached } from "../lib/api";
 import type { GoalWithTasks, Plan, PlanFilter, Project, Task, UpdateGoalInput } from "../lib/types";
 import { cn, formatTimeAgo } from "../lib/utils";
 import { t } from "../lib/i18n";
+import { setUnsaved } from "../lib/unsaved";
 
 /** Side rail on wide screens: what comes next and what just got done. */
 function PlanRail({ plan }: { plan: Plan }) {
@@ -395,6 +396,11 @@ export function PlanTab({ project, refreshKey, onError, onChanged }: PlanTabProp
   const [goalTitle, setGoalTitle] = useState("");
   const [criteria, setCriteria] = useState("");
   const [showCriteria, setShowCriteria] = useState(false);
+  const hasDraft = goalTitle.trim() !== "" || criteria.trim() !== "";
+  useEffect(() => {
+    setUnsaved("plan-goal-draft", hasDraft);
+    return () => setUnsaved("plan-goal-draft", false);
+  }, [hasDraft]);
   const [creatingGoal, setCreatingGoal] = useState(false);
   const [collapsedGoalIds, setCollapsedGoalIds] = useState<Set<string>>(new Set());
   const [looseCollapsed, setLooseCollapsed] = useState(true);
