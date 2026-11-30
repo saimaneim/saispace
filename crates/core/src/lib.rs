@@ -4,6 +4,7 @@ pub mod error;
 pub mod git_history;
 pub mod inventory;
 pub mod learning;
+pub mod mcp_clients;
 pub mod memory_render;
 pub mod models;
 pub mod paths;
