@@ -54,7 +54,7 @@ cargo install --path crates/mcp   # installs `saispace-mcp`
 Desktop app:
 
 ```sh
-cd apps/desktop
+cd apps/desktop   # needs Bun 1.4.5+
 bun install
 bunx tauri dev      # or: bunx tauri build
 ```
@@ -66,7 +66,7 @@ Every merge to `main` publishes a release (`v0.1.0`, `v0.1.1`, …) with `sai`, 
 ```sh
 cargo test --workspace
 
-cd apps/desktop
+cd apps/desktop   # needs Bun 1.4.5+
 bun run check   # tsc --noEmit
 bun run lint    # bun lint + bun fmt --check
 bun run format  # bun fmt
