@@ -1,0 +1,46 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bump-minor-pre-major": true,
+  "bump-patch-for-minor-pre-major": true,
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "package-name": "saispace",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "Cargo.toml",
+          "jsonpath": "$.workspace.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='saispace-cli' || @.name.value=='saispace-core' || @.name.value=='saispace-desktop' || @.name.value=='saispace-mcp' || @.name.value=='saispace-rules' || @.name.value=='saispace-tui')].version"
+        },
+        {
+          "type": "generic",
+          "path": "crates/cli/Cargo.toml"
+        },
+        {
+          "type": "generic",
+          "path": "crates/mcp/Cargo.toml"
+        },
+        {
+          "type": "generic",
+          "path": "crates/tui/Cargo.toml"
+        },
+        {
+          "type": "json",
+          "path": "apps/desktop/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "apps/desktop/src-tauri/tauri.conf.json",
+          "jsonpath": "$.version"
+        }
+      ]
+    }
+  }
+}

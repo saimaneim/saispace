@@ -1,24 +1,33 @@
 name: Release
 
-# Every merge to main publishes a release, so `install.sh` and `sai update`
-# always get the latest code. The tag is the workspace version, or its next
-# patch once that tag exists (0.1.0, 0.1.1, …). Pushing a tag by hand also works.
+# Builds release archives, checksums and the Homebrew formula when a release
+# tag is cut (by release-please via workflow_call, a manual tag push, or
+# workflow_dispatch). Daily merges to main do not run full release builds.
 on:
   push:
-    branches: [main]
     tags: ["v*.*.*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (defaults to latest v*.*.* tag)"
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: release
+  group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
   version:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -26,23 +35,20 @@ jobs:
         with:
           fetch-depth: 0
       - id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ -n "$(git tag --points-at HEAD 'v*')" ]; then
-            echo "HEAD already has a version"
-            exit 0
-          fi
-          base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          minor="${base%.*}"
-          last=$(git tag -l "v$minor.*" --sort=-v:refname | head -n 1)
-          if [ -z "$last" ]; then
-            tag="v$base"
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
           else
-            tag="v$minor.$(( ${last##*.} + 1 ))"
+            tag=$(git tag -l "v*.*.*" --sort=-v:refname | head -n 1)
           fi
+          case "$tag" in
+            v*.*.*) ;;
+            *) echo "Invalid or missing release tag: '$tag'" >&2; exit 1 ;;
+          esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   build:
@@ -70,6 +76,8 @@ jobs:
             target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.version.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -120,9 +128,11 @@ jobs:
 
   publish:
     needs: [version, build]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.version.outputs.tag }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -137,7 +147,7 @@ jobs:
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          generate_release_notes: true
+          generate_release_notes: ${{ github.event_name != 'workflow_call' }}
           make_latest: true
           files: |
             dist/*
