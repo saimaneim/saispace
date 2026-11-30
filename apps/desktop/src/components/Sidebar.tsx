@@ -1,5 +1,16 @@
+import {
+  DndContext,
+  type DragMoveEvent,
+  DragOverlay,
+  type DragStartEvent,
+  type Modifier,
+  PointerSensor,
+  useDraggable,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 import { FolderOpen, Globe, Plus, Search, Settings, X } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Project, ProjectStatus } from "../lib/types";
 import { cn } from "../lib/utils";
 import { ProjectIcon } from "./ProjectIcon";
@@ -29,27 +40,23 @@ const GROUP_LABEL: Record<Group, string> = {
 };
 const groupOf = (p: Project): Group => (p.pinned ? "pinned" : p.status);
 
-interface DragState {
-  id: string;
-  startY: number;
-  pointerY: number;
-  grabOffset: number;
-  left: number;
-  width: number;
-  active: boolean;
-  target: { group: Group; index: number };
+/** Where the dragged project would land: the slot among the other rows of a
+ * zone, and the line's offset inside that zone's list (`null` when empty). */
+interface DropTarget {
+  group: Group;
+  index: number;
+  lineTop: number | null;
 }
 
-const DRAG_THRESHOLD = 4;
-const EDGE_SCROLL_PX = 40;
-const PLACEHOLDER = "__placeholder__";
+/** The sidebar list only scrolls vertically, so the dragged row keeps its column. */
+const lockToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 });
 
 interface RowProps {
   project: Project;
   isSelected: boolean;
   canDrag: boolean;
   onSelect: (id: string) => void;
-  onPointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
+  handleProps?: React.ButtonHTMLAttributes<HTMLButtonElement>;
   floating?: boolean;
 }
 
@@ -58,15 +65,15 @@ function ProjectRow({
   isSelected,
   canDrag,
   onSelect,
-  onPointerDown,
+  handleProps,
   floating = false,
 }: RowProps) {
   return (
     <div className="group relative rounded-md">
       <button
         type="button"
+        {...handleProps}
         onClick={() => onSelect(p.id)}
-        onPointerDown={onPointerDown}
         aria-current={isSelected ? "page" : undefined}
         className={cn(
           "focus-visible:ring-accent/40 relative flex h-10 w-full items-center gap-2.5 rounded-md px-3 text-left text-sm transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
@@ -84,31 +91,73 @@ function ProjectRow({
   );
 }
 
-function useFlip(order: string) {
-  const nodes = useRef(new Map<string, HTMLElement>());
-  const last = useRef(new Map<string, number>());
-
-  useLayoutEffect(() => {
-    const next = new Map<string, number>();
-    for (const [id, el] of nodes.current) {
-      const top = el.getBoundingClientRect().top;
-      next.set(id, top);
-      const prev = last.current.get(id);
-      if (prev === undefined || prev === top) continue;
-      el.style.transition = "none";
-      el.style.transform = `translateY(${prev - top}px)`;
-      el.getBoundingClientRect();
-      el.style.transition = "transform 150ms cubic-bezier(0.2, 0, 0, 1)";
-      el.style.transform = "";
-    }
-    last.current = next;
-  }, [order]);
-
-  return (id: string) => (el: HTMLElement | null) => {
-    if (el) nodes.current.set(id, el);
-    else nodes.current.delete(id);
-  };
+function DraggableRow({ project, ...row }: Omit<RowProps, "handleProps" | "floating">) {
+  const { listeners, setNodeRef, isDragging } = useDraggable({
+    id: project.id,
+    disabled: !row.canDrag,
+  });
+  return (
+    <li ref={setNodeRef} data-row-id={project.id} className={cn(isDragging && "opacity-40")}>
+      <ProjectRow
+        project={project}
+        {...row}
+        handleProps={listeners as React.ButtonHTMLAttributes<HTMLButtonElement>}
+      />
+    </li>
+  );
 }
+
+/** A titled section of the sidebar; the title is part of the drop target. */
+function Zone({
+  group,
+  isEmpty,
+  target,
+  children,
+}: {
+  group: Group;
+  isEmpty: boolean;
+  target: DropTarget | null;
+  children: React.ReactNode;
+}) {
+  const isTarget = target?.group === group;
+  return (
+    <section data-zone={group} className="[&:first-child>p]:pt-1">
+      <p className="text-ash px-2.5 pt-3 pb-1 text-[11px] font-medium">{GROUP_LABEL[group]}</p>
+      <ul
+        className={cn(
+          "relative space-y-0.5",
+          isEmpty && "border-obsidian h-10 rounded-md border border-dashed",
+          isEmpty && isTarget && "border-accent bg-accent/5",
+        )}
+      >
+        {children}
+        {isTarget && target.lineTop !== null && (
+          <li
+            aria-hidden
+            className="bg-accent pointer-events-none absolute inset-x-1 h-0.5 rounded-full"
+            style={{ top: target.lineTop }}
+          />
+        )}
+      </ul>
+    </section>
+  );
+}
+
+/** Drop slot for pointer height `y` in `zone`, ignoring the dragged row. */
+function dropTargetAt(zone: HTMLElement, group: Group, y: number, activeId: string): DropTarget {
+  const list = zone.querySelector("ul");
+  const rows = [...zone.querySelectorAll<HTMLElement>("[data-row-id]")]
+    .filter((row) => row.dataset.rowId !== activeId)
+    .map((row) => row.getBoundingClientRect());
+  const index = rows.filter((r) => r.top + r.height / 2 < y).length;
+  if (!list || rows.length === 0) return { group, index, lineTop: null };
+  const listTop = list.getBoundingClientRect().top;
+  const edge = index < rows.length ? rows[index].top - 2 : rows[rows.length - 1].bottom;
+  return { group, index, lineTop: edge - listTop };
+}
+
+const sameTarget = (a: DropTarget | null, b: DropTarget | null) =>
+  a?.group === b?.group && a?.index === b?.index && a?.lineTop === b?.lineTop;
 
 export function Sidebar({
   projects,
@@ -128,18 +177,27 @@ export function Sidebar({
     setIsSearchOpen(false);
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [drag, setDrag] = useState<DragState | null>(null);
-  const dragRef = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
+
+  // Rows never move while dragging: a line marks the drop slot. Moving rows
+  // live shifts the sections under the pointer and makes the target jump.
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [target, setTargetState] = useState<DropTarget | null>(null);
+  const targetRef = useRef<DropTarget | null>(null);
+  const setTarget = (next: DropTarget | null) => {
+    if (sameTarget(targetRef.current, next)) return;
+    targetRef.current = next;
+    setTargetState(next);
+  };
+  const lastZone = useRef<Group | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
-  const zoneRefs = useRef<Partial<Record<Group, HTMLElement | null>>>({});
 
   const isFiltering = searchQuery.trim() !== "";
   const filteredProjects = projects.filter((p) =>
     p.name.toLowerCase().includes(searchQuery.toLowerCase()),
   );
   const byId = new Map(projects.map((p) => [p.id, p]));
-  const dragging = drag?.active ? drag : null;
+  const isDragging = activeId !== null;
 
   useEffect(() => {
     if (projects.length <= 4 && searchQuery) {
@@ -147,139 +205,68 @@ export function Sidebar({
     }
   }, [projects.length, searchQuery]);
 
-  useEffect(() => {
-    if (!isOpen && dragRef.current) {
-      dragRef.current = null;
-      setDrag(null);
-    }
-  }, [isOpen]);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
 
-  const columns = (group: Group): string[] => {
-    const ids = filteredProjects
-      .filter((p) => groupOf(p) === group && p.id !== dragging?.id)
-      .map((p) => p.id);
-    if (dragging?.target.group === group) {
-      ids.splice(Math.min(dragging.target.index, ids.length), 0, PLACEHOLDER);
-    }
-    return ids;
-  };
-  const groupIds = Object.fromEntries(GROUPS.map((g) => [g, columns(g)])) as Record<
-    Group,
-    string[]
-  >;
-  const setRowRef = useFlip(GROUPS.map((g) => groupIds[g].join()).join("|"));
-
-  const update = (next: DragState | null) => {
-    dragRef.current = next;
-    setDrag(next);
+  const resetDrag = () => {
+    setActiveId(null);
+    setTarget(null);
+    lastZone.current = null;
   };
 
-  const isArmed = drag !== null;
+  const onDragStart = ({ active }: DragStartEvent) => setActiveId(String(active.id));
 
-  useEffect(() => {
-    if (!isArmed) return;
-
-    const targetAt = (y: number, id: string): DragState["target"] => {
-      const zones = GROUPS.flatMap((group) => {
-        const el = zoneRefs.current[group];
-        return el ? [{ group, rect: el.getBoundingClientRect(), el }] : [];
-      });
-      if (zones.length === 0) return { group: "active", index: 0 };
-      const zone =
-        zones.find((z) => y >= z.rect.top && y <= z.rect.bottom) ??
-        zones.reduce((best, z) => {
-          const dist = Math.min(Math.abs(y - z.rect.top), Math.abs(y - z.rect.bottom));
-          const bestDist = Math.min(Math.abs(y - best.rect.top), Math.abs(y - best.rect.bottom));
-          return dist < bestDist ? z : best;
-        });
-      const rows = [...zone.el.querySelectorAll<HTMLElement>("[data-row-id]")].filter(
-        (n) => n.dataset.rowId !== id && n.dataset.rowId !== PLACEHOLDER,
-      );
-      const index = rows.filter((n) => {
-        const rect = n.getBoundingClientRect();
-        return rect.top + rect.height / 2 < y;
-      }).length;
-      return { group: zone.group, index };
-    };
-
-    const onMovePointer = (e: PointerEvent) => {
-      const current = dragRef.current;
-      if (!current) return;
-      const active = current.active || Math.abs(e.clientY - current.startY) > DRAG_THRESHOLD;
-      if (!active) return;
-      const nav = navRef.current;
-      if (nav) {
-        const rect = nav.getBoundingClientRect();
-        if (e.clientY < rect.top + EDGE_SCROLL_PX) nav.scrollBy({ top: -8 });
-        else if (e.clientY > rect.bottom - EDGE_SCROLL_PX) nav.scrollBy({ top: 8 });
-      }
-      update({ ...current, active, pointerY: e.clientY, target: targetAt(e.clientY, current.id) });
-    };
-
-    const finish = (commit: boolean) => {
-      const current = dragRef.current;
-      update(null);
-      if (!current?.active) return;
-      suppressClick.current = true;
-      window.setTimeout(() => {
-        suppressClick.current = false;
-      }, 0);
-      if (!commit) return;
-      const moved = projects.find((p) => p.id === current.id);
-      if (!moved) return;
-      const targetGroup = current.target.group;
-      const orders = Object.fromEntries(
-        GROUPS.map((g) => [
-          g,
-          projects.filter((p) => groupOf(p) === g && p.id !== current.id).map((p) => p.id),
-        ]),
-      ) as Record<Group, string[]>;
-      orders[targetGroup].splice(current.target.index, 0, current.id);
-      const ids = GROUPS.flatMap((g) => orders[g]);
-      const pinned = targetGroup === "pinned";
-      // Pinning keeps the status; any other zone is the new status.
-      const status = pinned ? moved.status : targetGroup;
-      const before = projects.map((p) => p.id).join();
-      if (ids.join() === before && groupOf(moved) === targetGroup) return;
-      onMove(current.id, { pinned, status }, ids);
-    };
-
-    const onUp = () => finish(true);
-    const onCancel = () => finish(false);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") finish(false);
-    };
-    window.addEventListener("pointermove", onMovePointer);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onCancel);
-    window.addEventListener("blur", onCancel);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("pointermove", onMovePointer);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onCancel);
-      window.removeEventListener("blur", onCancel);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [isArmed, projects, onMove]);
-
-  const startDrag = (project: Project, e: React.PointerEvent<HTMLElement>) => {
-    if (isFiltering || e.button !== 0) return;
-    const row = e.currentTarget.getBoundingClientRect();
-    const group = groupOf(project);
-    const index = projects
-      .filter((p) => groupOf(p) === group)
-      .findIndex((p) => p.id === project.id);
-    update({
-      id: project.id,
-      startY: e.clientY,
-      pointerY: e.clientY,
-      grabOffset: e.clientY - row.top,
-      left: row.left,
-      width: row.width,
-      active: false,
-      target: { group, index },
+  // The zone is read from the live layout on every move: the section under
+  // the pointer wins, and between sections the last one stays, so the target
+  // never flickers, even while the list scrolls.
+  const onDragMove = ({ active, activatorEvent, delta }: DragMoveEvent) => {
+    if (!(activatorEvent instanceof PointerEvent)) return;
+    const y = activatorEvent.clientY + delta.y;
+    const zones = [...(navRef.current?.querySelectorAll<HTMLElement>("[data-zone]") ?? [])];
+    const hit = zones.find((z) => {
+      const r = z.getBoundingClientRect();
+      return y >= r.top && y < r.bottom;
     });
+    if (hit) lastZone.current = hit.dataset.zone as Group;
+    const group = lastZone.current;
+    const zone = zones.find((z) => z.dataset.zone === group);
+    if (!group || !zone) return;
+    const next = dropTargetAt(zone, group, y, String(active.id));
+    const moved = byId.get(String(active.id));
+    const home = moved
+      ? projects.filter((p) => groupOf(p) === groupOf(moved)).findIndex((p) => p.id === moved.id)
+      : -1;
+    // Dropping a row where it already is changes nothing, so no line there.
+    const isHome = moved !== undefined && groupOf(moved) === group && next.index === home;
+    setTarget(isHome ? null : next);
+  };
+
+  const onDragEnd = () => {
+    const drop = targetRef.current;
+    const moved = activeId ? byId.get(activeId) : undefined;
+    resetDrag();
+    suppressClick.current = true;
+    window.setTimeout(() => {
+      suppressClick.current = false;
+    }, 0);
+    if (!drop || !moved) return;
+    const orders = Object.fromEntries(
+      GROUPS.map((g) => [
+        g,
+        projects.filter((p) => groupOf(p) === g && p.id !== moved.id).map((p) => p.id),
+      ]),
+    ) as Record<Group, string[]>;
+    orders[drop.group].splice(drop.index, 0, moved.id);
+    const { group } = drop;
+    // Pinning keeps the status; any other zone is the new status.
+    const target =
+      group === "pinned"
+        ? { pinned: true, status: moved.status }
+        : { pinned: false, status: group };
+    onMove(
+      moved.id,
+      target,
+      GROUPS.flatMap((g) => orders[g]),
+    );
   };
 
   const select = (id: string) => {
@@ -290,42 +277,7 @@ export function Sidebar({
     onSelectProject(id);
   };
 
-  const renderColumn = (group: Group, ids: string[]) => (
-    <ul
-      ref={(el) => {
-        zoneRefs.current[group] = el;
-      }}
-      className={cn("space-y-0.5", ids.length === 0 && "min-h-2")}
-    >
-      {ids.map((id) => {
-        if (id === PLACEHOLDER) {
-          return (
-            <li
-              key={PLACEHOLDER}
-              data-row-id={PLACEHOLDER}
-              ref={setRowRef(PLACEHOLDER)}
-              className="bg-obsidian h-10 rounded-md"
-            />
-          );
-        }
-        const p = byId.get(id);
-        if (!p) return null;
-        return (
-          <li key={id} data-row-id={id} ref={setRowRef(id)}>
-            <ProjectRow
-              project={p}
-              isSelected={id === selectedProjectId}
-              canDrag={!isFiltering}
-              onSelect={select}
-              onPointerDown={(e) => startDrag(p, e)}
-            />
-          </li>
-        );
-      })}
-    </ul>
-  );
-
-  const draggedProject = dragging ? byId.get(dragging.id) : undefined;
+  const activeProject = activeId ? byId.get(activeId) : undefined;
 
   return (
     <aside
@@ -440,19 +392,46 @@ export function Sidebar({
           className="min-h-0 flex-1 overflow-y-auto px-3 pb-3"
           aria-label="Proyectos"
         >
-          {GROUPS.map((group) => {
-            const ids = groupIds[group];
-            // Empty zones appear only while dragging, as drop targets.
-            if (ids.length === 0 && !dragging) return null;
-            return (
-              <Fragment key={group}>
-                <p className="text-ash px-2.5 pt-3 pb-1 text-[11px] font-medium first:pt-1">
-                  {GROUP_LABEL[group]}
-                </p>
-                {renderColumn(group, ids)}
-              </Fragment>
-            );
-          })}
+          <DndContext
+            sensors={sensors}
+            modifiers={[lockToVerticalAxis]}
+            onDragStart={onDragStart}
+            onDragMove={onDragMove}
+            onDragEnd={onDragEnd}
+            onDragCancel={resetDrag}
+          >
+            {GROUPS.map((group) => {
+              const rows = filteredProjects.filter((p) => groupOf(p) === group);
+              // Empty zones appear only while dragging, as drop targets.
+              if (rows.length === 0 && !isDragging) return null;
+              return (
+                <Zone key={group} group={group} isEmpty={rows.length === 0} target={target}>
+                  {rows.map((p) => (
+                    <DraggableRow
+                      key={p.id}
+                      project={p}
+                      isSelected={p.id === selectedProjectId}
+                      canDrag={!isFiltering}
+                      onSelect={select}
+                    />
+                  ))}
+                </Zone>
+              );
+            })}
+            <DragOverlay dropAnimation={null}>
+              {activeProject && (
+                <div className="shadow-popover rounded-md">
+                  <ProjectRow
+                    project={activeProject}
+                    isSelected={false}
+                    canDrag
+                    onSelect={() => {}}
+                    floating
+                  />
+                </div>
+              )}
+            </DragOverlay>
+          </DndContext>
 
           {filteredProjects.length === 0 && (
             <div className="text-fog space-y-1 py-8 text-center text-xs">
@@ -475,24 +454,6 @@ export function Sidebar({
         </div>
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
       </div>
-      {dragging && draggedProject && (
-        <div
-          className="shadow-popover pointer-events-none fixed z-50 scale-[1.02] rotate-1 rounded-md"
-          style={{
-            top: dragging.pointerY - dragging.grabOffset,
-            left: dragging.left,
-            width: dragging.width,
-          }}
-        >
-          <ProjectRow
-            project={draggedProject}
-            isSelected={false}
-            canDrag
-            onSelect={() => {}}
-            floating
-          />
-        </div>
-      )}
     </aside>
   );
 }
