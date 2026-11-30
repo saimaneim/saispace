@@ -89,38 +89,59 @@ fn is_newer(tag: &str, installed: &str) -> bool {
     !tag.is_empty() && parse(tag) > parse(installed)
 }
 
-/// Runs `sai update`, which swaps every binary in place (a running app keeps
-/// working) and leaves the launcher untouched. The app restarts afterwards.
+/// Installs release `tag` with its own `install.sh` into this app's folder:
+/// every binary (sai, saispace-mcp, the app) is swapped in place, so a run
+/// that stopped half way is finished by the next one. The launcher is left
+/// untouched and the app restarts afterwards.
 ///
 /// # Errors
 ///
-/// Returns an error if `sai` is missing or the update fails.
+/// Returns an error on Windows, on a malformed tag or if the install fails.
 #[tauri::command]
-pub async fn install_update(app: tauri::AppHandle) -> CommandResult<()> {
+pub async fn install_update(app: tauri::AppHandle, tag: String) -> CommandResult<()> {
     if UPDATING.swap(true, Ordering::SeqCst) {
         return Err(CoreError::Validation("ya hay una actualización en curso".to_string()).into());
     }
-    let result = run_sai_update().await;
+    let result = run_installer(&tag).await;
     UPDATING.store(false, Ordering::SeqCst);
     result?;
     app.restart();
 }
 
-/// One `sai update` at a time: `install.sh` stages each binary under a fixed
+/// One install at a time: `install.sh` stages each binary under a fixed
 /// temporary name, so two runs would race on it.
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
-async fn run_sai_update() -> CommandResult<()> {
-    let sai = std::env::current_exe()
-        .ok()
-        .map(|exe| exe.with_file_name(format!("sai{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("sai"));
-    let output = tokio::process::Command::new(sai)
-        .arg("update")
+fn is_release_tag(tag: &str) -> bool {
+    tag.strip_prefix('v').is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+async fn run_installer(tag: &str) -> CommandResult<()> {
+    if cfg!(windows) {
+        return Err(CoreError::Validation(format!(
+            "en Windows descarga {tag} desde https://github.com/{REPO}/releases/latest"
+        ))
+        .into());
+    }
+    if !is_release_tag(tag) {
+        return Err(CoreError::Validation(format!("versión no válida: {tag}")).into());
+    }
+    let bin_dir = std::env::current_exe()?
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .ok_or_else(|| CoreError::Validation("no sé dónde está instalada la app".to_string()))?;
+    let script = format!("https://github.com/{REPO}/releases/download/{tag}/install.sh");
+    let output = tokio::process::Command::new("sh")
+        .args(["-c", "curl -fsSL \"$0\" | sh", &script])
+        .env("SAISPACE_VERSION", tag)
+        .env("SAISPACE_BIN_DIR", &bin_dir)
         .output()
-        .await
-        .map_err(|e| CommandError::Connection(e.to_string()))?;
+        .await?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(CoreError::Validation(message).into());
@@ -130,7 +151,15 @@ async fn run_sai_update() -> CommandResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{is_newer, is_release_tag};
+
+    #[test]
+    fn only_plain_release_tags_reach_the_installer() {
+        assert!(is_release_tag("v0.1.10"));
+        assert!(!is_release_tag("0.1.10"));
+        assert!(!is_release_tag("v0.1.3; rm -rf ~"));
+        assert!(!is_release_tag("v"));
+    }
 
     #[test]
     fn compares_release_tags_numerically() {

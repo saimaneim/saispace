@@ -292,7 +292,7 @@ export const api = {
 
   availableUpdate: () => invokeOrFallback<string | null>("available_update", undefined, null),
 
-  installUpdate: () => invokeOrFallback<void>("install_update"),
+  installUpdate: (tag: string) => invokeOrFallback<void>("install_update", { tag }),
 
   onActivityChanged: async (callback: () => void): Promise<UnlistenFn> => {
     if (!isTauri()) {
