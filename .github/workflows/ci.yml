@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -14,12 +15,13 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_TERM_COLOR: always
+  SCCACHE_GHA_ENABLED: "true"
 
 jobs:
   changes:
     # Which parts changed, so untouched ones skip their jobs. Pushes to main
     # run everything.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       tauri: ${{ steps.filter.outputs.tauri }}
       frontend: ${{ steps.filter.outputs.frontend }}
@@ -50,15 +52,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Run macOS checks on main and manual runs so PRs do not wait in the macOS queue.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04-arm"]') || fromJSON('["ubuntu-24.04-arm", "macos-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Enable sccache
+        shell: bash
+        run: echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install lld linker (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
@@ -67,7 +84,9 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --locked
+        run: |
+          cargo nextest run --locked
+          cargo test --doc --locked
       - uses: oven-sh/setup-bun@v2
         if: runner.os == 'Linux'
       - name: Smoke test
@@ -78,36 +97,53 @@ jobs:
       - name: Benchmark
         if: runner.os == 'Linux'
         run: cargo run -q --locked -p saispace-cli --bin sai -- bench --compare
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats || true
 
   tauri:
     name: Desktop app (Rust)
     needs: changes
     if: needs.changes.outputs.tauri == 'true' || github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Linux system deps (Tauri)
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Enable sccache
+        shell: bash
+        run: echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+      - name: Linux system deps (Tauri + lld)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            lld libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Clippy
         run: cargo clippy -p saispace-desktop --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test -p saispace-desktop --locked
+        run: |
+          cargo nextest run -p saispace-desktop --locked --no-tests=pass
+          cargo test --doc -p saispace-desktop --locked
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats || true
 
   desktop:
     name: Desktop frontend
     needs: changes
     if: needs.changes.outputs.frontend == 'true' || github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     defaults:
       run:
         working-directory: apps/desktop
@@ -133,7 +169,7 @@ jobs:
     name: Plugin (${{ matrix.plugin }})
     needs: changes
     if: needs.changes.outputs.plugins == 'true' || github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
@@ -150,3 +186,16 @@ jobs:
         run: bunx tsc --noEmit -p .
       - name: Test
         run: bun test
+
+  docs:
+    # Warns when a change skips the docs it affects (.agents/docs-map.toml).
+    name: Docs in step
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      # The checkout is the PR merged into its base: the first parent is the base the PR was tested against.
+      - run: bun scripts/docs-sync.ts --base "$(git rev-parse HEAD^1)" --annotate

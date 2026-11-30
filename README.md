@@ -85,7 +85,7 @@ bun install
 bunx tauri dev      # or: bunx tauri build
 ```
 
-Every merge to `main` publishes a release (`v0.1.0`, `v0.1.1`, …) with `sai`, `saispace-mcp` and the desktop app (`saispace`) for linux-x64, macos-arm64, macos-x64 and windows-x64, plus `SHA256SUMS` and `install.sh`. `sai update` installs the latest one next to the running `sai`; `sai update --check` only looks. `sai --version` prints the version and commit.
+Releases are cut by [release-please](https://github.com/googleapis/release-please): merges to `main` feed an open release PR (version bump and changelog from the Conventional Commits), and merging that PR tags `vX.Y.Z` and publishes it with `sai`, `saispace-mcp` and the desktop app (`saispace`) for linux-x64, macos-arm64, macos-x64 and windows-x64, plus `SHA256SUMS`, `install.sh` and the Homebrew formula, which is also committed to `Formula/`. `sai update` installs the latest one next to the running `sai`; `sai update --check` only looks. `sai --version` prints the version and commit.
 
 ## Tests
 
@@ -127,6 +127,11 @@ $ sai memory connect 90f0ad12 1ae0c0f3 --relation depends_on
 $ sai memory merge 90f0ad12 55b298f2 --title "…" --content -   # archive, never delete
 $ sai memory context        # memory index for the current project
 $ sai check                 # run .agents/checks against the repo
+$ sai rule add|list|show|rm # manage the rules in .agents/checks
+$ sai context src/app.ts    # rules and guides that apply to these files
+$ sai plan                  # goals and tasks; sai plan goal|task|done|complete
+$ sai secret list|request|set|run|rm   # stored secrets: agents use them with permission, never seeing the value
+$ sai tui                   # browse memories, links and status in the terminal (read-only)
 $ sai skills sync           # link .agents/skills into .claude/skills (Claude Code)
 $ sai setup opencode        # install the OpenCode plugin
 $ sai setup claude          # install the Claude Code memory hooks
