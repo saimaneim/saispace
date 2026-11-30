@@ -68,7 +68,9 @@ const gaps: Gap[] = [];
 const satisfied: string[] = [];
 for (const couple of map.couple) {
   const touched = changed.filter((file) => matches(couple.when, file));
-  const title = `Docs: review ${couple.update.join(", ")} after changes to ${couple.name}${branch ? ` [${branch}]` : ""}`;
+  // `sai plan task` accepts 200 characters: a long branch name is cut, not the task.
+  const shortBranch = branch.length > 60 ? `${branch.slice(0, 59)}…` : branch;
+  const title = `Docs: review ${couple.update.join(", ")} after changes to ${couple.name}${shortBranch ? ` [${shortBranch}]` : ""}`;
   if (touched.length === 0 || acknowledged || changed.some((file) => matches(couple.update, file))) {
     satisfied.push(title);
   } else {
@@ -91,7 +93,8 @@ if (flag("--task") && !process.env.CI) {
   const plan = spawnSync(sai, ["plan"], { encoding: "utf8" });
   const planText = plan.status === 0 ? plan.stdout : "";
   const open = (title: string) => {
-    const line = planText.split("\n").find((l) => l.includes("[todo]") && l.includes(title));
+    const openStatus = /\[(todo|in progress|blocked)\]/;
+    const line = planText.split("\n").find((l) => openStatus.test(l) && l.includes(title));
     return line?.trim().split(/\s+/)[1];
   };
   for (const gap of gaps) {
