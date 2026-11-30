@@ -1,0 +1,10 @@
+id = "rust-no-print-in-libs"
+description = "Libraries (core, rules) never print: they return data and the CLI decides"
+severity = "error"
+files = ["crates/core/src/**/*.rs", "crates/rules/src/**/*.rs"]
+fix = "Return the text or use tracing"
+
+[check]
+kind = "forbid"
+pattern = '\be?print(ln)?!\('
+stop_at = '^\s*mod tests\b'

@@ -1,5 +1,5 @@
 id = "ui-no-raw-colors"
-description = "Colores solo vía tokens de index.css (sin hex/rgba en componentes)"
+description = "Colors only through index.css tokens (no hex/rgba in components)"
 severity = "warn"
 files = ["apps/desktop/src/**/*.tsx"]
 

@@ -1,5 +1,5 @@
 id = "rust-no-dbg"
-description = "Sin dbg!() en el código"
+description = "No dbg!() in the code"
 severity = "error"
 files = ["**/*.rs"]
 
