@@ -3,9 +3,9 @@
 //! (no imports or symlinks it may not support) and text outside the block is
 //! never touched.
 
+use crate::setup_plan::{Action, Step, execute, print_dry_run};
 use crate::{CliError, CliResult};
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 const START: &str = "<!-- saispace:rules:start (edita el origen y ejecuta `sai setup rules`) -->";
@@ -126,35 +126,7 @@ pub enum Outcome {
     IsSource,
 }
 
-fn not_found_ok<T: Default>(res: std::io::Result<T>) -> std::io::Result<T> {
-    match res {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-        other => other,
-    }
-}
-
-/// Replaces `path` through a temporary sibling so a failed write never
-/// leaves it truncated. A symlink is written through to its target.
-pub(crate) fn write_atomic(path: &Path, content: &str) -> CliResult<()> {
-    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let parent = real
-        .parent()
-        .ok_or_else(|| CliError::Usage(format!("ruta sin directorio: {}", real.display())))?;
-    fs::create_dir_all(parent)?;
-    // Random name, created exclusively with owner-only access (no clobbering
-    // or reading through a pre-planted path).
-    let mut tmp = tempfile::Builder::new()
-        .prefix(".saispace-rules.")
-        .tempfile_in(parent)?;
-    tmp.write_all(content.as_bytes())?;
-    tmp.as_file().sync_all()?;
-    if let Ok(meta) = fs::metadata(&real) {
-        tmp.as_file().set_permissions(meta.permissions())?;
-    }
-    tmp.persist(&real).map_err(|err| err.error)?;
-    Ok(())
-}
-
+#[cfg(test)]
 /// Writes (or with `rules = None` removes) the block in one target's file.
 ///
 /// A symlink pointing at the rules source itself is replaced by a regular
@@ -165,11 +137,18 @@ pub(crate) fn write_atomic(path: &Path, content: &str) -> CliResult<()> {
 ///
 /// Returns an error if the file cannot be read or written.
 pub fn apply(target: &Target, source: &Path, rules: Option<&str>) -> CliResult<Outcome> {
+    let (outcome, steps) = plan(target, source, rules)?;
+    execute(&steps)?;
+    Ok(outcome)
+}
+
+/// The change [`apply`] makes, without touching the disk.
+fn plan(target: &Target, source: &Path, rules: Option<&str>) -> CliResult<(Outcome, Vec<Step>)> {
     if !target.dir.is_dir() {
-        return Ok(Outcome::NotInstalled);
+        return Ok((Outcome::NotInstalled, Vec::new()));
     }
     let Some(file) = &target.file else {
-        return Ok(Outcome::Manual);
+        return Ok((Outcome::Manual, Vec::new()));
     };
     let same_file = matches!(
         (fs::canonicalize(file), fs::canonicalize(source)),
@@ -178,45 +157,60 @@ pub fn apply(target: &Target, source: &Path, rules: Option<&str>) -> CliResult<O
     let is_link = fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink());
     let points_at_source = same_file && is_link;
     if same_file && !is_link {
-        return Ok(Outcome::IsSource);
+        return Ok((Outcome::IsSource, Vec::new()));
     }
     let current = if points_at_source {
         String::new()
     } else {
-        not_found_ok(fs::read_to_string(file))?
+        match fs::read_to_string(file) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            other => other?,
+        }
     };
     let next = with_block(&current, rules);
     if next == current && !points_at_source {
-        return Ok(if rules.is_some() {
+        let outcome = if rules.is_some() {
             Outcome::Unchanged
         } else {
             Outcome::NotInstalled
-        });
+        };
+        return Ok((outcome, Vec::new()));
     }
-    if points_at_source {
-        fs::remove_file(file)?;
-    } else if file.exists() {
-        let backup = PathBuf::from(format!("{}.bak", file.display()));
-        if !backup.exists() {
-            fs::copy(file, &backup)?;
-        }
-    }
-    if next.is_empty() && rules.is_none() {
-        not_found_ok(fs::remove_file(file))?;
+    let had_block = current.contains(START);
+    let step = if next.is_empty() && rules.is_none() {
+        Step::remove(file, "solo tenía el bloque de reglas de saispace")
     } else {
-        write_atomic(file, &next)?;
-    }
-    Ok(if rules.is_some() {
+        let detail = match (rules.is_some(), had_block) {
+            (true, true) => "actualiza el bloque de reglas de saispace",
+            (true, false) => "añade el bloque de reglas de saispace",
+            (false, _) => "quita el bloque de reglas de saispace",
+        };
+        Step::write(file, next, detail)
+    };
+    let is_write = matches!(step.action, Action::Write { .. });
+    let step = match (points_at_source, is_write) {
+        (true, true) => Step {
+            detail: format!("{} (sustituye el enlace al origen)", step.detail),
+            ..step.replacing_links()
+        },
+        (true, false) => Step {
+            detail: "enlace al origen de las reglas".to_string(),
+            ..step
+        },
+        (false, _) => step.with_backup_of(file),
+    };
+    let outcome = if rules.is_some() {
         Outcome::Written
     } else {
         Outcome::Removed
-    })
+    };
+    Ok((outcome, vec![step]))
 }
 
 /// # Errors
 ///
 /// Returns an error if `HOME` is unset, the source is missing, or a write fails.
-pub fn run(from: Option<&Path>, uninstall: bool) -> CliResult<()> {
+pub fn run(from: Option<&Path>, uninstall: bool, dry_run: bool) -> CliResult<()> {
     let home = env_dir("HOME").ok_or_else(|| CliError::Usage("HOME is not set".to_string()))?;
     let source = from.map_or_else(|| default_source(&home), Path::to_path_buf);
     let rules = if uninstall {
@@ -240,7 +234,24 @@ pub fn run(from: Option<&Path>, uninstall: bool) -> CliResult<()> {
             .file
             .as_ref()
             .map_or_else(String::new, |f| f.display().to_string());
-        match apply(&target, &source, rules.as_deref())? {
+        let (outcome, steps) = plan(&target, &source, rules.as_deref())?;
+        if dry_run {
+            match outcome {
+                Outcome::Manual if rules.is_some() => crate::out!(
+                    "{}: sin fichero global; habría que pegar {} en Settings > Rules",
+                    target.name,
+                    source.display()
+                ),
+                Outcome::IsSource => crate::out!("{}: es el origen, se omite", target.name),
+                Outcome::Manual | Outcome::NotInstalled => {}
+                Outcome::Written | Outcome::Unchanged | Outcome::Removed => {
+                    print_dry_run(target.name, &steps, &home);
+                }
+            }
+            continue;
+        }
+        execute(&steps)?;
+        match outcome {
             Outcome::Written => crate::out!("{}: actualizado {label}", target.name),
             Outcome::Unchanged => crate::out!("{}: al día", target.name),
             Outcome::Removed => crate::out!("{}: bloque quitado de {label}", target.name),

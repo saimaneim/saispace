@@ -344,11 +344,10 @@ fn setup_claude_respects_claude_config_dir_and_uninstalls() {
         &[("CLAUDE_CONFIG_DIR", &custom_dir)],
     );
     assert!(uninstall.status.success());
-    let settings: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(custom_dir.join("settings.json")).expect("read settings"),
-    )
-    .expect("json");
-    assert!(settings.get("hooks").is_none());
+    assert!(
+        !custom_dir.join("settings.json").exists(),
+        "the settings.json sai created goes away once empty"
+    );
 }
 
 #[test]
