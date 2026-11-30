@@ -5,7 +5,6 @@ license.workspace = true
 edition.workspace = true
 description = "Verifiable code rules engine used by saispace"
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 keywords.workspace = true
 categories.workspace = true

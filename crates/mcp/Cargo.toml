@@ -5,7 +5,6 @@ license.workspace = true
 edition.workspace = true
 description = "MCP server exposing saispace memory, plan and project context to agents"
 repository.workspace = true
-homepage.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true

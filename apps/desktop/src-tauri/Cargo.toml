@@ -5,7 +5,6 @@ license.workspace = true
 edition.workspace = true
 description = "saispace desktop app"
 repository.workspace = true
-homepage.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
