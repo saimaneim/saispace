@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Prints a Homebrew formula for the release archives in <dist>:
-#   scripts/homebrew-formula.sh v0.1.2 dist > dist/saispace.rb
+#   scripts/homebrew-formula.sh v0.1.2 dist > Formula/saispace.rb
+# `brew tap saimaneim/saispace <repo url>` reads Formula/ at the repo root; install with the
+# fully qualified name (brew install saimaneim/saispace/saispace), which trusts the formula.
 set -euo pipefail
 
 tag="$1"
@@ -12,7 +14,7 @@ asset() {
   local name="saispace-$tag-$1.tar.gz"
   local file="$dist/$name"
   if [ ! -f "$file" ]; then
-    echo "falta $file" >&2
+    echo "missing $file" >&2
     exit 1
   fi
   printf '      url "%s/%s"\n      sha256 "%s"\n' "$base" "$name" "$(sha256sum "$file" | cut -d' ' -f1)"
