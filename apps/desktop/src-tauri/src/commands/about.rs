@@ -61,7 +61,9 @@ pub async fn available_update() -> CommandResult<Option<String>> {
         .timeout(Duration::from_secs(8))
         .build()
         .map_err(|e| CommandError::Connection(e.to_string()))?
-        .get(format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .get(format!(
+            "https://api.github.com/repos/{REPO}/releases/latest"
+        ))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
