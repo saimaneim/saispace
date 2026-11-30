@@ -35,7 +35,7 @@ Figures from `sai bench` on commit `9c58f5e`; run it yourself, it never touches 
 ```sh
 curl -fsSL https://github.com/saimaneim/saispace/releases/latest/download/install.sh | sh
 # or with Homebrew (sai and saispace-mcp; macOS and Linux x64):
-#   brew tap saimaneim/saispace https://github.com/saimaneim/saispace && brew install saispace
+#   brew tap saimaneim/saispace https://github.com/saimaneim/saispace && brew install saimaneim/saispace/saispace
 sai setup claude        # or any of: opencode, cursor, windsurf, vscode, codex, gemini-cli, antigravity,
                         # claude-desktop, zed, cline, roo-code, kilo-code, amp, qwen-code, crush,
                         # kiro, junie, copilot-cli, droid, continue, lm-studio, manual

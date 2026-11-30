@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prints a Homebrew formula for the release archives in <dist>:
 #   scripts/homebrew-formula.sh v0.1.2 dist > Formula/saispace.rb
-# `brew tap saimaneim/saispace <repo url>` reads Formula/ at the repo root.
+# `brew tap saimaneim/saispace <repo url>` reads Formula/ at the repo root; install with the
+# fully qualified name (brew install saimaneim/saispace/saispace), which trusts the formula.
 set -euo pipefail
 
 tag="$1"
