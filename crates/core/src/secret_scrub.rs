@@ -5,7 +5,7 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-pub const REDACTED: &str = "[REDACTADO]";
+pub const REDACTED: &str = "[REDACTED]";
 
 static TOKEN_SHAPES: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -101,7 +101,7 @@ mod tests {
         assert!(!out.contains("sk-proj"), "{out}");
         assert!(!out.contains("x.example"), "{out}");
         assert!(!out.contains("hunter2"), "{out}");
-        assert!(out.contains("postgres://app:[REDACTADO]@db"), "{out}");
+        assert!(out.contains("postgres://app:[REDACTED]@db"), "{out}");
         assert_eq!(n, 4, "{out}");
     }
 

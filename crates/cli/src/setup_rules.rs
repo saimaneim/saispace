@@ -542,7 +542,7 @@ fn report(agent: &AgentPlan, source: &Path, has_rules: bool) {
         .as_ref()
         .map_or_else(String::new, |f| f.display().to_string());
     match agent.rules {
-        Some(Outcome::Written) => crate::out!("{name}: actualizado {label}"),
+        Some(Outcome::Written) => crate::out!("{name}: updated {label}"),
         Some(Outcome::Unchanged) => crate::out!("{name}: up to date"),
         Some(Outcome::Removed) => crate::out!("{name}: block removed from {label}"),
         Some(Outcome::Manual) if has_rules => crate::out!(

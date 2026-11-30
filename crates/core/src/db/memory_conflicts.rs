@@ -78,7 +78,7 @@ impl ConflictReason {
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
-            Self::OppositePolarity => "dicen lo contrario",
+            Self::OppositePolarity => "say the opposite",
             Self::DivergentContent => "same topic, different content",
         }
     }

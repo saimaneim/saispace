@@ -71,9 +71,9 @@ async fn open() -> CliResult<Context> {
 
 fn status_label(grant: Option<&SecretGrant>) -> &'static str {
     match grant.map(|g| g.status) {
-        Some(GrantStatus::Approved) => "aprobado",
-        Some(GrantStatus::Pending) => "pendiente",
-        Some(GrantStatus::Denied) => "denegado",
+        Some(GrantStatus::Approved) => "approved",
+        Some(GrantStatus::Pending) => "pending",
+        Some(GrantStatus::Denied) => "denied",
         None => "not requested",
     }
 }

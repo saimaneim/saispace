@@ -236,7 +236,7 @@ pub fn render_context_within(
             excerpt(&m.content, 240)
         )
     });
-    budget.section(&mut out, "\n## Fijadas\n", pinned);
+    budget.section(&mut out, "\n## Pinned\n", pinned);
     render_open_tasks(&mut out, &mut budget, context);
     if let Some(m) = &context.last_session {
         let header = format!(
@@ -291,7 +291,7 @@ pub fn render_context_within(
 pub fn relation_label(link: &MemoryLink) -> &'static str {
     use crate::models::LinkDirection::{In, Out};
     match (link.relation, link.direction) {
-        (MemoryRelation::Related, _) => "relacionada",
+        (MemoryRelation::Related, _) => "related",
         (MemoryRelation::DependsOn, Out) => "depends on",
         (MemoryRelation::DependsOn, In) => "needed by",
         (MemoryRelation::Supersedes, Out) => "absorbed",
@@ -302,7 +302,7 @@ pub fn relation_label(link: &MemoryLink) -> &'static str {
 #[must_use]
 pub fn render_memory(m: &Memory, links: &[MemoryLink]) -> String {
     let mut out = format!(
-        "# {}\n{} · {} · {} · actualizada {}{}{}\n\n{}",
+        "# {}\n{} · {} · {} · updated {}{}{}\n\n{}",
         m.title,
         kind_label(m.kind),
         m.project_name.as_deref().unwrap_or("global"),
@@ -326,7 +326,7 @@ pub fn render_memory(m: &Memory, links: &[MemoryLink]) -> String {
                 relation_label(link),
                 link.title,
                 short_id(link.id),
-                if link.archived { " (archivada)" } else { "" }
+                if link.archived { " (archived)" } else { "" }
             );
         }
     }

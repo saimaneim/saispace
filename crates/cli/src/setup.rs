@@ -537,9 +537,9 @@ fn run_opencode(remove: bool, force: bool, dry_run: bool) -> CliResult<()> {
             crate::out!(
                 "plugin {} in {}",
                 if installed == Some(Installed::Fresh) {
-                    "instalado"
+                    "installed"
                 } else {
-                    "actualizado"
+                    "updated"
                 },
                 entry.display()
             );

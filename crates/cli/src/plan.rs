@@ -48,9 +48,9 @@ fn status_label(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Todo => "todo",
         TaskStatus::InProgress => "in progress",
-        TaskStatus::Blocked => "bloqueada",
+        TaskStatus::Blocked => "blocked",
         TaskStatus::Done => "done",
-        TaskStatus::Cancelled => "cancelada",
+        TaskStatus::Cancelled => "cancelled",
     }
 }
 

@@ -216,10 +216,10 @@ fn memory_save_upsert_search_context_and_validation() {
 
     let pinned = sb.sai(&repo, &["memory", "pin", id]);
     assert!(pinned.status.success());
-    assert!(stdout(&pinned).contains(&format!("fijada {}", short(id))));
+    assert!(stdout(&pinned).contains(&format!("pinned {}", short(id))));
 
     let pinned_ctx = stdout(&sb.sai(&repo, &["memory", "context"]));
-    assert!(pinned_ctx.contains("## Fijadas"));
+    assert!(pinned_ctx.contains("## Pinned"));
     assert!(pinned_ctx.contains(&format!("- [note] Decisión de auth · {}", short(id))));
     assert!(pinned_ctx.contains("Pasamos a tokens rotativos"));
 
@@ -230,10 +230,10 @@ fn memory_save_upsert_search_context_and_validation() {
 
     let unpinned = sb.sai(&repo, &["memory", "unpin", id]);
     assert!(unpinned.status.success());
-    assert!(stdout(&unpinned).contains(&format!("desfijada {}", short(id))));
+    assert!(stdout(&unpinned).contains(&format!("unpinned {}", short(id))));
 
     let unpinned_ctx = stdout(&sb.sai(&repo, &["memory", "context"]));
-    assert!(!unpinned_ctx.contains("## Fijadas"));
+    assert!(!unpinned_ctx.contains("## Pinned"));
 
     let full = stdout(&sb.sai(&repo, &["memory", "get", id]));
     assert!(full.starts_with("# Decisión de auth\nnote · "), "{full}");
@@ -498,7 +498,7 @@ fn secret_run_needs_approval_and_masks_value() {
     assert!(!stdout(&denied).contains("tok-123456"));
 
     let listed = stdout(&sb.sai(&repo, &["secret", "list"]));
-    assert!(listed.contains("pendiente"), "{listed}");
+    assert!(listed.contains("pending"), "{listed}");
     assert!(!listed.contains("tok-123456"));
 
     let runtime = tokio::runtime::Builder::new_current_thread()

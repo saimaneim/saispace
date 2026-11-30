@@ -40,7 +40,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "duplicate_pairs",
-        label: "Pares duplicados",
+        label: "Duplicate pairs",
         unit: "count",
         higher_is_better: Some(false),
         global_only: false,
@@ -80,7 +80,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "saves_7d",
-        label: "Guardados (7d)",
+        label: "Saved (7d)",
         unit: "count",
         higher_is_better: None,
         global_only: false,
