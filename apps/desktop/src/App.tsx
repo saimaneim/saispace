@@ -27,6 +27,7 @@ import { api, formatError, prefetchProject } from "./lib/api";
 import { type DefaultTabId, readDefaultTab } from "./lib/preferences";
 import type { ActivityEvent, Project, ProjectStatus, SearchHit, Task } from "./lib/types";
 import { cn } from "./lib/utils";
+import { t } from "./lib/i18n";
 
 type TabId = DefaultTabId;
 
@@ -244,7 +245,7 @@ export function App() {
       folderPath
         .replace(/[/\\]+$/, "")
         .split(/[/\\]/)
-        .pop() || "proyecto";
+        .pop() || t("project");
     try {
       const created = await api.createProject({ name: derivedName, path: folderPath });
       selectProject(created.id);
@@ -259,11 +260,11 @@ export function App() {
   const openTasksCount = tasks.filter(isOpenTask).length;
 
   const tabs: { id: TabId; label: string; icon: typeof ListTodo; count?: number }[] = [
-    { id: "context", label: "Contexto", icon: FileText },
+    { id: "context", label: t("Context"), icon: FileText },
     { id: "plan", label: "Plan", icon: ListTodo, count: openTasksCount },
-    { id: "history", label: "Historial", icon: History },
-    { id: "tech", label: "Tecnologías", icon: Boxes },
-    { id: "memory", label: "Memoria", icon: Brain },
+    { id: "history", label: t("History"), icon: History },
+    { id: "tech", label: t("Technologies"), icon: Boxes },
+    { id: "memory", label: t("Memory"), icon: Brain },
   ];
 
   return (
@@ -288,8 +289,8 @@ export function App() {
           <button
             type="button"
             onClick={() => setIsSidebarOpen((open) => !open)}
-            aria-label={isSidebarOpen ? "Ocultar barra lateral" : "Mostrar barra lateral"}
-            title="Barra lateral (Ctrl+B)"
+            aria-label={isSidebarOpen ? t("Hide sidebar") : t("Show sidebar")}
+            title={t("Sidebar (Ctrl+B)")}
             className="text-fog hover:text-paper hover:bg-obsidian focus-visible:ring-accent/40 pointer-events-auto flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
           >
             <PanelLeft className="h-4 w-4" />
@@ -318,8 +319,8 @@ export function App() {
           <button
             type="button"
             onClick={() => setIsSearchOpen(true)}
-            aria-label="Buscar"
-            title="Buscar (Ctrl+K)"
+            aria-label={t("Search")}
+            title={t("Search (Ctrl+K)")}
             className="text-fog hover:text-paper hover:bg-obsidian focus-visible:ring-accent/40 pointer-events-auto flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
           >
             <Search className="h-4 w-4" />
@@ -341,7 +342,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setErrorMessage(null)}
-                  aria-label="Cerrar notificación de error"
+                  aria-label={t("Dismiss the error")}
                   className="hover:bg-coral-red/20 focus-visible:ring-coral-red rounded p-1 transition-colors focus:outline-none focus-visible:ring-1"
                 >
                   <X className="h-4 w-4" />
@@ -362,7 +363,7 @@ export function App() {
                 <div className="flex h-12 flex-shrink-0 items-center gap-4 px-6">
                   <div
                     role="tablist"
-                    aria-label="Secciones del proyecto"
+                    aria-label={t("Project sections")}
                     className="flex items-center gap-1"
                   >
                     {tabs.map(({ id, label, icon: Icon, count }) => {
@@ -434,9 +435,9 @@ export function App() {
                 <div className="bg-obsidian text-ash mb-2 flex h-12 w-12 items-center justify-center rounded-xl">
                   <FolderOpen className="h-6 w-6" />
                 </div>
-                <h2 className="text-paper text-base font-semibold">Sin proyectos</h2>
+                <h2 className="text-paper text-base font-semibold">{t("No projects")}</h2>
                 <p className="text-fog max-w-xs text-sm leading-relaxed">
-                  Usa el botón + de la barra lateral para añadir una carpeta de trabajo.
+                  {t("Use the + button in the sidebar to add a working folder.")}
                 </p>
               </div>
             )}

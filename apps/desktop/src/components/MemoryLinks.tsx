@@ -3,14 +3,15 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { Memory, MemoryLink } from "../lib/types";
 import { MemoryKindBadge } from "./MemoryKindBadge";
+import { t } from "../lib/i18n";
 
 const RELATION_LABEL: Record<string, string> = {
-  "related:out": "Relacionada",
-  "related:in": "Relacionada",
-  "depends_on:out": "Depende de",
-  "depends_on:in": "La necesita",
-  "supersedes:out": "Absorbió",
-  "supersedes:in": "Absorbida por",
+  "related:out": t("Related"),
+  "related:in": t("Related"),
+  "depends_on:out": t("Depends on"),
+  "depends_on:in": t("Needed by"),
+  "supersedes:out": t("Absorbed"),
+  "supersedes:in": t("Absorbed by"),
 };
 
 interface MemoryLinksProps {
@@ -29,7 +30,7 @@ const HOST_LABEL: Record<string, string> = {
 function triggerLabel(pattern: string): string {
   if (!pattern.startsWith("env:")) return pattern;
   const host = pattern.slice(4);
-  return `Entorno: ${HOST_LABEL[host] ?? host}`;
+  return t("Environment: {host}", { host: HOST_LABEL[host] ?? host });
 }
 
 export function MemoryLinks({ memory, onOpen }: MemoryLinksProps) {
@@ -73,7 +74,7 @@ export function MemoryLinks({ memory, onOpen }: MemoryLinksProps) {
         >
           <span className="flex min-w-0 items-center gap-2">
             <Archive className="h-3.5 w-3.5 flex-shrink-0" />
-            <span className="truncate">Consolidada · abrir vigente</span>
+            <span className="truncate">{t("Merged · open the current one")}</span>
           </span>
           <ArrowUpRight className="h-3.5 w-3.5 flex-shrink-0" />
         </button>
@@ -83,10 +84,14 @@ export function MemoryLinks({ memory, onOpen }: MemoryLinksProps) {
         <div className="border-obsidian min-w-0 space-y-2.5 border-t pt-4">
           <p
             className="text-fog flex items-center gap-1.5 text-xs font-semibold tabular-nums"
-            title="El agente recibe esta memoria sola cuando un comando muestra este texto, o al empezar en ese entorno"
+            title={t(
+              "The agent receives this memory on its own when a command shows this text, or at the start in that environment",
+            )}
           >
             <Zap className="text-accent h-3.5 w-3.5 flex-shrink-0" />
-            <span>Activadores · {triggers.length}</span>
+            <span>
+              {t("Triggers ·")} {triggers.length}
+            </span>
           </p>
           <ul className="flex flex-wrap gap-1.5">
             {triggers.map((pattern) => (
@@ -105,7 +110,9 @@ export function MemoryLinks({ memory, onOpen }: MemoryLinksProps) {
         <div className="border-obsidian min-w-0 space-y-2 border-t pt-4">
           <p className="text-fog flex items-center gap-1.5 text-xs font-semibold tabular-nums">
             <Link2 className="h-3.5 w-3.5 flex-shrink-0" />
-            <span>Enlaces · {links.length}</span>
+            <span>
+              {t("Links ·")} {links.length}
+            </span>
           </p>
           <ul className="space-y-0.5">
             {links.map((link) => (
@@ -120,7 +127,7 @@ export function MemoryLinks({ memory, onOpen }: MemoryLinksProps) {
                   </span>
                   <span className="text-bone min-w-0 flex-1 truncate">{link.title}</span>
                   <div className="flex flex-shrink-0 items-center gap-1.5">
-                    {link.archived && <span className="text-ash text-[11px]">archivada</span>}
+                    {link.archived && <span className="text-ash text-[11px]">{t("archived")}</span>}
                     <MemoryKindBadge kind={link.kind} compact />
                   </div>
                 </button>

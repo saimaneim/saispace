@@ -4,6 +4,7 @@ import { api, formatError } from "../lib/api";
 import type { SearchHit, SearchKind } from "../lib/types";
 import { cn } from "../lib/utils";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
+import { t } from "../lib/i18n";
 
 interface SearchDialogProps {
   open: boolean;
@@ -20,10 +21,10 @@ const KIND_ICON = {
 } satisfies Record<SearchKind, typeof FileText>;
 
 const KIND_LABEL: Record<SearchKind, string> = {
-  project: "Contexto",
-  task: "Tarea",
-  tech_rule: "Regla",
-  memory: "Memoria",
+  project: t("Context"),
+  task: t("Task"),
+  tech_rule: t("Rule"),
+  memory: t("Memory"),
 };
 
 const DEBOUNCE_MS = 150;
@@ -115,9 +116,9 @@ export function SearchDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="bg-carbon top-[14%] max-w-xl translate-y-0 overflow-hidden p-0">
-        <DialogTitle className="sr-only">Buscar</DialogTitle>
+        <DialogTitle className="sr-only">{t("Search")}</DialogTitle>
         <DialogDescription className="sr-only">
-          Busca en notas de contexto, tareas, reglas y memorias.
+          {t("Search context notes, tasks, rules and memories.")}
         </DialogDescription>
 
         <div className="bg-obsidian flex h-12 items-center gap-3 px-4" onKeyDown={onKeyDown}>
@@ -126,15 +127,15 @@ export function SearchDialog({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar…"
-            aria-label="Consulta de búsqueda"
+            placeholder={t("Search…")}
+            aria-label={t("Search query")}
             className="text-paper placeholder:text-fog h-full min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery("")}
-              aria-label="Limpiar consulta"
+              aria-label={t("Clear query")}
               className="text-fog hover:text-paper hover:bg-elevated focus-visible:ring-accent/40 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
             >
               <X className="h-3.5 w-3.5" />
@@ -150,7 +151,7 @@ export function SearchDialog({
                 onlyProject ? "bg-elevated text-paper" : "text-fog hover:text-mist",
               )}
             >
-              {onlyProject ? "Este proyecto" : "Todos"}
+              {onlyProject ? t("This project") : t("All projects")}
             </button>
           )}
         </div>
@@ -188,11 +189,11 @@ export function SearchDialog({
             );
           })}
           {!error && hasQuery && hits.length === 0 && (
-            <p className="text-fog px-3 py-8 text-center text-sm">Sin resultados</p>
+            <p className="text-fog px-3 py-8 text-center text-sm">{t("No results")}</p>
           )}
           {!hasQuery && (
             <p className="text-fog px-3 py-8 text-center text-xs">
-              ↑↓ navegar · Enter abrir · Esc cerrar
+              {t("↑↓ navigate · Enter open · Esc close")}
             </p>
           )}
         </div>

@@ -8,6 +8,7 @@ import { Markdown } from "./Markdown";
 import { MemoryTab } from "./MemoryTab";
 import { SecretsPanel } from "./SecretsPanel";
 import { TechIcon } from "./TechIcon";
+import { t } from "../lib/i18n";
 
 type GlobalTab = "memory" | "instructions" | "skills" | "connections" | "secrets";
 
@@ -40,9 +41,9 @@ function ToolBadge({ tool, disabled }: { tool: string; disabled?: boolean }) {
   return (
     <span
       className="flex flex-shrink-0 items-center gap-1.5"
-      title={disabled ? `${tool} · desactivado` : tool}
+      title={disabled ? t("{tool} · disabled", { tool }) : tool}
     >
-      {disabled && <span className="text-fog text-xs">desactivado</span>}
+      {disabled && <span className="text-fog text-xs">{t("disabled")}</span>}
       <TechIcon name={tool} className="h-4 w-4" />
       <span className="sr-only">{tool}</span>
     </span>
@@ -55,7 +56,7 @@ function InstructionsPanel({ inventory }: { inventory: AiInventory }) {
   if (!file) {
     return (
       <p className="text-fog flex flex-1 items-center justify-center text-sm">
-        Sin instrucciones globales.
+        {t("No global instructions.")}
       </p>
     );
   }
@@ -94,7 +95,7 @@ function InstructionsPanel({ inventory }: { inventory: AiInventory }) {
           <div className="bg-carbon rounded-xl px-6 py-5">
             <Markdown content={file.content} />
           </div>
-          {file.truncated && <p className="text-status-amber text-xs">Fichero recortado.</p>}
+          {file.truncated && <p className="text-status-amber text-xs">{t("File truncated.")}</p>}
         </div>
       </div>
     </div>
@@ -103,11 +104,11 @@ function InstructionsPanel({ inventory }: { inventory: AiInventory }) {
 
 /** What a hook does, in words: the command itself stays in the tooltip-free detail. */
 function hookPurpose(command: string, event: string): string {
-  if (command.includes("sai memory context")) return "Carga la memoria al empezar";
+  if (command.includes("sai memory context")) return t("Loads memory at start");
   if (command.includes("sai memory nudge")) {
-    if (event === "UserPromptSubmit") return "Detecta cuando corriges al agente";
-    if (event === "Stop") return "Pide guardar lo aprendido al terminar";
-    if (event.startsWith("PostToolUse")) return "Recuerda la solución si un error se repite";
+    if (event === "UserPromptSubmit") return t("Spots when you correct the agent");
+    if (event === "Stop") return t("Asks to save what was learned at the end");
+    if (event.startsWith("PostToolUse")) return t("Recalls the fix when an error repeats");
   }
   return command;
 }
@@ -131,15 +132,15 @@ function SkillsPanel({ inventory }: { inventory: AiInventory }) {
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={`Filtrar ${inventory.skills.length} skills…`}
-          aria-label="Filtrar skills"
+          placeholder={t("Filter {n} skills…", { n: inventory.skills.length })}
+          aria-label={t("Filter skills")}
           className="bg-obsidian text-paper placeholder:text-fog focus-visible:ring-accent/40 h-9 w-full rounded-md pr-8 pl-8 text-sm transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
         />
         {query && (
           <button
             type="button"
             onClick={() => setQuery("")}
-            aria-label="Limpiar filtro"
+            aria-label={t("Clear filter")}
             className="text-fog hover:text-paper hover:bg-elevated focus-visible:ring-accent/40 absolute top-1/2 right-1.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
           >
             <X className="h-3.5 w-3.5" />
@@ -148,7 +149,7 @@ function SkillsPanel({ inventory }: { inventory: AiInventory }) {
       </div>
       {groups.length === 0 ? (
         <p className="text-fog py-12 text-center text-sm">
-          {query ? "Ninguna skill coincide con el filtro." : "Sin skills instaladas."}
+          {query ? t("No skill matches the filter.") : t("No skills installed.")}
         </p>
       ) : (
         groups.map(([source, skills], index) => (
@@ -165,7 +166,7 @@ function SkillsPanel({ inventory }: { inventory: AiInventory }) {
                 >
                   <p className="text-paper truncate text-sm font-medium">{skill.name}</p>
                   <p className="text-fog mt-1 line-clamp-2 text-xs leading-relaxed break-words">
-                    {skill.description || "Sin descripción"}
+                    {skill.description || t("No description")}
                   </p>
                 </div>
               ))}
@@ -270,7 +271,7 @@ function ConnectionsPanel({ inventory }: { inventory: AiInventory }) {
   if (agents.length === 0 && inventory.warnings.length === 0) {
     return (
       <div className="text-fog flex flex-1 items-center justify-center text-sm">
-        Sin integraciones detectadas.
+        {t("No integrations detected.")}
       </div>
     );
   }
@@ -324,7 +325,7 @@ function ConnectionsPanel({ inventory }: { inventory: AiInventory }) {
       </div>
       {shownServers.length > 0 && (
         <>
-          <SectionTitle className="pt-1">Servidores MCP</SectionTitle>
+          <SectionTitle className="pt-1">{t("MCP servers")}</SectionTitle>
           {renderMerged(shownServers, (m) => m.name)}
         </>
       )}
@@ -397,16 +398,16 @@ export function GlobalView({
   }, [loadInventory]);
 
   const tabs: { id: GlobalTab; label: string; icon: typeof Brain; count?: number }[] = [
-    { id: "memory", label: "Memoria", icon: Brain },
-    { id: "instructions", label: "Instrucciones", icon: FileText },
+    { id: "memory", label: t("Memory"), icon: Brain },
+    { id: "instructions", label: t("Instructions"), icon: FileText },
     { id: "skills", label: "Skills", icon: Wand2, count: inventory.skills.length },
     {
       id: "connections",
-      label: "MCP y plugins",
+      label: t("MCP and plugins"),
       icon: Plug,
       count: inventory.mcp_servers.length + inventory.plugins.length,
     },
-    { id: "secrets", label: "Claves", icon: KeyRound, count: pendingRequests },
+    { id: "secrets", label: t("Secrets"), icon: KeyRound, count: pendingRequests },
   ];
 
   return (

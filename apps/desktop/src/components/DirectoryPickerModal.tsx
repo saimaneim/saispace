@@ -4,6 +4,7 @@ import { api, formatError } from "../lib/api";
 import type { DirectoryListing } from "../lib/types";
 import { cn } from "../lib/utils";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
+import { t } from "../lib/i18n";
 
 interface DirectoryPickerModalProps {
   isOpen: boolean;
@@ -151,9 +152,9 @@ export function DirectoryPickerModal({ isOpen, onClose, onSelect }: DirectoryPic
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="bg-carbon max-w-xl gap-0 overflow-hidden p-0 select-none">
-        <DialogTitle className="sr-only">Seleccionar carpeta</DialogTitle>
+        <DialogTitle className="sr-only">{t("Select folder")}</DialogTitle>
         <DialogDescription className="sr-only">
-          Explora carpetas locales para añadir un proyecto a saispace.
+          {t("Browse local folders to add a project to saispace.")}
         </DialogDescription>
 
         <div className="bg-obsidian flex items-center justify-between px-4 py-3.5">
@@ -162,8 +163,8 @@ export function DirectoryPickerModal({ isOpen, onClose, onSelect }: DirectoryPic
               type="button"
               onClick={handleGoBack}
               disabled={!listing?.parent_path}
-              aria-label="Volver al directorio anterior"
-              title="Subir una carpeta"
+              aria-label={t("Back to the previous directory")}
+              title={t("Up one folder")}
               className="text-fog hover:text-paper hover:bg-elevated focus-visible:ring-accent/40 rounded-md p-1.5 transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2 disabled:opacity-20"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -181,15 +182,15 @@ export function DirectoryPickerModal({ isOpen, onClose, onSelect }: DirectoryPic
             <button
               type="button"
               onClick={() => setShowHidden((prev) => !prev)}
-              aria-label={showHidden ? "Ocultar carpetas ocultas" : "Mostrar carpetas ocultas"}
-              title={showHidden ? "Ocultar ocultos" : "Mostrar ocultos"}
+              aria-label={showHidden ? t("Hide hidden folders") : t("Show hidden folders")}
+              title={showHidden ? t("Hide hidden") : t("Show hidden")}
               className={cn(
                 "focus-visible:ring-accent/40 flex h-7 items-center gap-1.5 rounded-md px-2.5 font-sans text-xs transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
                 showHidden ? "bg-accent/15 text-accent" : "bg-elevated text-fog hover:text-paper",
               )}
             >
               {showHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-              <span>Ocultos</span>
+              <span>{t("Hidden")}</span>
             </button>
           </div>
         </div>
@@ -215,8 +216,8 @@ export function DirectoryPickerModal({ isOpen, onClose, onSelect }: DirectoryPic
                 setSearch(e.target.value);
                 setSelectedIndex(0);
               }}
-              placeholder="Filtrar carpetas…"
-              aria-label="Filtrar carpetas"
+              placeholder={t("Filter folders…")}
+              aria-label={t("Filter folders")}
               className="bg-obsidian text-paper placeholder:text-fog focus-visible:ring-accent/40 h-9 w-full rounded-md pr-3 pl-9 text-sm transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
             />
           </div>
@@ -225,13 +226,13 @@ export function DirectoryPickerModal({ isOpen, onClose, onSelect }: DirectoryPic
         <div
           ref={listRef}
           role="listbox"
-          aria-label="Lista de carpetas"
+          aria-label={t("Folder list")}
           className="max-h-80 min-h-56 flex-1 space-y-0.5 overflow-y-auto overscroll-contain p-2"
         >
           {loading ? (
             <div className="text-fog flex items-center justify-center gap-2 py-16">
               <Loader2 className="text-accent h-4 w-4 animate-spin motion-reduce:animate-none" />
-              <span className="text-fog font-sans text-sm">Leyendo…</span>
+              <span className="text-fog font-sans text-sm">{t("Reading…")}</span>
             </div>
           ) : filteredEntries.length > 0 ? (
             filteredEntries.map((entry, idx) => {
@@ -261,21 +262,23 @@ export function DirectoryPickerModal({ isOpen, onClose, onSelect }: DirectoryPic
                       e.stopPropagation();
                       void handleConfirm(entry.path);
                     }}
-                    aria-label={`Añadir ${entry.name}`}
+                    aria-label={t("Add {name}", { name: entry.name })}
                     className="bg-obsidian hover:bg-accent hover:text-accent-ink text-accent focus-visible:ring-accent/40 h-7 rounded-md px-2.5 text-xs font-medium opacity-0 transition-[opacity,background-color,color] duration-[120ms] group-hover:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2"
                   >
-                    + Añadir
+                    {t("+ Add")}
                   </button>
                 </div>
               );
             })
           ) : (
-            <div className="text-fog py-16 text-center font-sans text-sm">Sin carpetas</div>
+            <div className="text-fog py-16 text-center font-sans text-sm">{t("No folders")}</div>
           )}
         </div>
 
         <div className="bg-obsidian text-fog flex items-center justify-between p-3 text-xs">
-          <span className="text-ash font-sans text-xs">↑↓ navegar · Enter entrar · Esc cerrar</span>
+          <span className="text-ash font-sans text-xs">
+            {t("↑↓ navigate · Enter go in · Esc close")}
+          </span>
 
           <div className="flex items-center gap-2">
             {selectedEntry && (
@@ -284,9 +287,9 @@ export function DirectoryPickerModal({ isOpen, onClose, onSelect }: DirectoryPic
                 onClick={() => void handleConfirm(listing?.current_path)}
                 disabled={isSubmitting || !listing}
                 className="text-fog hover:text-paper focus-visible:ring-accent/40 rounded-md px-2.5 py-1.5 text-xs transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
-                title="Añadir la carpeta abierta actualmente"
+                title={t("Add the folder that is currently open")}
               >
-                Añadir actual
+                {t("Add current")}
               </button>
             )}
 
@@ -297,7 +300,7 @@ export function DirectoryPickerModal({ isOpen, onClose, onSelect }: DirectoryPic
               className="bg-accent text-accent-ink focus-visible:ring-accent/40 flex h-9 items-center gap-2 rounded-md px-4 text-sm font-medium transition-[filter] duration-[120ms] hover:brightness-105 focus:outline-none focus-visible:ring-2 disabled:opacity-50"
             >
               <FolderPlus className="h-4 w-4" />
-              <span className="max-w-48 truncate">Añadir &ldquo;{targetLabel}&rdquo;</span>
+              <span className="max-w-48 truncate">{t("Add “{name}”", { name: targetLabel })}</span>
             </button>
           </div>
         </div>

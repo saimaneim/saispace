@@ -13,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog";
+import { t } from "../lib/i18n";
 
 export interface StalePanelProps {
   report: StaleReport;
@@ -48,7 +49,9 @@ function StaleItem({
         {snippet && <p className="text-mist truncate text-xs">{snippet}</p>}
         <p className="text-fog truncate text-xs tabular-nums">
           {formatTimeAgo(memory.updated_at)} ·{" "}
-          {memory.last_used_at ? `usada ${formatTimeAgo(memory.last_used_at)}` : "sin uso"}
+          {memory.last_used_at
+            ? t("used {time}", { time: formatTimeAgo(memory.last_used_at) })
+            : t("never used")}
         </p>
       </div>
       <div className="flex flex-shrink-0 items-center gap-1">
@@ -56,8 +59,8 @@ function StaleItem({
           variant="ghost"
           size="icon"
           onClick={onOpen}
-          aria-label="Abrir"
-          title="Abrir"
+          aria-label={t("Open")}
+          title={t("Open")}
           className="text-fog hover:text-paper hover:bg-obsidian h-8 w-8"
         >
           <Eye className="h-4 w-4" />
@@ -66,8 +69,8 @@ function StaleItem({
           variant="ghost"
           size="icon"
           onClick={onDelete}
-          aria-label="Eliminar"
-          title="Eliminar"
+          aria-label={t("Delete")}
+          title={t("Delete")}
           className="text-fog hover:text-coral-red hover:bg-coral-red/10 h-8 w-8"
         >
           <Trash2 className="h-4 w-4" />
@@ -101,15 +104,15 @@ export function StalePanel({ report, onOpenMemory, onDeleteMemory, onClose }: St
     <section className="flex min-w-0 flex-1 flex-col px-7 pt-5 pb-6">
       <div className="flex flex-shrink-0 items-center justify-between gap-3 pb-4">
         <div className="flex min-w-0 items-baseline gap-2.5">
-          <h2 className="text-paper text-lg font-semibold tracking-tight">Para revisar</h2>
+          <h2 className="text-paper text-lg font-semibold tracking-tight">{t("To review")}</h2>
           <span className="text-fog text-xs tabular-nums">{total}</span>
         </div>
         <Button
           variant="ghost"
           size="icon"
           onClick={onClose}
-          aria-label="Cerrar"
-          title="Cerrar"
+          aria-label={t("Close")}
+          title={t("Close")}
           className="text-fog hover:text-paper hover:bg-obsidian h-8 w-8"
         >
           <X className="h-4 w-4" />
@@ -128,9 +131,9 @@ export function StalePanel({ report, onOpenMemory, onDeleteMemory, onClose }: St
       {total === 0 ? (
         <div className="bg-carbon flex flex-1 flex-col items-center justify-center gap-2.5 rounded-xl p-6 text-center">
           <History className="text-ash h-7 w-7" />
-          <p className="text-paper text-sm font-medium">Nada para revisar</p>
+          <p className="text-paper text-sm font-medium">{t("Nothing to review")}</p>
           <Button variant="secondary" size="sm" onClick={onClose}>
-            Volver
+            {t("Back")}
           </Button>
         </div>
       ) : (
@@ -150,7 +153,7 @@ export function StalePanel({ report, onOpenMemory, onDeleteMemory, onClose }: St
           {report.surplus_sessions.length > 0 && (
             <div className="space-y-2">
               <h3 className="text-fog px-1 text-xs font-semibold">
-                Resúmenes antiguos · {report.surplus_sessions.length}
+                {t("Old summaries ·")} {report.surplus_sessions.length}
               </h3>
               {report.surplus_sessions.map((m) => (
                 <StaleItem
@@ -171,9 +174,11 @@ export function StalePanel({ report, onOpenMemory, onDeleteMemory, onClose }: St
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Eliminar memoria</DialogTitle>
+            <DialogTitle>{t("Delete memory")}</DialogTitle>
             <DialogDescription>
-              Los agentes dejarán de recibir «{pendingDelete?.title}». No se puede deshacer.
+              {t("Agents will stop receiving “{title}”. This cannot be undone.", {
+                title: pendingDelete?.title ?? "",
+              })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -182,10 +187,10 @@ export function StalePanel({ report, onOpenMemory, onDeleteMemory, onClose }: St
               onClick={() => setPendingDelete(null)}
               disabled={isDeleting}
             >
-              Cancelar
+              {t("Cancel")}
             </Button>
             <Button variant="destructive" onClick={confirmDelete} disabled={isDeleting}>
-              Eliminar
+              {t("Delete")}
             </Button>
           </DialogFooter>
         </DialogContent>

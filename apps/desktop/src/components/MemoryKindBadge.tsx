@@ -1,16 +1,17 @@
 import type { MemoryKind } from "../lib/types";
 import { cn } from "../lib/utils";
+import { t } from "../lib/i18n";
 
 export const MEMORY_KIND_LABELS: Record<MemoryKind, string> = {
-  decision: "Decisión",
-  architecture: "Arquitectura",
-  bugfix: "Corrección",
-  pattern: "Patrón",
-  config: "Configuración",
-  discovery: "Hallazgo",
-  preference: "Preferencia",
-  session_summary: "Resumen",
-  note: "Nota",
+  decision: t("Decision"),
+  architecture: t("Architecture"),
+  bugfix: t("Bugfix"),
+  pattern: t("Pattern"),
+  config: t("Config"),
+  discovery: t("Discovery"),
+  preference: t("Preference"),
+  session_summary: t("Summary"),
+  note: t("Note"),
 };
 
 export const MEMORY_KIND_STYLE: Record<MemoryKind, { badge: string; dot: string }> = {

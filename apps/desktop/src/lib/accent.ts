@@ -1,11 +1,12 @@
+import { t } from "./i18n";
 export const ACCENTS = [
-  { id: "blue", label: "Azul", value: "#3b82f6" },
-  { id: "indigo", label: "Índigo", value: "#6366f1" },
-  { id: "violet", label: "Violeta", value: "#8b5cf6" },
-  { id: "teal", label: "Turquesa", value: "#14b8a6" },
-  { id: "green", label: "Verde", value: "#22c55e" },
-  { id: "orange", label: "Naranja", value: "#f97316" },
-  { id: "pink", label: "Rosa", value: "#ec4899" },
+  { id: "blue", label: t("Blue"), value: "#3b82f6" },
+  { id: "indigo", label: t("Indigo"), value: "#6366f1" },
+  { id: "violet", label: t("Violet"), value: "#8b5cf6" },
+  { id: "teal", label: t("Teal"), value: "#14b8a6" },
+  { id: "green", label: t("Green"), value: "#22c55e" },
+  { id: "orange", label: t("Orange"), value: "#f97316" },
+  { id: "pink", label: t("Pink"), value: "#ec4899" },
 ] as const;
 
 const KEY = "saispace.accent";

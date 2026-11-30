@@ -26,13 +26,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, cached } from "../lib/api";
 import type { Project, TimelineDay, TimelineItem, TimelineKind } from "../lib/types";
 import { cn } from "../lib/utils";
+import { getLocale, t } from "../lib/i18n";
 
 type Filter = "all" | "plan" | "code";
 
 const FILTERS: { id: Filter; label: string; icon: typeof Layers }[] = [
-  { id: "all", label: "Todo", icon: Layers },
+  { id: "all", label: t("All"), icon: Layers },
   { id: "plan", label: "Plan", icon: Target },
-  { id: "code", label: "Código", icon: GitMerge },
+  { id: "code", label: t("Code"), icon: GitMerge },
 ];
 
 const PLAN_KINDS: TimelineKind[] = ["goal_completed", "task_completed", "memory"];
@@ -55,31 +56,25 @@ const COMMIT_LOOKS: Record<string, Omit<Look, "label">> = {
   Maintenance: { icon: Settings2, tone: "text-fog" },
   Reverted: { icon: Undo2, tone: "text-coral-red" },
   Security: { icon: ShieldCheck, tone: "text-coral-red" },
-  Nuevo: { icon: Sparkles, tone: "text-signal-teal" },
-  Arreglo: { icon: Wrench, tone: "text-status-amber" },
-  "Más rápido": { icon: Zap, tone: "text-status-amber" },
-  "Mejora interna": { icon: RefreshCw, tone: "text-fog" },
-  Documentación: { icon: BookOpen, tone: "text-fog" },
-  Pruebas: { icon: FlaskConical, tone: "text-fog" },
-  Estilo: { icon: Palette, tone: "text-fog" },
-  Mantenimiento: { icon: Settings2, tone: "text-fog" },
-  Revertido: { icon: Undo2, tone: "text-coral-red" },
   Seguridad: { icon: ShieldCheck, tone: "text-coral-red" },
 };
 
 function lookFor(item: TimelineItem): Look {
   switch (item.kind) {
     case "goal_completed":
-      return { icon: Flag, tone: "text-accent", label: "Meta" };
+      return { icon: Flag, tone: "text-accent", label: t("Goal") };
     case "task_completed":
-      return { icon: CircleCheck, tone: "text-pulse-green", label: "Tarea" };
+      return { icon: CircleCheck, tone: "text-pulse-green", label: t("Task") };
     case "release":
-      return { icon: Tag, tone: "text-paper", label: item.label ?? "Versión" };
+      return { icon: Tag, tone: "text-paper", label: t(item.label ?? "Release") };
     case "memory":
-      return { icon: Brain, tone: "text-iris", label: item.label ?? "Decisión" };
+      return { icon: Brain, tone: "text-iris", label: t(item.label ?? "Decision") };
     case "commit": {
-      const label = item.label ?? "Cambio";
-      return { ...(COMMIT_LOOKS[label] ?? { icon: GitCommitHorizontal, tone: "text-fog" }), label };
+      const source = item.label ?? "Change";
+      return {
+        ...(COMMIT_LOOKS[source] ?? { icon: GitCommitHorizontal, tone: "text-fog" }),
+        label: t(source),
+      };
     }
   }
 }
@@ -95,11 +90,11 @@ function dayKey(date: Date): string {
 }
 
 function dayLabel(isoDay: string, today: Date): string {
-  if (isoDay === dayKey(today)) return "Hoy";
+  if (isoDay === dayKey(today)) return t("Today");
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  if (isoDay === dayKey(yesterday)) return "Ayer";
+  if (isoDay === dayKey(yesterday)) return t("Yesterday");
   const date = localDate(isoDay);
-  const text = new Intl.DateTimeFormat("es-ES", {
+  const text = new Intl.DateTimeFormat(getLocale(), {
     weekday: "long",
     day: "numeric",
     month: "long",
@@ -109,7 +104,9 @@ function dayLabel(isoDay: string, today: Date): string {
 }
 
 const timeOf = (iso: string) =>
-  new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  new Intl.DateTimeFormat(getLocale(), { hour: "2-digit", minute: "2-digit" }).format(
+    new Date(iso),
+  );
 
 function hasDetails(item: TimelineItem): boolean {
   if (item.kind === "goal_completed") return false;
@@ -141,12 +138,12 @@ function ItemDetails({ item }: { item: TimelineItem }) {
             className="text-fog hover:bg-obsidian hover:text-paper focus-visible:ring-accent/40 ml-auto flex h-7 items-center gap-1.5 rounded-md px-2 transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
           >
             <ExternalLink className="h-3.5 w-3.5" />
-            {item.pr ? `PR #${item.pr}` : "Abrir"}
+            {item.pr ? `PR #${item.pr}` : t("Open")}
           </button>
         )}
       </div>
       {item.files.length > 0 && (
-        <ul aria-label="Ficheros" className="min-w-0 space-y-0.5">
+        <ul aria-label={t("Files")} className="min-w-0 space-y-0.5">
           {item.files.slice(0, VISIBLE_FILES).map((file) => (
             <li key={file} title={file} className="text-fog truncate font-mono text-xs">
               {file}
@@ -173,7 +170,10 @@ function GoalChip({ title }: { title: string }) {
 
 function MilestoneRow({ item }: { item: TimelineItem }) {
   return (
-    <li aria-label={`Meta completada: ${item.title}`} className="relative flex min-w-0 gap-3 py-1">
+    <li
+      aria-label={t("Goal completed: {title}", { title: item.title })}
+      className="relative flex min-w-0 gap-3 py-1"
+    >
       <span className="bg-accent text-accent-ink relative z-10 mt-1.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md">
         <Flag className="h-4 w-4" />
       </span>
@@ -203,7 +203,7 @@ function ReleaseRow({ item }: { item: TimelineItem }) {
         <button
           type="button"
           title={item.link}
-          aria-label={`Versión ${item.title}`}
+          aria-label={t("Release {title}", { title: item.title })}
           onClick={() => void api.openUrl(item.link as string)}
           className={cn(
             pill,
@@ -214,7 +214,7 @@ function ReleaseRow({ item }: { item: TimelineItem }) {
           <ExternalLink className="text-fog h-3 w-3" />
         </button>
       ) : (
-        <span title={`Versión ${item.title}`} className={pill}>
+        <span title={t("Release {title}", { title: item.title })} className={pill}>
           {item.title}
         </span>
       )}
@@ -330,7 +330,7 @@ export function HistoryTab({ project, refreshKey, onError }: HistoryTabProps) {
     <div className="flex h-full min-h-0 flex-1 flex-col gap-2 overflow-hidden px-6 pt-2 pb-4">
       <div className="mx-auto flex w-full max-w-4xl flex-shrink-0 justify-end">
         <fieldset
-          aria-label="Filtrar historial"
+          aria-label={t("Filter history")}
           className="bg-carbon flex items-center gap-0.5 rounded-lg p-1"
         >
           {FILTERS.map(({ id, label, icon: Icon }) => (
@@ -367,7 +367,7 @@ export function HistoryTab({ project, refreshKey, onError }: HistoryTabProps) {
               <div className="bg-carbon text-ash mb-1 flex h-10 w-10 items-center justify-center rounded-xl">
                 <History className="h-5 w-5" />
               </div>
-              <h2 className="text-bone text-sm font-semibold">Sin historial</h2>
+              <h2 className="text-bone text-sm font-semibold">{t("No history")}</h2>
             </div>
           )}
 

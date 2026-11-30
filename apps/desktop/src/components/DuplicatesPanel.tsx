@@ -14,6 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog";
+import { t } from "../lib/i18n";
 
 export interface DuplicatesPanelProps {
   pairs: DuplicatePair[];
@@ -37,8 +38,8 @@ function DuplicateCard({ memory, onDelete }: { memory: Memory; onDelete: () => v
           variant="ghost"
           size="icon"
           onClick={onDelete}
-          aria-label="Eliminar memoria"
-          title="Eliminar esta memoria"
+          aria-label={t("Delete memory")}
+          title={t("Delete this memory")}
           className="text-fog hover:text-coral-red hover:bg-coral-red/10 h-7 w-7 flex-shrink-0"
         >
           <Trash2 className="h-3.5 w-3.5" />
@@ -48,7 +49,7 @@ function DuplicateCard({ memory, onDelete }: { memory: Memory; onDelete: () => v
         {memory.content.trim() ? (
           <Markdown content={memory.content} />
         ) : (
-          <span className="text-ash">Sin contenido</span>
+          <span className="text-ash">{t("No content")}</span>
         )}
       </div>
     </div>
@@ -82,15 +83,15 @@ export function DuplicatesPanel({
     <section className="flex min-w-0 flex-1 flex-col px-7 pt-5 pb-6">
       <div className="flex flex-shrink-0 items-center justify-between gap-3 pb-4">
         <div className="flex min-w-0 items-baseline gap-2.5">
-          <h2 className="text-paper text-lg font-semibold tracking-tight">Duplicados</h2>
+          <h2 className="text-paper text-lg font-semibold tracking-tight">{t("Duplicates")}</h2>
           <span className="text-fog text-xs tabular-nums">{pairs.length}</span>
         </div>
         <Button
           variant="ghost"
           size="icon"
           onClick={onClose}
-          aria-label="Cerrar"
-          title="Cerrar"
+          aria-label={t("Close")}
+          title={t("Close")}
           className="text-fog hover:text-paper hover:bg-obsidian h-8 w-8"
         >
           <X className="h-4 w-4" />
@@ -109,9 +110,9 @@ export function DuplicatesPanel({
       {pairs.length === 0 ? (
         <div className="bg-carbon flex flex-1 flex-col items-center justify-center gap-2.5 rounded-xl p-6 text-center">
           <CopyCheck className="text-ash h-7 w-7" />
-          <p className="text-paper text-sm font-medium">Sin duplicados</p>
+          <p className="text-paper text-sm font-medium">{t("No duplicates")}</p>
           <Button variant="secondary" size="sm" onClick={onClose}>
-            Volver
+            {t("Back")}
           </Button>
         </div>
       ) : (
@@ -128,7 +129,7 @@ export function DuplicatesPanel({
 
               <div className="flex justify-end">
                 <Button variant="secondary" size="sm" onClick={() => onDismissPair(pair)}>
-                  Descartar
+                  {t("Dismiss")}
                 </Button>
               </div>
             </div>
@@ -142,9 +143,11 @@ export function DuplicatesPanel({
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Eliminar memoria</DialogTitle>
+            <DialogTitle>{t("Delete memory")}</DialogTitle>
             <DialogDescription>
-              Los agentes dejarán de recibir «{pendingDelete?.title}». No se puede deshacer.
+              {t("Agents will stop receiving “{title}”. This cannot be undone.", {
+                title: pendingDelete?.title ?? "",
+              })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -153,10 +156,10 @@ export function DuplicatesPanel({
               onClick={() => setPendingDelete(null)}
               disabled={isDeleting}
             >
-              Cancelar
+              {t("Cancel")}
             </Button>
             <Button variant="destructive" onClick={confirmDelete} disabled={isDeleting}>
-              Eliminar
+              {t("Delete")}
             </Button>
           </DialogFooter>
         </DialogContent>

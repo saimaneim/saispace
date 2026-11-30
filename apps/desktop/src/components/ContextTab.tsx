@@ -33,12 +33,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog";
+import { t } from "../lib/i18n";
+import { setUnsaved } from "../lib/unsaved";
 
 function linkHint(file: ContextFile): string {
   if (!file.link) return "";
   return file.link.via === "symlink"
-    ? `Symlink a ${file.link.target}`
-    : `Importa ${file.link.target}`;
+    ? t("Symlink to {target}", { target: file.link.target })
+    : t("Imports {target}", { target: file.link.target });
 }
 
 function LinkPill({ target, className }: { target: string; className?: string }) {
@@ -204,15 +206,10 @@ function categorizeContextFiles(files: ContextFile[]): CategorizedContext {
   return { guidelines, skills, rules, checks, others };
 }
 
-const MINIMAL_AGENTS_TEMPLATE = `# Directrices para agentes de IA
-
-## Proyecto
-Contexto y directrices principales de este proyecto.
-
-## Reglas
-- Seguir convenciones del proyecto
-- Evitar suposiciones sin verificar
-`;
+const minimalAgentsTemplate = () =>
+  t(
+    "# Guidelines for AI agents\n\n## Project\nMain context and guidelines of this project.\n\n## Rules\n- Follow the project conventions\n- Avoid unverified assumptions\n",
+  );
 
 export function ContextTab({ project }: ContextTabProps) {
   const [files, setFiles] = useState<ContextFile[]>(() => cached.contextFiles(project.id) ?? []);
@@ -379,15 +376,17 @@ export function ContextTab({ project }: ContextTabProps) {
   const handleCreateAgentsMd = async () => {
     setIsSaving(true);
     setErrorMessage(null);
+    // One text for the file and for the editor, whatever happens meanwhile.
+    const template = minimalAgentsTemplate();
     try {
-      await api.writeContextFile(project.id, "AGENTS.md", MINIMAL_AGENTS_TEMPLATE);
+      await api.writeContextFile(project.id, "AGENTS.md", template);
       await loadFiles();
       loadSeq.current++;
       setLoadFailed(false);
       setSelectedKey("AGENTS.md");
       setIsPreview(true);
-      setContent(MINIMAL_AGENTS_TEMPLATE);
-      setSavedContent(MINIMAL_AGENTS_TEMPLATE);
+      setContent(template);
+      setSavedContent(template);
     } catch (err) {
       setErrorMessage(formatError(err));
     } finally {
@@ -396,6 +395,10 @@ export function ContextTab({ project }: ContextTabProps) {
   };
 
   const hasChanges = content !== savedContent;
+  useEffect(() => {
+    setUnsaved("context-editor", hasChanges);
+    return () => setUnsaved("context-editor", false);
+  }, [hasChanges]);
   const rawCategorized = useMemo(() => categorizeContextFiles(files), [files]);
   const query = searchFilter.trim().toLowerCase();
 
@@ -460,9 +463,9 @@ export function ContextTab({ project }: ContextTabProps) {
 
   const currentLabel = selectedKey
     ? (files.find((f) => f.path === selectedKey)?.name ?? selectedKey)
-    : "Contexto";
+    : t("Context");
   const selectedFile = files.find((f) => f.path === selectedKey);
-  const currentSubtitle = selectedKey ?? "Sin ficheros de contexto";
+  const currentSubtitle = selectedKey ?? t("No context files");
   const linkTarget = selectedFile?.link
     ? files.find((f) => f.path === selectedFile.link?.target)
     : undefined;
@@ -499,15 +502,15 @@ export function ContextTab({ project }: ContextTabProps) {
               type="text"
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
-              placeholder="Filtrar contexto…"
-              aria-label="Filtrar contexto"
+              placeholder={t("Filter context…")}
+              aria-label={t("Filter context")}
               className="bg-obsidian text-paper placeholder:text-fog focus-visible:ring-accent/40 h-8 w-full rounded-md pr-7 pl-8 text-xs transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
             />
             {searchFilter && (
               <button
                 type="button"
                 onClick={() => setSearchFilter("")}
-                aria-label="Limpiar filtro"
+                aria-label={t("Clear filter")}
                 className="text-fog hover:text-paper hover:bg-elevated focus-visible:ring-accent/40 absolute top-1/2 right-1 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
               >
                 <X className="h-3 w-3" />
@@ -518,12 +521,12 @@ export function ContextTab({ project }: ContextTabProps) {
 
         <nav
           className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pb-3"
-          aria-label="Ficheros de contexto"
+          aria-label={t("Context files")}
         >
           {categorized.guidelines.length > 0 && (
             <CategorySection
               icon={Compass}
-              label="Directrices"
+              label={t("Guidelines")}
               count={categorized.guidelines.length}
               open={isCategoryOpen("guidelines")}
               onToggle={() => toggleCategory("guidelines")}
@@ -586,7 +589,7 @@ export function ContextTab({ project }: ContextTabProps) {
           {categorized.rules.length > 0 && (
             <CategorySection
               icon={Scale}
-              label="Reglas"
+              label={t("Rules")}
               count={categorized.rules.length}
               open={isCategoryOpen("rules")}
               onToggle={() => toggleCategory("rules")}
@@ -614,7 +617,7 @@ export function ContextTab({ project }: ContextTabProps) {
           {categorized.others.length > 0 && (
             <CategorySection
               icon={Folder}
-              label="Otros"
+              label={t("Other")}
               count={categorized.others.length}
               open={isCategoryOpen("others")}
               onToggle={() => toggleCategory("others")}
@@ -627,7 +630,7 @@ export function ContextTab({ project }: ContextTabProps) {
 
           {files.length === 0 && (
             <div className="text-fog space-y-3 px-1 py-6 text-xs">
-              <p>Sin ficheros de contexto</p>
+              <p>{t("No context files")}</p>
               <Button
                 variant="secondary"
                 onClick={handleCreateAgentsMd}
@@ -635,7 +638,7 @@ export function ContextTab({ project }: ContextTabProps) {
                 className="h-8 w-full text-xs"
               >
                 <FilePlus className="mr-1.5 h-3.5 w-3.5" />
-                Crear AGENTS.md
+                {t("Create AGENTS.md")}
               </Button>
             </div>
           )}
@@ -650,7 +653,7 @@ export function ContextTab({ project }: ContextTabProps) {
               {hasChanges && (
                 <span
                   className="bg-status-amber h-2 w-2 flex-shrink-0 rounded-full"
-                  title="Cambios sin guardar"
+                  title={t("Unsaved changes")}
                 />
               )}
             </div>
@@ -681,8 +684,8 @@ export function ContextTab({ project }: ContextTabProps) {
             role="tablist"
           >
             {[
-              { id: false, label: "Editar", icon: Pencil },
-              { id: true, label: "Vista previa", icon: Eye },
+              { id: false, label: t("Edit"), icon: Pencil },
+              { id: true, label: t("Preview"), icon: Eye },
             ].map(({ id, label, icon: Icon }) => (
               <button
                 key={label}
@@ -707,8 +710,8 @@ export function ContextTab({ project }: ContextTabProps) {
             disabled={!hasChanges || isSaving || loadFailed}
             variant={hasChanges ? "default" : "secondary"}
             size="icon"
-            aria-label={hasSaved ? "Guardado" : isSaving ? "Guardando" : "Guardar"}
-            title="Guardar (Ctrl+S)"
+            aria-label={hasSaved ? t("Saved") : isSaving ? t("Saving") : t("Save")}
+            title={t("Save (Ctrl+S)")}
             className="flex-shrink-0"
           >
             {isSaving ? (
@@ -733,7 +736,7 @@ export function ContextTab({ project }: ContextTabProps) {
         <div className="flex-1 overflow-y-auto px-7 pb-6">
           {selectedKey === null ? (
             <div className="text-fog py-20 text-center text-xs">
-              Sin ficheros de contexto. Crea un AGENTS.md desde la barra lateral.
+              {t("No context files. Create an AGENTS.md from the sidebar.")}
             </div>
           ) : isLoadingFile ? (
             <div className="bg-carbon space-y-3 rounded-xl p-6">
@@ -744,7 +747,7 @@ export function ContextTab({ project }: ContextTabProps) {
             </div>
           ) : loadFailed ? (
             <div className="text-fog py-20 text-center text-xs">
-              No se pudo leer el fichero. Vuelve a seleccionarlo para reintentar.
+              {t("Could not read the file. Select it again to retry.")}
             </div>
           ) : isPreview ? (
             <div>
@@ -755,7 +758,7 @@ export function ContextTab({ project }: ContextTabProps) {
               ) : (
                 <div className="text-fog space-y-2 py-16 text-center text-xs">
                   <FileText className="text-ash mx-auto mb-2 h-6 w-6" />
-                  <p>Documento vacío</p>
+                  <p>{t("Empty document")}</p>
                 </div>
               )}
             </div>
@@ -763,10 +766,10 @@ export function ContextTab({ project }: ContextTabProps) {
             <textarea
               name="context_editor"
               spellCheck={false}
-              aria-label="Editor de contenido"
+              aria-label={t("Content editor")}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="Escribe aquí las directrices y el contexto para los agentes…"
+              placeholder={t("Write the guidelines and context for agents here…")}
               className="bg-carbon text-paper placeholder:text-fog focus-visible:ring-accent/40 h-full min-h-96 w-full resize-none rounded-xl p-5 font-mono text-sm leading-relaxed transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
             />
           )}
@@ -776,21 +779,20 @@ export function ContextTab({ project }: ContextTabProps) {
       <Dialog open={Boolean(pendingSwitchKey)} onOpenChange={() => setPendingSwitchKey(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Cambios sin guardar</DialogTitle>
+            <DialogTitle>{t("Unsaved changes")}</DialogTitle>
             <DialogDescription>
-              Hay cambios sin guardar en este fichero. ¿Deseas guardarlos antes de cambiar o
-              descartarlos?
+              {t("This file has unsaved changes. Save them before switching, or discard them?")}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="secondary" onClick={() => setPendingSwitchKey(null)} autoFocus>
-              Cancelar
+              {t("Cancel")}
             </Button>
             <Button variant="destructive" onClick={handleDiscardAndSwitch}>
-              Descartar
+              {t("Discard")}
             </Button>
             <Button variant="default" onClick={handleSaveAndSwitch}>
-              Guardar y cambiar
+              {t("Save and switch")}
             </Button>
           </DialogFooter>
         </DialogContent>
