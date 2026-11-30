@@ -88,6 +88,9 @@ enum Command {
     #[command(about = "Memoria persistente compartida con el MCP y la app")]
     #[command(subcommand)]
     Memory(memory::MemoryCommand),
+    #[command(about = "Importa memoria de otras herramientas")]
+    #[command(subcommand)]
+    Import(ImportCommand),
     #[command(about = "Plan del proyecto en dos niveles: objetivos y tareas")]
     Plan {
         #[command(subcommand)]
@@ -111,6 +114,14 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum ImportCommand {
+    #[command(
+        about = "Importa las observaciones y sesiones de engram (igual que `sai memory import-engram`)"
+    )]
+    Engram(memory::EngramImportArgs),
+}
+
+#[derive(Subcommand)]
 enum SkillsCommand {
     #[command(
         about = "Enlaza .agents/skills en .claude/skills (Claude Code no lee .agents); no sobrescribe nada"
@@ -130,6 +141,9 @@ fn main() -> ExitCode {
         Command::Rule(cmd) => rules::rule(cmd).map(|()| ExitCode::SUCCESS),
         Command::Context(args) => rules::context(&args).map(|()| ExitCode::SUCCESS),
         Command::Memory(cmd) => memory::run(cmd).map(|()| ExitCode::SUCCESS),
+        Command::Import(ImportCommand::Engram(args)) => {
+            memory::run(memory::MemoryCommand::ImportEngram(args)).map(|()| ExitCode::SUCCESS)
+        }
         Command::Plan { command } => plan::run(command.as_ref()).map(|()| ExitCode::SUCCESS),
         Command::Secret(cmd) => secret::run(cmd),
         Command::Skills(SkillsCommand::Sync(args)) => skills::run(&args),
