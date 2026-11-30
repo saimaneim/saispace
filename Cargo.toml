@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/mcp", "crates/rules", "crates/cli", "apps/desktop/src-tauri"]
+members = ["crates/core", "crates/mcp", "crates/rules", "crates/cli", "crates/tui", "apps/desktop/src-tauri"]
 
 [workspace.package]
 license = "MIT"

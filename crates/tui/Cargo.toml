@@ -1,0 +1,17 @@
+[package]
+name = "saispace-tui"
+version.workspace = true
+license.workspace = true
+edition = "2024"
+
+[dependencies]
+saispace-core = { path = "../core" }
+chrono = { workspace = true }
+crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache", "unstable-rendered-line-info"] }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

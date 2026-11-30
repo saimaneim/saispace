@@ -25,6 +25,7 @@ mod setup_mcp;
 mod setup_rules;
 mod skills;
 mod sync;
+mod tui;
 mod update;
 
 use clap::{Parser, Subcommand};
@@ -42,6 +43,8 @@ pub enum CliError {
     Json(#[from] serde_json::Error),
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Tui(#[from] saispace_tui::TuiError),
     #[error("{0}")]
     Usage(String),
 }
@@ -108,6 +111,8 @@ enum Command {
     Kpi(kpi::KpiArgs),
     #[command(about = "Instala la última versión publicada de sai, el MCP y la app")]
     Update(update::UpdateArgs),
+    #[command(about = "Explora memorias, enlaces y estado en la terminal (solo lectura)")]
+    Tui,
 }
 
 #[derive(Subcommand)]
@@ -136,6 +141,7 @@ fn main() -> ExitCode {
         Command::Setup(cmd) => setup::run(&cmd),
         Command::Bench(args) => bench::run(&args),
         Command::Kpi(args) => kpi::run(&args).map(|()| ExitCode::SUCCESS),
+        Command::Tui => tui::run().map(|()| ExitCode::SUCCESS),
     };
     match result {
         Ok(code) => code,
