@@ -216,7 +216,7 @@ pub fn run(args: &SyncArgs) -> CliResult<ExitCode> {
                 pending = true;
                 crate::out!("falta enlazar   {name}");
             }
-            Outcome::Linked(name) => crate::out!("enlazada        {name}"),
+            Outcome::Linked(name) => crate::out!("linked         {name}"),
             Outcome::Copied(name) => {
                 crate::out!("copied         {name} (no permission for links)");
             }
@@ -234,7 +234,7 @@ pub fn run(args: &SyncArgs) -> CliResult<ExitCode> {
                     if args.check {
                         "sobra           "
                     } else {
-                        "quitada         "
+                        "removed        "
                     }
                 );
             }

@@ -1066,7 +1066,7 @@ async fn connect(db: &Db, from: &str, to: &str, relation: &str) -> CliResult<()>
     let added = db.link_memories(from, to, relation).await?;
     crate::out!(
         "{} {} → {} ({})",
-        if added { "enlazadas" } else { "already linked" },
+        if added { "linked" } else { "already linked" },
         short_id(from),
         short_id(to),
         relation.as_str()
@@ -1113,12 +1113,12 @@ async fn import_engram(db: &Db, args: EngramImportArgs) -> CliResult<()> {
         crate::out!("dry run: nothing was written");
     }
     crate::out!("read: {}", report.read);
-    crate::out!("importadas: {}", report.imported);
+    crate::out!("imported: {}", report.imported);
     crate::out!("skipped: {} (unchanged)", report.omitted);
     crate::out!("redacted: {} (secrets)", report.redacted);
     crate::out!("linked to projects: {}", report.linked_to_projects);
     if !report.skipped.is_empty() {
-        crate::out!("descartadas: {}", report.skipped.len());
+        crate::out!("discarded: {}", report.skipped.len());
         for reason in &report.skipped {
             crate::out!("  {reason}");
         }
