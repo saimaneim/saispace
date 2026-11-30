@@ -150,3 +150,15 @@ jobs:
         run: bunx tsc --noEmit -p .
       - name: Test
         run: bun test
+
+  docs:
+    # Warns when a change skips the docs it affects (.agents/docs-map.toml).
+    name: Docs in step
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - run: bun scripts/docs-sync.ts --base origin/${{ github.base_ref }} --annotate
