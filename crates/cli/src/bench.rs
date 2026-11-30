@@ -161,8 +161,15 @@ const METRIC_LABELS: &[(&str, &str)] = &[
     ("recall_recall", "Error recall coverage"),
     ("search_recall_at_5", "Search recall@5"),
     ("search_mrr", "Search MRR"),
+    ("search_precision_at_1", "Search precision@1"),
+    (
+        "holdout_correction_fpr",
+        "Correction false-positive rate (holdout)",
+    ),
     ("dupes_precision", "Duplicate precision"),
     ("dupes_recall", "Duplicate recall"),
+    ("secret_scrub_precision", "Secret scrub precision"),
+    ("secret_scrub_recall", "Secret scrub recall"),
     ("index_bytes", "Index size"),
     ("index_tokens_est", "Index tokens (est.)"),
     ("mcp_surface_tokens_est", "MCP fixed tokens (est.)"),
@@ -182,6 +189,15 @@ fn ratio_metric(value: f64) -> Metric {
         value,
         unit: "ratio".to_string(),
         higher_is_better: true,
+        informational: false,
+    }
+}
+
+fn ratio_metric_lower_is_better(value: f64) -> Metric {
+    Metric {
+        value,
+        unit: "ratio".to_string(),
+        higher_is_better: false,
         informational: false,
     }
 }
@@ -266,6 +282,93 @@ fn search_metrics(results: &[(&[String], &[String])]) -> (f64, f64) {
     }
     let denom = count_to_f64(results.len());
     (recall_sum / denom, mrr_sum / denom)
+}
+
+fn query_precision_at_1(hits: &[String], expected: &[String]) -> f64 {
+    if expected.is_empty() {
+        return 0.0;
+    }
+    let Some(top) = hits.first() else {
+        return 0.0;
+    };
+    if expected.iter().any(|key| key == top) {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn search_precision_at_1(results: &[(&[String], &[String])]) -> f64 {
+    if results.is_empty() {
+        return 0.0;
+    }
+    let correct: f64 = results
+        .iter()
+        .map(|(hits, expected)| query_precision_at_1(hits, expected))
+        .sum();
+    correct / count_to_f64(results.len())
+}
+
+fn false_positive_rate(items: &[CorrectionFixture]) -> f64 {
+    let negatives: Vec<&CorrectionFixture> = items.iter().filter(|item| !item.correction).collect();
+    if negatives.is_empty() {
+        return 0.0;
+    }
+    let false_positives = negatives
+        .iter()
+        .filter(|item| is_correction(&item.prompt))
+        .count();
+    count_to_f64(false_positives) / count_to_f64(negatives.len())
+}
+
+/// Realistic credential shapes against normal prose and IDs. Each entry is
+/// `(text, expected redactions)`; the count keeps precision honest when the
+/// scrubber also redacts something it should have left alone.
+const SECRET_SCRUB_CORPUS: &[(&str, usize)] = &[
+    ("Deploy token: ghp_abcdefghijklmnopqrstuvwxyz0123456789", 1),
+    ("OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwx", 1),
+    ("AWS key AKIAABCDEFGHIJKLMNOP in the deploy role", 1),
+    (
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        1,
+    ),
+    ("url postgres://app:hunter2secret@db:5432/app", 1),
+    (
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+        1,
+    ),
+    ("The branch feat/secret-cleanup is ready", 0),
+    ("Trace id 550e8400-e29b-41d4-a716-446655440000", 0),
+    ("TIMEOUT=30000 and RETRIES=5", 0),
+    ("PASSWORD=********", 0),
+    ("API_KEY=<tu clave>", 0),
+    ("commit 3f2a9c1 bumps the version", 0),
+    ("Error: connection refused to db:5432", 0),
+    ("ghp_ is the GitHub token prefix", 0),
+    ("AKIA is the AWS access key prefix", 0),
+];
+
+fn score_secret_scrub() -> (f64, f64) {
+    let mut true_positives = 0_usize;
+    let mut predicted = 0_usize;
+    let mut expected = 0_usize;
+    for (text, secrets) in SECRET_SCRUB_CORPUS {
+        let (_, found) = saispace_core::secret_scrub::scrub(text, &[]);
+        true_positives += found.min(*secrets);
+        predicted += found;
+        expected += secrets;
+    }
+    let precision = if predicted == 0 {
+        0.0
+    } else {
+        count_to_f64(true_positives) / count_to_f64(predicted)
+    };
+    let recall = if expected == 0 {
+        0.0
+    } else {
+        count_to_f64(true_positives) / count_to_f64(expected)
+    };
+    (precision, recall)
 }
 
 fn median_ms(samples: &mut [f64]) -> f64 {
@@ -570,7 +673,7 @@ async fn score_search(
     project_id: Uuid,
     queries: &[QueryFixture],
     id_to_key: &HashMap<Uuid, String>,
-) -> CliResult<(f64, f64)> {
+) -> CliResult<(f64, f64, f64)> {
     let mut resolved: Vec<(Vec<String>, Vec<String>)> = Vec::with_capacity(queries.len());
     for q in queries {
         let hits = match db.search(&q.query, Some(project_id), None).await {
@@ -589,7 +692,8 @@ async fn score_search(
         .iter()
         .map(|(h, e)| (h.as_slice(), e.as_slice()))
         .collect();
-    Ok(search_metrics(&refs))
+    let (recall5, mrr) = search_metrics(&refs);
+    Ok((recall5, mrr, search_precision_at_1(&refs)))
 }
 
 async fn score_dupes(
@@ -726,7 +830,7 @@ async fn evaluate_all(fixtures: &Fixtures, root: &Path) -> CliResult<BenchReport
 
     let (db, project_id) = setup_bench_db("novapay-api", "/bench/novapay-api").await?;
     let id_to_key = seed_memories(&db, project_id, &fixtures.memories).await?;
-    let (search_r5, search_mrr) =
+    let (recall_at_5, mean_reciprocal_rank, top1_accuracy) =
         score_search(&db, project_id, &fixtures.queries, &id_to_key).await?;
     let (dupes_p, dupes_r) = score_dupes(&db, project_id, &fixtures.dupes, &id_to_key).await?;
     let (index_bytes, index_tokens_est) = measure_index_size(&db, project_id).await?;
@@ -741,6 +845,10 @@ async fn evaluate_all(fixtures: &Fixtures, root: &Path) -> CliResult<BenchReport
         metrics.insert("holdout_correction_precision".to_string(), ratio_metric(p));
         metrics.insert("holdout_correction_recall".to_string(), ratio_metric(r));
         metrics.insert("holdout_correction_f1".to_string(), ratio_metric(f1));
+        metrics.insert(
+            "holdout_correction_fpr".to_string(),
+            ratio_metric_lower_is_better(false_positive_rate(&fixtures.holdout_corrections)),
+        );
     }
     metrics.insert("stop_accuracy".to_string(), ratio_metric(stop_acc));
     if !fixtures.recall_cases.is_empty() {
@@ -748,8 +856,21 @@ async fn evaluate_all(fixtures: &Fixtures, root: &Path) -> CliResult<BenchReport
         metrics.insert("recall_precision".to_string(), ratio_metric(p));
         metrics.insert("recall_recall".to_string(), ratio_metric(r));
     }
-    metrics.insert("search_recall_at_5".to_string(), ratio_metric(search_r5));
-    metrics.insert("search_mrr".to_string(), ratio_metric(search_mrr));
+    metrics.insert("search_recall_at_5".to_string(), ratio_metric(recall_at_5));
+    metrics.insert("search_mrr".to_string(), ratio_metric(mean_reciprocal_rank));
+    metrics.insert(
+        "search_precision_at_1".to_string(),
+        ratio_metric(top1_accuracy),
+    );
+    let (scrub_precision, scrub_recall) = score_secret_scrub();
+    metrics.insert(
+        "secret_scrub_precision".to_string(),
+        ratio_metric(scrub_precision),
+    );
+    metrics.insert(
+        "secret_scrub_recall".to_string(),
+        ratio_metric(scrub_recall),
+    );
     metrics.insert("dupes_precision".to_string(), ratio_metric(dupes_p));
     metrics.insert("dupes_recall".to_string(), ratio_metric(dupes_r));
     metrics.insert("index_bytes".to_string(), size_metric(index_bytes, "bytes"));
@@ -1155,6 +1276,57 @@ mod tests {
         assert_eq!(median_ms(&mut []), 0.0);
         assert_eq!(median_ms(&mut [3.0, 1.0, 2.0]), 2.0);
         assert_eq!(median_ms(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
+    }
+
+    #[test]
+    fn secret_scrub_corpus_separates_secrets_from_noise() {
+        let (precision, recall) = score_secret_scrub();
+        assert!((precision - 1.0).abs() < 1e-12, "precision {precision}");
+        assert!((recall - 1.0).abs() < 1e-12, "recall {recall}");
+        assert_eq!(SECRET_SCRUB_CORPUS.len(), 15);
+        let expected: usize = SECRET_SCRUB_CORPUS.iter().map(|(_, n)| n).sum();
+        assert_eq!(expected, 6);
+    }
+
+    #[test]
+    fn search_precision_at_one_counts_only_the_first_hit() {
+        let h1 = vec!["k1".into(), "k2".into()];
+        let e1 = vec!["k1".into()];
+        let h2 = vec!["k3".into(), "k2".into()];
+        let e2 = vec!["k2".into()];
+        let h3: Vec<String> = vec![];
+        let e3 = vec!["k4".into()];
+
+        assert_eq!(query_precision_at_1(&h1, &e1), 1.0);
+        assert_eq!(query_precision_at_1(&h2, &e2), 0.0);
+        assert_eq!(query_precision_at_1(&h3, &e3), 0.0);
+        assert!((search_precision_at_1(&[(&h1, &e1), (&h2, &e2)]) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn holdout_false_positive_rate_only_counts_negatives() {
+        let items = vec![
+            CorrectionFixture {
+                prompt: "no hagas eso, reviértelo".into(),
+                correction: true,
+            },
+            CorrectionFixture {
+                prompt: "no existe el archivo".into(),
+                correction: false,
+            },
+            CorrectionFixture {
+                prompt: "el servidor no responde".into(),
+                correction: false,
+            },
+        ];
+        let fpr = false_positive_rate(&items);
+        assert!((0.0..=1.0).contains(&fpr));
+        assert_eq!(false_positive_rate(&[]), 0.0);
+        let only_positives = vec![CorrectionFixture {
+            prompt: "te dije que no".into(),
+            correction: true,
+        }];
+        assert_eq!(false_positive_rate(&only_positives), 0.0);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use crate::db::memory_stale::DEFAULT_STALE_DAYS;
 use crate::error::CoreResult;
 use crate::models::{
     ActionKind, EntityKind, KpiComputation, KpiHistory, KpiMetricDef, KpiPoint, KpiScopeSnapshot,
-    KpiSeries, LearningKpis, MemoryKind, MemoryScope, Project,
+    KpiSeries, LearningKpis, MemoryKind, MemoryScope, Project, TaskStatus,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
@@ -32,7 +32,7 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
     },
     KpiMetricDef {
         name: "preferences_active",
-        label: "Preferencias activas",
+        label: "Active preferences",
         unit: "count",
         higher_is_better: None,
         global_only: false,
@@ -58,6 +58,22 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
         name: "link_density",
         label: "Link density",
         unit: "links_per_memory",
+        higher_is_better: Some(true),
+        global_only: false,
+        project_only: false,
+    },
+    KpiMetricDef {
+        name: "orphan_memories",
+        label: "Orphan memories",
+        unit: "count",
+        higher_is_better: Some(false),
+        global_only: false,
+        project_only: false,
+    },
+    KpiMetricDef {
+        name: "trigger_coverage",
+        label: "Lesson trigger coverage",
+        unit: "ratio",
         higher_is_better: Some(true),
         global_only: false,
         project_only: false,
@@ -91,6 +107,22 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
         label: "Active agents (7d)",
         unit: "count",
         higher_is_better: None,
+        global_only: false,
+        project_only: false,
+    },
+    KpiMetricDef {
+        name: "open_tasks",
+        label: "Open plan tasks",
+        unit: "count",
+        higher_is_better: None,
+        global_only: false,
+        project_only: false,
+    },
+    KpiMetricDef {
+        name: "tasks_completed_7d",
+        label: "Tasks completed (7d)",
+        unit: "count",
+        higher_is_better: Some(true),
         global_only: false,
         project_only: false,
     },
@@ -166,6 +198,21 @@ struct LinkScopeRow {
 }
 
 #[derive(sqlx::FromRow)]
+struct LinkTriggerRow {
+    project_id: Option<Uuid>,
+    kind: MemoryKind,
+    link_count: i64,
+    trigger_count: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct TaskMetricRow {
+    project_id: Uuid,
+    status: TaskStatus,
+    completed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(sqlx::FromRow)]
 struct ActivityMetricRow {
     project_id: Option<Uuid>,
     actor_name: String,
@@ -195,10 +242,15 @@ struct ScopeAccumulator {
     with_topic_key: usize,
     reused_30d: usize,
     links: usize,
+    orphan_memories: usize,
+    lesson_memories: usize,
+    lesson_memories_with_triggers: usize,
     duplicates: usize,
     stale: usize,
     saves_7d: usize,
     agents_7d: HashSet<String>,
+    open_tasks: usize,
+    tasks_completed_7d: usize,
     index_bytes: Option<usize>,
 }
 
@@ -222,6 +274,11 @@ impl ScopeAccumulator {
             ),
             ("duplicate_pairs".to_string(), self.duplicates as f64),
             ("stale_memories".to_string(), self.stale as f64),
+            ("orphan_memories".to_string(), self.orphan_memories as f64),
+            (
+                "trigger_coverage".to_string(),
+                ratio(self.lesson_memories_with_triggers, self.lesson_memories),
+            ),
             ("link_density".to_string(), ratio(self.links, self.active)),
             (
                 "topic_key_ratio".to_string(),
@@ -233,6 +290,11 @@ impl ScopeAccumulator {
             ),
             ("saves_7d".to_string(), self.saves_7d as f64),
             ("agents_active_7d".to_string(), self.agents_7d.len() as f64),
+            ("open_tasks".to_string(), self.open_tasks as f64),
+            (
+                "tasks_completed_7d".to_string(),
+                self.tasks_completed_7d as f64,
+            ),
         ]);
         if let Some(bytes) = self.index_bytes {
             #[allow(clippy::cast_precision_loss)]
@@ -415,6 +477,10 @@ impl Db {
 
         self.accumulate_memory_metrics(now, &mut global, &mut per_project)
             .await?;
+        self.accumulate_link_trigger_metrics(&mut global, &mut per_project)
+            .await?;
+        self.accumulate_task_metrics(now, &mut global, &mut per_project)
+            .await?;
         self.accumulate_link_metrics(&mut global, &mut per_project)
             .await?;
         self.accumulate_activity_metrics(now, &mut global, &mut per_project)
@@ -502,6 +568,83 @@ impl Db {
                 if reused {
                     acc.reused_30d += 1;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    async fn accumulate_link_trigger_metrics(
+        &self,
+        global: &mut ScopeAccumulator,
+        per_project: &mut HashMap<Uuid, ScopeAccumulator>,
+    ) -> CoreResult<()> {
+        let rows = sqlx::query_as::<_, LinkTriggerRow>(
+            r"
+            SELECT
+                m.project_id,
+                m.kind,
+                (SELECT COUNT(*) FROM memory_links ml
+                 WHERE ml.from_id = m.id OR ml.to_id = m.id) AS link_count,
+                (SELECT COUNT(*) FROM memory_triggers t
+                 WHERE t.memory_id = m.id) AS trigger_count
+            FROM memories m
+            WHERE m.superseded_by IS NULL
+            ",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for row in rows {
+            let is_orphan = row.link_count == 0
+                && !matches!(
+                    row.kind,
+                    MemoryKind::SessionSummary | MemoryKind::Preference
+                );
+            let is_lesson = matches!(row.kind, MemoryKind::Bugfix | MemoryKind::Discovery);
+            global.orphan_memories += usize::from(is_orphan);
+            if is_lesson {
+                global.lesson_memories += 1;
+                global.lesson_memories_with_triggers += usize::from(row.trigger_count > 0);
+            }
+
+            if let Some(pid) = row.project_id
+                && let Some(acc) = per_project.get_mut(&pid)
+            {
+                acc.orphan_memories += usize::from(is_orphan);
+                if is_lesson {
+                    acc.lesson_memories += 1;
+                    acc.lesson_memories_with_triggers += usize::from(row.trigger_count > 0);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn accumulate_task_metrics(
+        &self,
+        now: DateTime<Utc>,
+        global: &mut ScopeAccumulator,
+        per_project: &mut HashMap<Uuid, ScopeAccumulator>,
+    ) -> CoreResult<()> {
+        let cutoff_7d = now - Duration::days(7);
+        let rows = sqlx::query_as::<_, TaskMetricRow>(
+            "SELECT project_id, status, completed_at FROM tasks",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for row in rows {
+            let is_open = matches!(
+                row.status,
+                TaskStatus::Todo | TaskStatus::InProgress | TaskStatus::Blocked
+            );
+            let completed_7d = row.status == TaskStatus::Done
+                && row.completed_at.is_some_and(|ts| ts >= cutoff_7d);
+            global.open_tasks += usize::from(is_open);
+            global.tasks_completed_7d += usize::from(completed_7d);
+            if let Some(acc) = per_project.get_mut(&row.project_id) {
+                acc.open_tasks += usize::from(is_open);
+                acc.tasks_completed_7d += usize::from(completed_7d);
             }
         }
         Ok(())
