@@ -17,6 +17,11 @@ on:
       tag:
         required: true
         type: string
+      generate_notes:
+        description: "Let GitHub write the release notes (release-please writes its own)"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -147,7 +152,7 @@ jobs:
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          generate_release_notes: ${{ github.event_name != 'workflow_call' }}
+          generate_release_notes: ${{ inputs.generate_notes != false }}
           make_latest: true
           files: |
             dist/*
@@ -170,7 +175,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
+          current=$(sed -n 's/^  version "\(.*\)"/\1/p' Formula/saispace.rb | head -n 1)
           gh release download "$TAG" --pattern saispace.rb --output Formula/saispace.rb --clobber
+          next=$(sed -n 's/^  version "\(.*\)"/\1/p' Formula/saispace.rb | head -n 1)
+          # A rebuild of an older release must not move the formula backwards.
+          if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$next" | sort -V | tail -n 1)" != "$next" ]; then
+            echo "Formula stays at $current (release is $next)"
+            git checkout -- Formula/saispace.rb
+            exit 0
+          fi
           if git diff --quiet -- Formula/saispace.rb; then
             echo "Formula already at $TAG"
             exit 0
