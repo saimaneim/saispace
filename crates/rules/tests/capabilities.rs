@@ -18,10 +18,11 @@ struct TempRepo(PathBuf);
 
 impl TempRepo {
     fn new() -> Self {
-        let n = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("sai-rules-cap-{n}-{}", std::process::id()));
+        // macOS clocks tick in microseconds: parallel tests need a counter
+        // too, or two of them share (and delete) one directory.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("sai-rules-cap-{}-{n}", std::process::id()));
         fs::create_dir_all(dir.join(".git")).expect("create temp repo");
         Self(dir)
     }

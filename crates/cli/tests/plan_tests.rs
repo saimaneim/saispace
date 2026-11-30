@@ -8,9 +8,16 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(tag: &str) -> Self {
-        let n = std::time::SystemTime::now()
+        // Clocks may tick coarser than a test run (macOS): a counter keeps
+        // parallel tests from sharing, and deleting, one directory.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
+        let n = format!(
+            "{nanos}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = std::env::temp_dir().join(format!("sai-plan-{tag}-{n}"));
         fs::create_dir_all(root.join("repo/.git")).expect("mkdir repo");
         Self { root }
