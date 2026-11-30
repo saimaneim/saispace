@@ -1,24 +1,38 @@
 name: Release
 
-# Every merge to main publishes a release, so `install.sh` and `sai update`
-# always get the latest code. The tag is the workspace version, or its next
-# patch once that tag exists (0.1.0, 0.1.1, …). Pushing a tag by hand also works.
+# Builds release archives, checksums and the Homebrew formula when a release
+# tag is cut (by release-please via workflow_call, a manual tag push, or
+# workflow_dispatch). Daily merges to main do not run full release builds.
 on:
   push:
-    branches: [main]
     tags: ["v*.*.*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (defaults to latest v*.*.* tag)"
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      generate_notes:
+        description: "Let GitHub write the release notes (release-please writes its own)"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
-concurrency:
-  group: release
-  cancel-in-progress: false
+# No concurrency group: GitHub drops a pending run when a newer one queues, which
+# would leave a created release without archives. Each release builds on its own;
+# whether it becomes "latest" is decided when it is published.
 
 jobs:
   version:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -26,22 +40,20 @@ jobs:
         with:
           fetch-depth: 0
       - id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ -n "$(git tag --points-at HEAD 'v*')" ]; then
-            echo "HEAD already has a version"
-            exit 0
-          fi
-          base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          minor="${base%.*}"
-          last=$(git tag -l "v$minor.*" --sort=-v:refname | head -n 1)
-          if [ -z "$last" ]; then
-            tag="v$base"
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
           else
-            tag="v$minor.$(( ${last##*.} + 1 ))"
+            tag=$(git tag -l "v*.*.*" --sort=-v:refname | head -n 1)
+          fi
+          # Plain vMAJOR.MINOR.PATCH only: no pre-releases, so versions order cleanly.
+          if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid or missing release tag: '$tag'" >&2
+            exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -70,6 +82,8 @@ jobs:
             target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.version.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -120,9 +134,11 @@ jobs:
 
   publish:
     needs: [version, build]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.version.outputs.tag }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -131,14 +147,71 @@ jobs:
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: bash scripts/homebrew-formula.sh "$TAG" dist > dist/saispace.rb
+      - uses: actions/upload-artifact@v4
+        with:
+          # The `formula` job copies exactly this file, not the release asset.
+          name: homebrew-formula
+          path: dist/saispace.rb
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS
+      - name: Is this the newest release?
+        id: latest
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          # Decided now, not in an earlier job: a re-run of an old tag must never become "latest".
+          newest=$(git ls-remote --tags --refs origin 'v*.*.*' | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [ "$TAG" = "$newest" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          generate_release_notes: true
-          make_latest: true
+          generate_release_notes: ${{ toJSON(inputs.generate_notes) != 'false' }}
+          make_latest: ${{ steps.latest.outputs.latest }}
           files: |
             dist/*
             install.sh
+
+  formula:
+    # Keeps Formula/saispace.rb on main in step with the newest release, so
+    # `brew install saimaneim/saispace/saispace` installs it. It copies the
+    # formula `publish` generated in this same run.
+    needs: [version, publish]
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          name: homebrew-formula
+          path: formula
+      - name: Update the formula
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          newest=$(git ls-remote --tags --refs origin 'v*.*.*' | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [ "$TAG" != "$newest" ]; then
+            echo "Formula stays: $TAG is not the newest release ($newest)"
+            exit 0
+          fi
+          cp formula/saispace.rb Formula/saispace.rb
+          if git diff --quiet -- Formula/saispace.rb; then
+            echo "Formula already at $TAG"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/saispace.rb
+          git commit -m "chore(formula): saispace $TAG"
+          # Another merge may have moved main: rebase and retry, then fail loudly
+          # (re-run the job, or dispatch the release again, to reconcile).
+          for attempt in 1 2 3; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then exit 0; fi
+            sleep $((attempt * 5))
+          done
+          echo "Could not push the formula for $TAG" >&2
+          exit 1

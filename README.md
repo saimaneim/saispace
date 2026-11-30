@@ -85,7 +85,7 @@ bun install
 bunx tauri dev      # or: bunx tauri build
 ```
 
-Every merge to `main` publishes a release (`v0.1.0`, `v0.1.1`, …) with `sai`, `saispace-mcp` and the desktop app (`saispace`) for linux-x64, macos-arm64, macos-x64 and windows-x64, plus `SHA256SUMS` and `install.sh`. `sai update` installs the latest one next to the running `sai`; `sai update --check` only looks. `sai --version` prints the version and commit.
+Releases are cut by [release-please](https://github.com/googleapis/release-please): merges to `main` feed an open release PR (version bump and changelog from the Conventional Commits), and merging that PR tags `vX.Y.Z` and publishes it with `sai`, `saispace-mcp` and the desktop app (`saispace`) for linux-x64, macos-arm64, macos-x64 and windows-x64, plus `SHA256SUMS`, `install.sh` and the Homebrew formula, which is also committed to `Formula/`. `sai update` installs the latest one next to the running `sai`; `sai update --check` only looks. `sai --version` prints the version and commit.
 
 ## Tests
 
