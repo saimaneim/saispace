@@ -56,6 +56,7 @@ impl Home {
     fn sai(&self, args: &[&str]) -> Output {
         let out = Command::new(env!("CARGO_BIN_EXE_sai"))
             .args(args)
+            .current_dir(self.path())
             .env("HOME", self.path())
             .env("XDG_CONFIG_HOME", self.path().join(".config"))
             .env_remove("CODEX_HOME")
