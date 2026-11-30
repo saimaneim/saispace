@@ -1,17 +1,37 @@
+//! Imports an engram database into saispace memory. The source is opened
+//! read-only and never written; re-running the import is a no-op.
+
 use crate::db::Db;
-use crate::error::CoreResult;
+use crate::db::memory::{MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_TITLE_CHARS};
+use crate::error::{CoreError, CoreResult};
 use crate::models::{MemoryKind, SaveMemoryInput};
+use crate::secret_scrub::scrub;
 use crate::topic_key::normalize_topic_key;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Serialize;
+use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Default)]
+pub struct EngramImportOptions {
+    /// Only rows whose engram project matches this name (case-insensitive).
+    pub project: Option<String>,
+    /// Compute the report without writing anything to saispace.
+    pub dry_run: bool,
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ImportReport {
+    pub dry_run: bool,
     pub read: usize,
     pub imported: usize,
+    /// Already in saispace with the same content.
+    pub omitted: usize,
+    /// Secrets redacted in the imported memories.
+    pub redacted: usize,
     pub linked_to_projects: usize,
     pub skipped: Vec<String>,
 }
@@ -19,14 +39,36 @@ pub struct ImportReport {
 #[derive(sqlx::FromRow)]
 struct Observation {
     id: i64,
-    kind: String,
+    kind: Option<String>,
+    title: Option<String>,
+    content: Option<String>,
+    session_id: Option<String>,
+    project: Option<String>,
+    scope: Option<String>,
+    topic_key: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct Session {
+    id: String,
+    project: Option<String>,
+    summary: String,
+    started_at: Option<String>,
+    ended_at: Option<String>,
+}
+
+/// One engram row ready to become a saispace memory.
+struct Candidate {
+    source: String,
+    kind: MemoryKind,
     title: String,
     content: String,
     project: Option<String>,
-    scope: String,
-    topic_key: Option<String>,
-    created_at: String,
-    updated_at: String,
+    topic_key: String,
+    created_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
 }
 
 pub(crate) fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
@@ -41,80 +83,402 @@ pub(crate) fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
         })
 }
 
+fn parse_optional_time(raw: Option<&str>) -> Option<DateTime<Utc>> {
+    raw.and_then(parse_time)
+}
+
+fn kind_name(kind: MemoryKind) -> String {
+    serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Scrubs, trims and caps `text` exactly as it will be stored.
+fn clean_text(text: &str, vault_names: &[String], max_chars: usize) -> (String, usize) {
+    let (scrubbed, redactions) = scrub(text, vault_names);
+    let capped: String = scrubbed.trim().chars().take(max_chars).collect();
+    (capped.trim().to_string(), redactions)
+}
+
+async fn table_columns(source: &SqlitePool, table: &str) -> CoreResult<HashSet<String>> {
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?1)")
+        .bind(table)
+        .fetch_all(source)
+        .await?;
+    Ok(names.into_iter().collect())
+}
+
+/// `column` when the table has it, `NULL AS column` otherwise.
+fn column_or_null(columns: &HashSet<String>, column: &str, alias: &str) -> String {
+    if columns.contains(column) {
+        format!("{column} AS {alias}")
+    } else {
+        format!("NULL AS {alias}")
+    }
+}
+
+async fn read_observations(
+    source: &SqlitePool,
+    skipped: &mut Vec<String>,
+) -> CoreResult<Vec<Observation>> {
+    let columns = table_columns(source, "observations").await?;
+    if columns.is_empty() {
+        skipped.push("sin tabla observations".to_string());
+        return Ok(Vec::new());
+    }
+    if let Some(missing) = ["id", "type", "title", "content"]
+        .into_iter()
+        .find(|c| !columns.contains(*c))
+    {
+        skipped.push(format!("observations sin columna {missing}"));
+        return Ok(Vec::new());
+    }
+    let optional = [
+        "session_id",
+        "project",
+        "scope",
+        "topic_key",
+        "created_at",
+        "updated_at",
+    ]
+    .map(|c| column_or_null(&columns, c, c))
+    .join(", ");
+    let live = if columns.contains("deleted_at") {
+        "WHERE deleted_at IS NULL"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT id, type AS kind, title, content, {optional} FROM observations {live} ORDER BY id"
+    );
+    Ok(sqlx::query_as::<_, Observation>(&sql)
+        .fetch_all(source)
+        .await?)
+}
+
+async fn read_sessions(source: &SqlitePool) -> CoreResult<Vec<Session>> {
+    let columns = table_columns(source, "sessions").await?;
+    if !columns.contains("id") || !columns.contains("summary") {
+        return Ok(Vec::new());
+    }
+    let optional = ["project", "started_at", "ended_at"]
+        .map(|c| column_or_null(&columns, c, c))
+        .join(", ");
+    let sql = format!(
+        "SELECT CAST(id AS TEXT) AS id, summary, {optional} FROM sessions
+         WHERE summary IS NOT NULL AND trim(summary) <> '' ORDER BY id"
+    );
+    Ok(sqlx::query_as::<_, Session>(&sql).fetch_all(source).await?)
+}
+
+/// Sessions whose summary engram also saved as a `session_summary`
+/// observation: importing both would duplicate it.
+fn summarized_sessions(observations: &[Observation]) -> HashSet<String> {
+    observations
+        .iter()
+        .filter(|o| o.kind.as_deref() == Some("session_summary"))
+        .filter_map(|o| o.session_id.clone())
+        .collect()
+}
+
+fn observation_candidate(row: Observation) -> Candidate {
+    let global = row.scope.as_deref().is_some_and(|s| s != "project");
+    let project = if global { None } else { non_empty(row.project) };
+    let topic_key = non_empty(row.topic_key)
+        .filter(|t| !normalize_topic_key(t, "").is_empty())
+        // Stable and non-empty after topic_key normalization, so
+        // re-importing upserts instead of duplicating.
+        .unwrap_or_else(|| format!("engram-obs-{}", row.id));
+    let updated_at = parse_optional_time(row.updated_at.as_deref())
+        .or_else(|| parse_optional_time(row.created_at.as_deref()))
+        .unwrap_or_else(Utc::now);
+    Candidate {
+        source: format!("#{}", row.id),
+        kind: row
+            .kind
+            .as_deref()
+            .and_then(MemoryKind::parse)
+            .unwrap_or(MemoryKind::Note),
+        title: row.title.unwrap_or_default(),
+        content: row.content.unwrap_or_default(),
+        project,
+        topic_key,
+        created_at: parse_optional_time(row.created_at.as_deref()),
+        updated_at,
+    }
+}
+
+fn session_candidate(row: Session) -> Candidate {
+    let started = parse_optional_time(row.started_at.as_deref());
+    let updated_at = parse_optional_time(row.ended_at.as_deref())
+        .or(started)
+        .unwrap_or_else(Utc::now);
+    let project = non_empty(row.project);
+    let title = match (&project, started) {
+        (Some(p), Some(at)) => format!("Resumen de sesión: {p} · {}", at.format("%Y-%m-%d")),
+        (Some(p), None) => format!("Resumen de sesión: {p}"),
+        (None, Some(at)) => format!("Resumen de sesión · {}", at.format("%Y-%m-%d")),
+        (None, None) => "Resumen de sesión".to_string(),
+    };
+    Candidate {
+        source: format!("sesión {}", row.id),
+        kind: MemoryKind::SessionSummary,
+        title,
+        content: row.summary,
+        project,
+        topic_key: format!("engram-session-{}", row.id),
+        created_at: started,
+        updated_at,
+    }
+}
+
+fn matches_project(candidate: &Candidate, filter: Option<&str>) -> bool {
+    filter.is_none_or(|wanted| {
+        candidate
+            .project
+            .as_deref()
+            .is_some_and(|p| p.to_lowercase() == wanted.trim().to_lowercase())
+    })
+}
+
+async fn open_read_only(path: &Path) -> CoreResult<SqlitePool> {
+    if !path.is_file() {
+        return Err(CoreError::Validation(format!(
+            "no existe la base de datos de engram: {}",
+            path.display()
+        )));
+    }
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false);
+    Ok(SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?)
+}
+
+#[derive(sqlx::FromRow)]
+struct ExistingMemory {
+    project_id: Option<Uuid>,
+    kind: String,
+    title: String,
+    content: String,
+    updated_at: DateTime<Utc>,
+}
+
+/// Where a candidate lands in saispace: a registered project (matched by
+/// name, ignoring case), an orphan project name, or global (`""`).
+struct Target {
+    project_id: Option<Uuid>,
+    project_name: String,
+}
+
+impl Target {
+    fn resolve(
+        engram_project: Option<&str>,
+        projects: &HashMap<String, (Uuid, String)>,
+        orphan_names: &HashMap<String, String>,
+    ) -> Self {
+        let Some(lowered) = engram_project.map(str::to_lowercase) else {
+            return Self {
+                project_id: None,
+                project_name: String::new(),
+            };
+        };
+        if let Some((id, name)) = projects.get(&lowered) {
+            return Self {
+                project_id: Some(*id),
+                project_name: name.clone(),
+            };
+        }
+        Self {
+            project_id: None,
+            project_name: orphan_names.get(&lowered).cloned().unwrap_or(lowered),
+        }
+    }
+}
+
 impl Db {
     /// # Errors
     ///
-    /// Returns an error if the legacy database cannot be read or its rows cannot be imported.
-    pub async fn import_engram(&self, engram_db: &Path) -> CoreResult<ImportReport> {
-        let options = SqliteConnectOptions::new()
-            .filename(engram_db)
-            .read_only(true);
-        let source = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
-            .await?;
-        let rows = sqlx::query_as::<_, Observation>(
-            r"
-            SELECT id, type AS kind, title, content, project, scope, topic_key, created_at, updated_at
-            FROM observations
-            WHERE deleted_at IS NULL
-            ORDER BY id
-            ",
-        )
-        .fetch_all(&source)
-        .await?;
+    /// Returns an error if the engram database cannot be opened or read, or
+    /// saispace cannot be queried.
+    pub async fn import_engram(
+        &self,
+        engram_db: &Path,
+        options: &EngramImportOptions,
+    ) -> CoreResult<ImportReport> {
+        let mut report = ImportReport {
+            dry_run: options.dry_run,
+            ..ImportReport::default()
+        };
+        let source = open_read_only(engram_db).await?;
+        let observations = read_observations(&source, &mut report.skipped).await;
+        let sessions = read_sessions(&source).await;
         source.close().await;
 
-        let projects: HashMap<String, uuid::Uuid> = self
+        let filter = options.project.as_deref().filter(|p| !p.trim().is_empty());
+        let observations = observations?;
+        let summarized = summarized_sessions(&observations);
+        let sessions = sessions?
+            .into_iter()
+            .filter(|s| !summarized.contains(&s.id));
+        let mut candidates: Vec<Candidate> = observations
+            .into_iter()
+            .map(observation_candidate)
+            .chain(sessions.map(session_candidate))
+            .filter(|c| matches_project(c, filter))
+            .collect();
+        report.read = candidates.len();
+        // Newest first: when two rows share a topic, the latest one wins.
+        candidates.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+
+        let projects: HashMap<String, (Uuid, String)> = self
             .list_projects()
             .await?
             .into_iter()
-            .map(|p| (p.name.to_lowercase(), p.id))
+            .map(|p| (p.name.to_lowercase(), (p.id, p.name)))
             .collect();
+        let orphan_names = self.orphan_spellings(&candidates).await?;
+        let vault_names: Vec<String> = sqlx::query_scalar("SELECT name FROM secrets")
+            .fetch_all(self.pool())
+            .await?;
 
-        let mut report = ImportReport {
-            read: rows.len(),
-            ..ImportReport::default()
-        };
-        for row in rows {
-            let global = row.scope != "project";
-            let name = if global {
-                None
-            } else {
-                row.project.clone().filter(|p| !p.trim().is_empty())
-            };
-            let project_id = name
-                .as_deref()
-                .and_then(|n| projects.get(&n.to_lowercase()).copied());
-            let kind = MemoryKind::parse(&row.kind).unwrap_or(MemoryKind::Note);
-            let topic = row
-                .topic_key
-                .clone()
-                .filter(|t| !normalize_topic_key(t, name.as_deref().unwrap_or_default()).is_empty())
-                // Stable and non-empty after topic_key normalization, so
-                // re-importing upserts instead of duplicating.
-                .unwrap_or_else(|| format!("engram-obs-{}", row.id));
-            let updated = parse_time(&row.updated_at).unwrap_or_else(Utc::now);
-            let created = parse_time(&row.created_at);
-            let input = SaveMemoryInput {
-                project_id,
-                project_name: if project_id.is_some() { None } else { name },
-                kind,
-                title: row.title.chars().take(200).collect(),
-                content: row.content.chars().take(20_000).collect(),
-                topic_key: Some(topic.chars().take(120).collect()),
-            };
-            match self.save_memory_at(input, updated, created).await {
-                Ok(_) => {
-                    report.imported += 1;
-                    if project_id.is_some() {
-                        report.linked_to_projects += 1;
-                    }
-                }
-                Err(err) => report.skipped.push(format!("#{}: {err}", row.id)),
-            }
+        let mut seen = HashSet::new();
+        for candidate in candidates {
+            let target = Target::resolve(candidate.project.as_deref(), &projects, &orphan_names);
+            self.import_candidate(candidate, target, &vault_names, &mut seen, &mut report)
+                .await?;
         }
         Ok(report)
+    }
+
+    /// One spelling per unregistered engram project, ignoring case, so
+    /// `Alpha` and `alpha` land in the same orphan group on every run: the
+    /// spelling saispace already stores wins, else the smallest one.
+    async fn orphan_spellings(
+        &self,
+        candidates: &[Candidate],
+    ) -> CoreResult<HashMap<String, String>> {
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT project_name FROM memories
+             WHERE project_id IS NULL AND project_name <> '' ORDER BY project_name",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let mut spellings: HashMap<String, String> = HashMap::new();
+        for name in stored {
+            spellings.entry(name.to_lowercase()).or_insert(name);
+        }
+        let mut incoming: Vec<&str> = candidates
+            .iter()
+            .filter_map(|c| c.project.as_deref())
+            .collect();
+        incoming.sort_unstable();
+        for name in incoming {
+            spellings
+                .entry(name.to_lowercase())
+                .or_insert_with(|| name.to_string());
+        }
+        Ok(spellings)
+    }
+
+    async fn import_candidate(
+        &self,
+        candidate: Candidate,
+        Target {
+            project_id,
+            project_name,
+        }: Target,
+        vault_names: &[String],
+        seen: &mut HashSet<(String, String)>,
+        report: &mut ImportReport,
+    ) -> CoreResult<()> {
+        // Same normalization `save_memory_at` applies to the raw key, so the
+        // lookup below finds the row a previous run stored.
+        let topic_key = normalize_topic_key(&candidate.topic_key, &project_name);
+        if topic_key.is_empty() {
+            report
+                .skipped
+                .push(format!("{}: tema vacío", candidate.source));
+            return Ok(());
+        }
+        if !seen.insert((project_name.clone(), topic_key.clone())) {
+            report.skipped.push(format!(
+                "{}: versión antigua de {topic_key}",
+                candidate.source
+            ));
+            return Ok(());
+        }
+        let (title, title_redactions) =
+            clean_text(&candidate.title, vault_names, MAX_MEMORY_TITLE_CHARS);
+        let (content, content_redactions) =
+            clean_text(&candidate.content, vault_names, MAX_MEMORY_CONTENT_CHARS);
+        if title.is_empty() || content.is_empty() {
+            report
+                .skipped
+                .push(format!("{}: sin título o contenido", candidate.source));
+            return Ok(());
+        }
+
+        let existing: Option<ExistingMemory> = sqlx::query_as(
+            "SELECT project_id, kind, title, content, updated_at FROM memories
+             WHERE project_name = ?1 AND topic_key = ?2",
+        )
+        .bind(&project_name)
+        .bind(&topic_key)
+        .fetch_optional(self.pool())
+        .await?;
+        if let Some(existing) = existing {
+            if existing.project_id == project_id
+                && existing.kind == kind_name(candidate.kind)
+                && existing.title == title
+                && existing.content == content
+            {
+                report.omitted += 1;
+                return Ok(());
+            }
+            if existing.updated_at > candidate.updated_at {
+                report.skipped.push(format!(
+                    "{}: editada después en saispace, se conserva",
+                    candidate.source
+                ));
+                return Ok(());
+            }
+        }
+
+        if !report.dry_run {
+            let input = SaveMemoryInput {
+                project_id,
+                project_name: (project_id.is_none() && !project_name.is_empty())
+                    .then_some(project_name),
+                kind: candidate.kind,
+                title,
+                content,
+                topic_key: Some(candidate.topic_key),
+            };
+            if let Err(err) = self
+                .save_memory_at(input, candidate.updated_at, candidate.created_at)
+                .await
+            {
+                report.skipped.push(format!("{}: {err}", candidate.source));
+                return Ok(());
+            }
+        }
+        report.imported += 1;
+        report.redacted += title_redactions + content_redactions;
+        if project_id.is_some() {
+            report.linked_to_projects += 1;
+        }
+        Ok(())
     }
 }
 

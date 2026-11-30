@@ -1,5 +1,6 @@
 use crate::{CliError, CliResult};
 use clap::Subcommand;
+use saispace_core::db::import::EngramImportOptions;
 use saispace_core::memory_render::{
     excerpt, kind_label, render_compact_notice, render_context_within, render_memory,
 };
@@ -232,11 +233,8 @@ pub enum MemoryCommand {
         #[arg(help = "Salida en formato JSON", long)]
         json: bool,
     },
-    #[command(about = "Importa las observaciones de engram (idempotente)")]
-    ImportEngram {
-        #[arg(help = "Ruta opcional a la base de datos de engram", long)]
-        db: Option<PathBuf>,
-    },
+    #[command(about = "Importa las observaciones y sesiones de engram (idempotente, solo lectura)")]
+    ImportEngram(EngramImportArgs),
     #[command(about = "Vincula memorias huérfanas a un proyecto")]
     Link {
         project_name: String,
@@ -253,6 +251,25 @@ pub enum MemoryCommand {
     Relink,
     #[command(about = "Hook para detectar correcciones y recordar guardar lecciones en memoria")]
     Nudge,
+}
+
+#[derive(clap::Args)]
+pub struct EngramImportArgs {
+    #[arg(
+        help = "Ruta a la base de datos de engram (por defecto ~/.engram/engram.db)",
+        long = "path",
+        visible_alias = "db"
+    )]
+    path: Option<PathBuf>,
+    #[arg(
+        help = "Solo el proyecto de engram con este nombre (sin distinguir mayúsculas)",
+        long
+    )]
+    project: Option<String>,
+    #[arg(help = "Calcula el informe sin escribir nada en saispace", long)]
+    dry_run: bool,
+    #[arg(help = "Salida en formato JSON", long)]
+    json: bool,
 }
 
 fn actor() -> Actor {
@@ -1070,15 +1087,36 @@ async fn dupes(db: &Db, all: bool) -> CliResult<()> {
     Ok(())
 }
 
-async fn import_engram(db: &Db, source: Option<PathBuf>) -> CliResult<()> {
-    let source = match source {
+async fn import_engram(db: &Db, args: EngramImportArgs) -> CliResult<()> {
+    let source = match args.path {
         Some(path) => path,
         None => std::env::var_os("HOME")
             .map(|h| PathBuf::from(h).join(".engram").join("engram.db"))
             .ok_or_else(|| CliError::Usage("HOME is not set".to_string()))?,
     };
-    let report = db.import_engram(&source).await?;
-    crate::out!("{}", serde_json::to_string_pretty(&report)?);
+    let options = EngramImportOptions {
+        project: args.project,
+        dry_run: args.dry_run,
+    };
+    let report = db.import_engram(&source, &options).await?;
+    if args.json {
+        crate::out!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if report.dry_run {
+        crate::out!("simulación: no se ha escrito nada");
+    }
+    crate::out!("leídas: {}", report.read);
+    crate::out!("importadas: {}", report.imported);
+    crate::out!("omitidas: {} (sin cambios)", report.omitted);
+    crate::out!("redactadas: {} (secretos)", report.redacted);
+    crate::out!("vinculadas a proyectos: {}", report.linked_to_projects);
+    if !report.skipped.is_empty() {
+        crate::out!("descartadas: {}", report.skipped.len());
+        for reason in &report.skipped {
+            crate::out!("  {reason}");
+        }
+    }
     Ok(())
 }
 
@@ -1245,7 +1283,7 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             all,
             json,
         } => tidy(&db, apply, days, all, json).await?,
-        MemoryCommand::ImportEngram { db: source } => import_engram(&db, source).await?,
+        MemoryCommand::ImportEngram(args) => import_engram(&db, args).await?,
         MemoryCommand::Orphans => list_orphans(&db).await?,
         MemoryCommand::Link { project_name, path } => {
             link_orphans(&db, &project_name, path).await?;
