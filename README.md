@@ -201,6 +201,10 @@ Agents save a lesson when it happens: a user correction becomes a `preference`; 
 
 A lesson comes back on its own through triggers: a stable piece of an error message (`--trigger "<error text>"`), or `env:<host>` for lessons about a specific host. `sai setup claude` installs the Claude Code hooks; the OpenCode plugin does the same for OpenCode.
 
+## Acknowledgements
+
+Inspired by [Engram](https://github.com/Gentleman-Programming/engram), the persistent memory system for AI coding agents. `sai import engram` brings an existing Engram database over.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

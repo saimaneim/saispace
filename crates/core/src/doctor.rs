@@ -150,13 +150,15 @@ pub async fn run(
 const MAX_CONFLICTS_COUNTED: usize = 100;
 
 /// Contradicting memories in the current project (all of them outside one).
+/// Informational: they need a human decision, so they never make the
+/// report unhealthy.
 async fn conflicts_check(db: &Db, project_id: Option<uuid::Uuid>) -> Check {
     let scope = project_id.map_or(MemoryScope::All, MemoryScope::Project);
     match db.memory_conflicts(scope, MAX_CONFLICTS_COUNTED).await {
         Ok(found) if found.is_empty() => check("conflictos de memoria", true, "ninguno"),
         Ok(found) => check(
             "conflictos de memoria",
-            false,
+            true,
             format!(
                 "{} pares se contradicen: revísalos con sai memory tidy",
                 found.len()
