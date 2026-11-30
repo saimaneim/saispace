@@ -161,4 +161,5 @@ jobs:
         with:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
-      - run: bun scripts/docs-sync.ts --base origin/${{ github.base_ref }} --annotate
+      # The checkout is the PR merged into its base: the first parent is the base the PR was tested against.
+      - run: bun scripts/docs-sync.ts --base "$(git rev-parse HEAD^1)" --annotate

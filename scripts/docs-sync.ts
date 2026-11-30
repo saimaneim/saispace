@@ -30,6 +30,16 @@ function git(...params: string[]): string {
   return result.status === 0 ? result.stdout.trim() : "";
 }
 
+/** Like `git`, but a failure stops the script: a bad ref must not look like "no changes". */
+function gitOrDie(...params: string[]): string {
+  const result = spawnSync("git", params, { encoding: "utf8" });
+  if (result.status !== 0) {
+    console.error(`docs-sync: git ${params.join(" ")} failed: ${result.stderr.trim()}`);
+    process.exit(2);
+  }
+  return result.stdout.trim();
+}
+
 const base =
   option("--base") ||
   git("merge-base", "HEAD", "origin/main") ||
@@ -39,8 +49,10 @@ if (!base) {
   process.exit(0);
 }
 
-const changed = git("diff", "--name-only", `${base}..HEAD`).split("\n").filter(Boolean);
-const messages = git("log", "--format=%B", `${base}..HEAD`);
+const changed = gitOrDie("diff", "--name-only", `${base}..HEAD`).split("\n").filter(Boolean);
+const messages = gitOrDie("log", "--format=%B", `${base}..HEAD`);
+// Tasks are per branch: a push from another branch must not close this one's reminder.
+const branch = git("branch", "--show-current");
 const acknowledged = /^Docs:\s*ok\s*$/im.test(messages);
 
 const map = Bun.TOML.parse(readFileSync(".agents/docs-map.toml", "utf8")) as { couple: Couple[] };
@@ -56,7 +68,7 @@ const gaps: Gap[] = [];
 const satisfied: string[] = [];
 for (const couple of map.couple) {
   const touched = changed.filter((file) => matches(couple.when, file));
-  const title = `Docs: review ${couple.update.join(", ")} after changes to ${couple.name}`;
+  const title = `Docs: review ${couple.update.join(", ")} after changes to ${couple.name}${branch ? ` [${branch}]` : ""}`;
   if (touched.length === 0 || acknowledged || changed.some((file) => matches(couple.update, file))) {
     satisfied.push(title);
   } else {
@@ -74,24 +86,29 @@ if (gaps.length === 0) console.log("docs-sync: docs are in step with the code");
 
 if (flag("--task") && !process.env.CI) {
   const sai = existsSync("target/debug/sai") ? "target/debug/sai" : "sai";
+  // `sai plan` fails in a project that is not registered yet: no open tasks then,
+  // and creating the first one registers it.
   const plan = spawnSync(sai, ["plan"], { encoding: "utf8" });
-  if (plan.status === 0) {
-    const open = (title: string) => {
-      const line = plan.stdout.split("\n").find((l) => l.includes("[todo]") && l.includes(title));
-      return line?.trim().split(/\s+/)[1];
-    };
-    for (const gap of gaps) {
-      if (!open(gap.title)) {
-        spawnSync(sai, ["plan", "task", gap.title], { encoding: "utf8" });
-        console.log(`docs-sync: task added: ${gap.title}`);
-      }
+  const planText = plan.status === 0 ? plan.stdout : "";
+  const open = (title: string) => {
+    const line = planText.split("\n").find((l) => l.includes("[todo]") && l.includes(title));
+    return line?.trim().split(/\s+/)[1];
+  };
+  for (const gap of gaps) {
+    if (!open(gap.title)) {
+      const added = spawnSync(sai, ["plan", "task", gap.title], { encoding: "utf8" });
+      console.log(
+        added.status === 0
+          ? `docs-sync: task added: ${gap.title}`
+          : `docs-sync: could not add the task (${added.stderr.trim()})`,
+      );
     }
-    for (const title of satisfied) {
-      const id = open(title);
-      if (id) {
-        spawnSync(sai, ["plan", "done", id], { encoding: "utf8" });
-        console.log(`docs-sync: task closed: ${title}`);
-      }
+  }
+  for (const title of satisfied) {
+    const id = open(title);
+    if (id) {
+      spawnSync(sai, ["plan", "done", id], { encoding: "utf8" });
+      console.log(`docs-sync: task closed: ${title}`);
     }
   }
 }
