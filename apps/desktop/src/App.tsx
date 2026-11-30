@@ -69,8 +69,12 @@ export function App() {
   // Activity events can fire several refreshes at once: only the newest one
   // may write state, or a slow older response would roll the UI back.
   const refreshSeq = useRef(0);
+  // A drop saves in several steps, each one firing a refresh; showing those
+  // half-saved states makes the sidebar jump, so refreshes wait for the drop.
+  const movesInFlight = useRef(0);
   const refreshAll = useCallback(async () => {
     const seq = ++refreshSeq.current;
+    if (movesInFlight.current > 0) return;
     try {
       const [list, events] = await Promise.all([api.listProjects(), api.listActivity(60)]);
       const taskLists = await Promise.all(list.map((p) => api.listTasks(p.id)));
@@ -97,6 +101,8 @@ export function App() {
       const current = projectsRef.current.find((p) => p.id === id);
       const pinChanged = current?.pinned !== pinned;
       const statusChanged = current?.status !== status;
+      movesInFlight.current += 1;
+      refreshSeq.current += 1;
       setProjects((prev) => {
         const byId = new Map(prev.map((p) => [p.id, p.id === id ? { ...p, pinned, status } : p]));
         const ordered = ids.flatMap((pid) => byId.get(pid) ?? []);
@@ -108,7 +114,9 @@ export function App() {
         await api.reorderProjects(ids);
       } catch (err) {
         reportError(err);
-        refreshAll();
+      } finally {
+        movesInFlight.current -= 1;
+        if (movesInFlight.current === 0) refreshAll();
       }
     },
     [reportError, refreshAll],
