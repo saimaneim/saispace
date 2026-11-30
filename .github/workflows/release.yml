@@ -152,3 +152,32 @@ jobs:
           files: |
             dist/*
             install.sh
+
+  formula:
+    # Keeps Formula/saispace.rb on main in step with the latest release, so
+    # `brew install saimaneim/saispace/saispace` installs it. The formula
+    # asset was built from the release archives by `publish`.
+    needs: [version, publish]
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Update the formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh release download "$TAG" --pattern saispace.rb --output Formula/saispace.rb --clobber
+          if git diff --quiet -- Formula/saispace.rb; then
+            echo "Formula already at $TAG"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/saispace.rb
+          git commit -m "chore(formula): saispace $TAG"
+          git pull --rebase origin main
+          git push origin HEAD:main
