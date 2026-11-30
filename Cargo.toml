@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/mcp", "crates/rules", "crates/cli", "crates/tui", "apps/desktop/src-tauri"]
+# Plain `cargo build/test/clippy` skip the Tauri app, the slowest crate to
+# build; `--workspace` (or `-p saispace-desktop`) still includes it.
+default-members = ["crates/core", "crates/mcp", "crates/rules", "crates/cli", "crates/tui"]
 
 [workspace.package]
 license = "MIT"
@@ -26,3 +29,11 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 unused_async = "allow"
 unused_async_trait_impl = "allow"
+
+# Line tables keep file:line in backtraces at a fraction of full debug info,
+# which is what slows linking; dependencies need none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

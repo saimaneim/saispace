@@ -9,7 +9,41 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Fresh builds every run: incremental state and debug info only cost time.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+
 jobs:
+  changes:
+    # Which parts changed, so untouched ones skip their jobs. Pushes to main
+    # run everything.
+    runs-on: ubuntu-latest
+    outputs:
+      tauri: ${{ steps.filter.outputs.tauri }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      plugins: ${{ steps.filter.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            tauri:
+              - '.github/workflows/ci.yml'
+              - 'apps/desktop/src-tauri/**'
+              - 'crates/core/**'
+              - 'Cargo.lock'
+              - 'Cargo.toml'
+            frontend:
+              - '.github/workflows/ci.yml'
+              - 'apps/desktop/*'
+              - 'apps/desktop/!(src-tauri)/**'
+            plugins:
+              - '.github/workflows/ci.yml'
+              - 'integrations/**'
+
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -22,20 +56,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Linux system deps (Tauri)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
+        if: runner.os == 'Linux'
         run: cargo fmt --all --check
+      # Default members: everything but the Tauri app (job `tauri`).
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: runner.os == 'Linux'
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --locked
       - uses: oven-sh/setup-bun@v2
         if: runner.os == 'Linux'
       - name: Smoke test
@@ -47,8 +79,34 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo run -q --locked -p saispace-cli --bin sai -- bench --compare
 
+  tauri:
+    name: Desktop app (Rust)
+    needs: changes
+    if: needs.changes.outputs.tauri == 'true' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Linux system deps (Tauri)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        run: cargo clippy -p saispace-desktop --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test -p saispace-desktop --locked
+
   desktop:
     name: Desktop frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true' || github.event_name == 'push'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -73,6 +131,8 @@ jobs:
     # One entry per host integration under integrations/ (Claude needs none:
     # `sai setup claude` writes plain hooks).
     name: Plugin (${{ matrix.plugin }})
+    needs: changes
+    if: needs.changes.outputs.plugins == 'true' || github.event_name == 'push'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
