@@ -131,6 +131,19 @@ fn is_release_tag(tag: &str) -> bool {
     })
 }
 
+fn desktop_binary_name(exe: &std::path::Path) -> Result<&'static str, CoreError> {
+    match exe.file_name().and_then(|name| name.to_str()) {
+        Some("saispace") => Ok("saispace"),
+        Some("saispace-desktop") => Ok("saispace-desktop"),
+        Some(other) => Err(CoreError::Validation(format!(
+            "self-update expects binary `saispace` or `saispace-desktop`, got `{other}`"
+        ))),
+        None => Err(CoreError::Validation(
+            "cannot determine the app executable name".to_string(),
+        )),
+    }
+}
+
 async fn run_installer(tag: &str) -> CommandResult<()> {
     if cfg!(windows) {
         return Err(CoreError::Validation(format!(
@@ -141,7 +154,9 @@ async fn run_installer(tag: &str) -> CommandResult<()> {
     if !is_release_tag(tag) {
         return Err(CoreError::Validation(format!("invalid release tag: {tag}")).into());
     }
-    let bin_dir = std::env::current_exe()?
+    let exe = std::env::current_exe()?;
+    let desktop_bin = desktop_binary_name(&exe)?;
+    let bin_dir = exe
         .parent()
         .map(std::path::Path::to_path_buf)
         .ok_or_else(|| {
@@ -158,6 +173,7 @@ async fn run_installer(tag: &str) -> CommandResult<()> {
         ])
         .env("SAISPACE_VERSION", tag)
         .env("SAISPACE_BIN_DIR", &bin_dir)
+        .env("SAISPACE_DESKTOP_BIN", desktop_bin)
         .output()
         .await?;
     if !output.status.success() {
@@ -169,7 +185,21 @@ async fn run_installer(tag: &str) -> CommandResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_newer, is_release_tag};
+    use super::{desktop_binary_name, is_newer, is_release_tag};
+    use std::path::Path;
+
+    #[test]
+    fn resolves_supported_desktop_executable_names() {
+        assert_eq!(
+            desktop_binary_name(Path::new("/home/u/.local/bin/saispace")).ok(),
+            Some("saispace")
+        );
+        assert_eq!(
+            desktop_binary_name(Path::new("/tmp/saispace-desktop")).ok(),
+            Some("saispace-desktop")
+        );
+        assert!(desktop_binary_name(Path::new("/tmp/custom-launcher")).is_err());
+    }
 
     #[test]
     fn only_plain_release_tags_reach_the_installer() {

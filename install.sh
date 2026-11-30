@@ -8,6 +8,11 @@ set -eu
 repo="saimaneim/saispace"
 bin_dir="${SAISPACE_BIN_DIR:-$HOME/.local/bin}"
 version="${SAISPACE_VERSION:-}"
+desktop_bin="${SAISPACE_DESKTOP_BIN:-saispace}"
+case "$desktop_bin" in
+  saispace|saispace-desktop) ;;
+  *) echo "Unsupported desktop binary name: $desktop_bin" >&2; exit 1 ;;
+esac
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) target=linux-x64 ;;
@@ -45,8 +50,10 @@ tar -xzf "$tmp/$archive" -C "$tmp"
 staged=""
 for bin in sai saispace-mcp saispace; do
   [ -f "$tmp/$bin" ] || continue
-  install -m 755 "$tmp/$bin" "$bin_dir/.$bin.new.$$"
-  staged="$staged $bin"
+  dest="$bin"
+  [ "$bin" = "saispace" ] && dest="$desktop_bin"
+  install -m 755 "$tmp/$bin" "$bin_dir/.$dest.new.$$"
+  staged="$staged $dest"
 done
 for bin in $staged; do
   mv -f "$bin_dir/.$bin.new.$$" "$bin_dir/$bin"
