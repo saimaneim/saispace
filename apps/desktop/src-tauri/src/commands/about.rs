@@ -5,6 +5,7 @@ use saispace_core::CoreError;
 use saispace_core::doctor::{self, Check};
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const REPO: &str = "saimaneim/saispace";
@@ -96,6 +97,20 @@ fn is_newer(tag: &str, installed: &str) -> bool {
 /// Returns an error if `sai` is missing or the update fails.
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle) -> CommandResult<()> {
+    if UPDATING.swap(true, Ordering::SeqCst) {
+        return Err(CoreError::Validation("ya hay una actualización en curso".to_string()).into());
+    }
+    let result = run_sai_update().await;
+    UPDATING.store(false, Ordering::SeqCst);
+    result?;
+    app.restart();
+}
+
+/// One `sai update` at a time: `install.sh` stages each binary under a fixed
+/// temporary name, so two runs would race on it.
+static UPDATING: AtomicBool = AtomicBool::new(false);
+
+async fn run_sai_update() -> CommandResult<()> {
     let sai = std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name(format!("sai{}", std::env::consts::EXE_SUFFIX)))
@@ -110,7 +125,7 @@ pub async fn install_update(app: tauri::AppHandle) -> CommandResult<()> {
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(CoreError::Validation(message).into());
     }
-    app.restart();
+    Ok(())
 }
 
 #[cfg(test)]

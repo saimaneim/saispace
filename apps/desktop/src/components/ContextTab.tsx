@@ -216,6 +216,7 @@ Contexto y directrices principales de este proyecto.
 
 export function ContextTab({ project }: ContextTabProps) {
   const [files, setFiles] = useState<ContextFile[]>(() => cached.contextFiles(project.id) ?? []);
+  const [filesFresh, setFilesFresh] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [content, setContent] = useState("");
   const [savedContent, setSavedContent] = useState("");
@@ -237,6 +238,8 @@ export function ContextTab({ project }: ContextTabProps) {
       setFiles(list);
     } catch {
       setFiles([]);
+    } finally {
+      setFilesFresh(true);
     }
   }, [project.id]);
 
@@ -278,6 +281,12 @@ export function ContextTab({ project }: ContextTabProps) {
       others[0]?.path
     );
   }, [files]);
+
+  // A file picked from the cached list may be gone from the fresh one.
+  useEffect(() => {
+    const vanished = selectedKey !== null && !files.some((f) => f.path === selectedKey);
+    if (filesFresh && vanished && content === savedContent) setSelectedKey(null);
+  }, [filesFresh, files, selectedKey, content, savedContent]);
 
   useEffect(() => {
     if (selectedKey === null && defaultKey) {

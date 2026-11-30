@@ -70,6 +70,15 @@ const CACHED_READS = new Set([
 ]);
 const readCache = new Map<string, unknown>();
 const inflight = new Map<string, Promise<unknown>>();
+const WRITES =
+  /^(create|update|delete|set|reorder|goal|write|upsert|link|sync|decide|revoke|install)_/;
+/** Bumped by every write: reads started before it never reach the cache. */
+let writeEpoch = 0;
+
+function afterWrite() {
+  writeEpoch += 1;
+  inflight.clear();
+}
 
 function cacheKey(cmd: string, args?: Record<string, unknown>) {
   return `${cmd}:${JSON.stringify(args ?? {})}`;
@@ -84,12 +93,15 @@ function cachedInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   const key = cacheKey(cmd, args);
   const pending = inflight.get(key);
   if (pending) return pending as Promise<T>;
+  const epoch = writeEpoch;
   const request = invoke<T>(cmd, args)
     .then((value) => {
-      readCache.set(key, value);
+      if (epoch === writeEpoch) readCache.set(key, value);
       return value;
     })
-    .finally(() => inflight.delete(key));
+    .finally(() => {
+      if (inflight.get(key) === request) inflight.delete(key);
+    });
   inflight.set(key, request);
   return request;
 }
@@ -100,7 +112,10 @@ async function invokeOrFallback<T>(
   fallback?: T,
 ): Promise<T> {
   if (isTauri()) {
-    return CACHED_READS.has(cmd) ? cachedInvoke<T>(cmd, args) : invoke<T>(cmd, args);
+    if (CACHED_READS.has(cmd)) return cachedInvoke<T>(cmd, args);
+    if (!WRITES.test(cmd)) return invoke<T>(cmd, args);
+    afterWrite();
+    return invoke<T>(cmd, args).finally(afterWrite);
   }
   if (fallback !== undefined) {
     return fallback;
@@ -283,7 +298,11 @@ export const api = {
     if (!isTauri()) {
       return () => {};
     }
-    return listen("saispace:activity", () => callback());
+    // An agent or the CLI wrote to the database: drop reads begun before it.
+    return listen("saispace:activity", () => {
+      afterWrite();
+      callback();
+    });
   },
 };
 

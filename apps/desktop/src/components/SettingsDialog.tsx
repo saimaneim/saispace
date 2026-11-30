@@ -47,18 +47,25 @@ export function SettingsDialog({
 }) {
   const [section, setSection] = useState<SectionId>("appearance");
   const [about, setAbout] = useState<About | null>(null);
+  const [aboutError, setAboutError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!open) return;
     let alive = true;
+    setAboutError(null);
     api
       .about()
       .then((info) => alive && setAbout(info))
-      .catch(() => alive && setAbout(null));
+      .catch((err: unknown) => {
+        if (alive) setAboutError((err as { message?: string })?.message ?? String(err));
+      });
     return () => {
       alive = false;
     };
-  }, [open]);
+  }, [open, attempt]);
+
+  const retry = () => setAttempt((n) => n + 1);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -90,8 +97,14 @@ export function SettingsDialog({
         </nav>
         <div className="min-w-0 overflow-y-auto overscroll-contain p-6">
           {section === "appearance" && <AppearanceSection />}
-          {section === "status" && <StatusSection about={about} />}
-          {section === "about" && <AboutSection about={about} />}
+          {section !== "appearance" && !about && aboutError ? (
+            <LoadError message={aboutError} onRetry={retry} />
+          ) : (
+            <>
+              {section === "status" && <StatusSection about={about} />}
+              {section === "about" && <AboutSection about={about} />}
+            </>
+          )}
         </div>
       </DialogContent>
     </Dialog>
@@ -375,6 +388,21 @@ function LinkButton({ href, children }: { href: string; children: ReactNode }) {
       {children}
       <ExternalLink className="h-3.5 w-3.5" />
     </button>
+  );
+}
+
+function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="flex h-40 flex-col items-center justify-center gap-3 text-center">
+      <p className="text-status-amber text-sm break-words">{message}</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="bg-obsidian text-mist hover:text-paper hover:bg-graphite focus-visible:ring-accent/40 h-8 rounded-md px-3 text-sm transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
+      >
+        Reintentar
+      </button>
+    </div>
   );
 }
 
