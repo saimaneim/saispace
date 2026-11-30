@@ -29,29 +29,43 @@ export function getLocale(): string {
   return current === "es" ? "es-ES" : "en-GB";
 }
 
-/** Switches the language for the code that runs from now on. */
-export function applyLang(next: Lang): void {
+/**
+ * Switches the language for the code that runs from now on. Returns whether
+ * the choice was saved: without that, a reload would bring the old language
+ * back.
+ */
+export function applyLang(next: Lang): boolean {
   current = next;
+  let saved = true;
   try {
     localStorage.setItem(STORAGE_KEY, next);
   } catch {
-    // Not persisted: the choice lasts until the page reloads.
+    saved = false;
   }
   try {
     document.documentElement.lang = next;
   } catch {
     // No document (tests).
   }
+  return saved;
 }
 
-/** Saves the language and reloads the window so every screen picks it up. */
-export function setLang(next: Lang): void {
-  applyLang(next);
+/**
+ * Saves the language and reloads the window so every screen picks it up. When
+ * the choice cannot be saved nothing changes: no reload, no lost edits.
+ */
+export function setLang(next: Lang): boolean {
+  const previous = current;
+  if (!applyLang(next)) {
+    applyLang(previous);
+    return false;
+  }
   try {
     window.location.reload();
   } catch {
     // No reload in tests.
   }
+  return true;
 }
 
 /** `t("Add {name}", { name })`: the text in the current language. */

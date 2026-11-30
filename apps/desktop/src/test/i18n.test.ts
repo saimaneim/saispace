@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ES } from "../lib/es";
-import { applyLang, getLang, getLocale, plural, t } from "../lib/i18n";
+import { applyLang, getLang, getLocale, plural, setLang, t } from "../lib/i18n";
 
 afterEach(() => applyLang("es"));
 
@@ -29,6 +29,20 @@ describe("t()", () => {
     expect(plural(3, "{n} lookup", "{n} lookups")).toBe("3 lookups");
     applyLang("es");
     expect(plural(3, "{n} lookup", "{n} lookups")).toBe("3 consultas");
+  });
+
+  it("keeps the language when it cannot be saved", () => {
+    applyLang("en");
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => {
+      throw new Error("storage blocked");
+    };
+    try {
+      expect(setLang("es")).toBe(false);
+      expect(getLang()).toBe("en");
+    } finally {
+      Storage.prototype.setItem = original;
+    }
   });
 
   it("remembers the language", () => {

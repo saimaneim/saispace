@@ -376,15 +376,17 @@ export function ContextTab({ project }: ContextTabProps) {
   const handleCreateAgentsMd = async () => {
     setIsSaving(true);
     setErrorMessage(null);
+    // One text for the file and for the editor, whatever happens meanwhile.
+    const template = minimalAgentsTemplate();
     try {
-      await api.writeContextFile(project.id, "AGENTS.md", minimalAgentsTemplate());
+      await api.writeContextFile(project.id, "AGENTS.md", template);
       await loadFiles();
       loadSeq.current++;
       setLoadFailed(false);
       setSelectedKey("AGENTS.md");
       setIsPreview(true);
-      setContent(minimalAgentsTemplate());
-      setSavedContent(minimalAgentsTemplate());
+      setContent(template);
+      setSavedContent(template);
     } catch (err) {
       setErrorMessage(formatError(err));
     } finally {
