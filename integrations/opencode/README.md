@@ -28,6 +28,6 @@ Every finished tool call (`session.tool.success` / `session.tool.failed`) is sen
 sai setup opencode
 ```
 
-It copies the plugin bundled in `sai` to `~/.config/opencode/plugins/saispace.ts` and its module to `~/.config/opencode/saispace-plugin/`. Run it again after updating `sai`; `--uninstall` removes it. An old link to the repo is replaced.
+It copies the plugin bundled in `sai` to `~/.config/opencode/plugins/saispace.ts` and its module to `~/.config/opencode/saispace-plugin/`. Run it again after upgrading `sai`; `--uninstall` removes it. An old link to the repo is replaced.
 
 Restart OpenCode (or its background service) so it loads the plugin.

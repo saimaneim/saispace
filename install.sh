@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs `sai`, `saispace-mcp` and the desktop app (`saispace`) from the
-# latest GitHub release (Linux and macOS). `sai update` runs it again. Checks the archive against SHA256SUMS before installing.
+# latest GitHub release (Linux and macOS). `sai upgrade` runs it again. Checks the archive against SHA256SUMS before installing.
 #   curl -fsSL https://github.com/saimaneim/saispace/releases/latest/download/install.sh | sh
 # Options: SAISPACE_VERSION=v0.1.0  SAISPACE_BIN_DIR=$HOME/.local/bin
 set -eu
@@ -52,7 +52,7 @@ mkdir -p "$bin_dir"
 tar -xzf "$tmp/$archive" -C "$tmp"
 # Every binary is staged first under a name unique to this run, then each is
 # renamed over the old one: a running copy (the app, the MCP server or
-# `sai update` itself) keeps working, two runs never share a staging file and
+# `sai upgrade` itself) keeps working, two runs never share a staging file and
 # a failed copy leaves the old set in place.
 staged=""
 for bin in sai saispace-mcp saispace; do
@@ -65,5 +65,7 @@ done
 for bin in $staged; do
   mv -f "$bin_dir/.$bin.new.$$" "$bin_dir/$bin"
 done
-echo "Installed $version in $bin_dir. Next: sai setup <agent> and sai doctor. To update: sai update"
-case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Add $bin_dir to your PATH" ;; esac
+if [ "${SAISPACE_QUIET:-0}" != "1" ]; then
+  echo "Installed $version in $bin_dir. Next: sai setup <agent> and sai doctor. To upgrade: sai upgrade"
+  case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Add $bin_dir to your PATH" ;; esac
+fi

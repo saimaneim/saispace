@@ -1424,3 +1424,20 @@ fn import_claude_mem_cli_supports_dry_run_env_dir_and_idempotency() {
         .collect();
     assert!(titles.contains(&"CLI import works"), "{titles:?}");
 }
+
+#[test]
+fn upgrade_command_and_update_alias_expose_help() {
+    let sb = Sandbox::new("upgrade-help");
+    let repo = sb.repo();
+
+    let help = sb.sai(&repo, &["--help"]);
+    assert!(help.status.success());
+    let top = stdout(&help);
+    assert!(top.contains("upgrade"), "{top}");
+
+    for sub in ["upgrade", "update"] {
+        let out = sb.sai(&repo, &[sub, "--help"]);
+        assert!(out.status.success(), "{sub}");
+        assert!(stdout(&out).contains("--check"), "{sub}");
+    }
+}
