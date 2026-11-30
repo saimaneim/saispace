@@ -5,6 +5,13 @@ members = ["crates/core", "crates/mcp", "crates/rules", "crates/cli", "crates/tu
 [workspace.package]
 license = "MIT"
 version = "0.1.0"
+edition = "2024"
+description = "Local-first memory, plan and project context shared by coding agents"
+repository = "https://github.com/saimaneim/saispace"
+homepage = "https://github.com/saimaneim/saispace"
+readme = "README.md"
+keywords = ["ai", "agents", "mcp", "memory", "cli"]
+categories = ["command-line-utilities", "development-tools", "database"]
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
