@@ -140,20 +140,30 @@ fn is_marker(word: &str) -> bool {
     NEGATIVE_MARKERS.contains(&word) || POSITIVE_MARKERS.contains(&word)
 }
 
-/// The first marker sets the stance: "Usar bun, no npm" is a positive rule.
+/// Positive markers that a following negation turns around ("must not").
+const MODAL_MARKERS: &[&str] = &["must", "debe", "deben"];
+
+/// The first marker sets the stance: "Usar bun, no npm" is a positive rule,
+/// but "Must not use biome" is a prohibition.
 fn polarity_of(words: impl IntoIterator<Item = String>) -> Polarity {
-    words
-        .into_iter()
-        .find_map(|w| {
-            if NEGATIVE_MARKERS.contains(&w.as_str()) {
-                Some(Polarity::Negative)
-            } else if POSITIVE_MARKERS.contains(&w.as_str()) {
-                Some(Polarity::Positive)
+    let mut words = words.into_iter().peekable();
+    while let Some(w) = words.next() {
+        if NEGATIVE_MARKERS.contains(&w.as_str()) {
+            return Polarity::Negative;
+        }
+        if POSITIVE_MARKERS.contains(&w.as_str()) {
+            let negated = MODAL_MARKERS.contains(&w.as_str())
+                && words
+                    .peek()
+                    .is_some_and(|next| NEGATIVE_MARKERS.contains(&next.as_str()));
+            return if negated {
+                Polarity::Negative
             } else {
-                None
-            }
-        })
-        .unwrap_or(Polarity::Neutral)
+                Polarity::Positive
+            };
+        }
+    }
+    Polarity::Neutral
 }
 
 fn memory_polarity(title: &str, snippet: &str) -> Polarity {
@@ -237,6 +247,28 @@ struct Found {
     reason: ConflictReason,
 }
 
+/// Pairs of one bucket worth comparing. In an oversized bucket only a "do"
+/// against a "don't" is: content there is too generic to compare, but tidy
+/// must still never merge a rule with its opposite.
+fn candidate_pairs(members: &[usize], polarity: &[Polarity]) -> Vec<(usize, usize)> {
+    if members.len() <= MAX_BUCKET {
+        return members
+            .iter()
+            .enumerate()
+            .flat_map(|(pos, &i)| members[pos + 1..].iter().map(move |&j| (i, j)))
+            .collect();
+    }
+    let of = |wanted: Polarity| {
+        members
+            .iter()
+            .copied()
+            .filter(move |&k| polarity[k] == wanted)
+    };
+    of(Polarity::Positive)
+        .flat_map(|i| of(Polarity::Negative).map(move |j| (i, j)))
+        .collect()
+}
+
 fn find_conflicts(rows: &[ConflictRow]) -> Vec<Found> {
     let polarity: Vec<Polarity> = rows
         .iter()
@@ -256,51 +288,45 @@ fn find_conflicts(rows: &[ConflictRow]) -> Vec<Found> {
     let mut seen = HashSet::new();
     let mut found = Vec::new();
     for ((_, basis), members) in &buckets {
-        if members.len() < 2 || members.len() > MAX_BUCKET {
-            continue;
-        }
-        for (pos, &i) in members.iter().enumerate() {
-            for &j in &members[pos + 1..] {
-                let key = (i.min(j), i.max(j));
-                if seen.contains(&key) {
+        for (i, j) in candidate_pairs(members, &polarity) {
+            let key = (i.min(j), i.max(j));
+            if seen.contains(&key) {
+                continue;
+            }
+            let opposite = matches!(
+                (polarity[i], polarity[j]),
+                (Polarity::Positive, Polarity::Negative) | (Polarity::Negative, Polarity::Positive)
+            );
+            let reason = if opposite {
+                ConflictReason::OppositePolarity
+            } else if matches!(basis, Basis::Topic(_)) {
+                let mut words = |k: usize| {
+                    tokens
+                        .entry(k)
+                        .or_insert_with(|| memory_tokens(&rows[k].title, &rows[k].snippet))
+                        .clone()
+                };
+                let (wi, wj) = (words(i), words(j));
+                if word_overlap(&wi, &wj) >= MAX_DIVERGENT_OVERLAP {
                     continue;
                 }
-                let opposite = matches!(
-                    (polarity[i], polarity[j]),
-                    (Polarity::Positive, Polarity::Negative)
-                        | (Polarity::Negative, Polarity::Positive)
-                );
-                let reason = if opposite {
-                    ConflictReason::OppositePolarity
-                } else if matches!(basis, Basis::Topic(_)) {
-                    let mut words = |k: usize| {
-                        tokens
-                            .entry(k)
-                            .or_insert_with(|| memory_tokens(&rows[k].title, &rows[k].snippet))
-                            .clone()
-                    };
-                    let (wi, wj) = (words(i), words(j));
-                    if word_overlap(&wi, &wj) >= MAX_DIVERGENT_OVERLAP {
-                        continue;
-                    }
-                    ConflictReason::DivergentContent
-                } else {
-                    continue;
-                };
-                seen.insert(key);
-                let (newer, older) = if (rows[i].updated_at, rows[i].created_at, rows[i].id)
-                    >= (rows[j].updated_at, rows[j].created_at, rows[j].id)
-                {
-                    (i, j)
-                } else {
-                    (j, i)
-                };
-                found.push(Found {
-                    newer,
-                    older,
-                    reason,
-                });
-            }
+                ConflictReason::DivergentContent
+            } else {
+                continue;
+            };
+            seen.insert(key);
+            let (newer, older) = if (rows[i].updated_at, rows[i].created_at, rows[i].id)
+                >= (rows[j].updated_at, rows[j].created_at, rows[j].id)
+            {
+                (i, j)
+            } else {
+                (j, i)
+            };
+            found.push(Found {
+                newer,
+                older,
+                reason,
+            });
         }
     }
     found.sort_by(|x, y| {
@@ -400,7 +426,12 @@ impl Db {
                 )));
             }
         }
-        if kept.project_id != dropped.project_id || kept.project_name != dropped.project_name {
+        let same_project = match (kept.project_id, dropped.project_id) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => kept.project_name == dropped.project_name,
+            _ => false,
+        };
+        if !same_project {
             return Err(CoreError::Validation(
                 "only memories of the same project can conflict".to_string(),
             ));
@@ -471,6 +502,11 @@ mod tests {
             Polarity::Positive
         );
         assert_eq!(memory_polarity("Usar bun, no npm", ""), Polarity::Positive);
+        assert_eq!(memory_polarity("Must use biome", ""), Polarity::Positive);
+        assert_eq!(
+            memory_polarity("Must not use biome", ""),
+            Polarity::Negative
+        );
         assert_eq!(
             memory_polarity("Formateo", "Lo probamos y no funcionó"),
             Polarity::Neutral

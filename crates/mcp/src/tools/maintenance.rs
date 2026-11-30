@@ -5,12 +5,14 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{tool, tool_router};
 use saispace_core::db::memory_tidy::{TidyPlan, TidyResult};
 use saispace_core::models::{Memory, MemoryScope, TimelineDay, TimelineItem, TimelineKind};
-use saispace_core::{KEEP_SESSIONS, short_id};
+use saispace_core::{ConflictReason, KEEP_SESSIONS, short_id};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_TIMELINE_DAYS: i64 = 14;
 const DEFAULT_STALE_DAYS: i64 = 60;
+/// Longest timeline asked for; larger values would overflow date math.
+const MAX_TIMELINE_DAYS: i64 = 36_500;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MemoryTimelineParams {
@@ -49,7 +51,8 @@ fn timeline_line(item: &TimelineItem) -> String {
 }
 
 fn recent_days(days: Vec<TimelineDay>, limit: i64) -> Vec<TimelineDayView> {
-    let since = chrono::Local::now().date_naive() - chrono::Duration::days(limit.max(1) - 1);
+    let since = chrono::Local::now().date_naive()
+        - chrono::Duration::days(limit.clamp(1, MAX_TIMELINE_DAYS) - 1);
     days.into_iter()
         .filter(|day| day.date >= since)
         .map(|day| TimelineDayView {
@@ -70,6 +73,14 @@ struct OrphanView {
     project: String,
 }
 
+#[derive(Debug, Serialize)]
+struct ConflictView {
+    /// The newer of the two.
+    a: String,
+    b: String,
+    reason: ConflictReason,
+}
+
 /// The tidy plan with ids and titles only: contents would cost tokens.
 #[derive(Debug, Serialize)]
 struct TidyView {
@@ -81,6 +92,9 @@ struct TidyView {
     surplus_sessions: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     orphans: Vec<OrphanView>,
+    /// Never merged: settle each with `resolve_conflict`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    conflicts: Vec<ConflictView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     applied: Option<TidyResult>,
 }
@@ -102,6 +116,15 @@ impl TidyView {
                     name: group.project_name.clone(),
                     count: group.count,
                     project: project.name.clone(),
+                })
+                .collect(),
+            conflicts: plan
+                .conflicts
+                .iter()
+                .map(|c| ConflictView {
+                    a: memory_line(&c.a),
+                    b: memory_line(&c.b),
+                    reason: c.reason,
                 })
                 .collect(),
             applied,

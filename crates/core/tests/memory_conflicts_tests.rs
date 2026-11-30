@@ -137,6 +137,43 @@ async fn same_topic_with_unrelated_content_conflicts() {
     let found = conflicts(&db, &project).await;
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].reason, ConflictReason::DivergentContent);
+    let kept = db
+        .resolve_conflict(found[0].a.id, found[0].b.id)
+        .await
+        .expect("same project id, different legacy name");
+    assert_eq!(kept.id, found[0].a.id);
+}
+
+#[tokio::test]
+async fn a_large_group_still_reports_opposite_rules() {
+    let (db, project) = setup().await;
+    for n in 0..41 {
+        save(
+            &db,
+            &project,
+            "Usar biome para formatear",
+            &format!("caso {n}"),
+        )
+        .await;
+    }
+    save(
+        &db,
+        &project,
+        "No usar biome para formatear",
+        "Rompe el CI.",
+    )
+    .await;
+
+    let found = db
+        .memory_conflicts(MemoryScope::Project(project.id), usize::MAX)
+        .await
+        .expect("conflicts");
+    assert_eq!(found.len(), 41, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|c| c.reason == ConflictReason::OppositePolarity)
+    );
 }
 
 #[tokio::test]

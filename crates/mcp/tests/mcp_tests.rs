@@ -1421,6 +1421,38 @@ async fn test_memory_timeline_lists_recent_decisions() {
 }
 
 #[tokio::test]
+async fn test_tidy_memories_lists_conflicts() {
+    let server = setup_test_server().await;
+    let (client, server_task) = connect(server).await;
+    let project_id = register_test_project(&client, "Tidy Conflicts", "/dev/tidy-conflicts").await;
+    for title in ["Usar biome para formatear", "No usar biome para formatear"] {
+        let saved = call(
+            &client,
+            "save_memory",
+            json!({ "project_id": project_id, "title": title, "content": "Formato.", "kind": "decision" }),
+        )
+        .await;
+        assert_eq!(saved.is_error, Some(false));
+    }
+
+    let plan = text_json(
+        &call(
+            &client,
+            "tidy_memories",
+            json!({ "project_id": project_id }),
+        )
+        .await,
+    );
+    let conflicts = list(&plan, "conflicts");
+    assert_eq!(conflicts.len(), 1, "{plan}");
+    assert_eq!(conflicts[0]["reason"], "opposite_polarity", "{plan}");
+    assert!(list(&plan, "duplicates").is_empty(), "{plan}");
+
+    client.cancel().await.expect("cancel client failed");
+    let _ = server_task.await;
+}
+
+#[tokio::test]
 async fn test_tidy_memories_plans_then_applies() {
     let server = setup_test_server().await;
     let (client, server_task) = connect(server).await;
