@@ -1,0 +1,8 @@
+id = "ui-no-any"
+description = "Sin any en TypeScript: tipa los datos de la API en lib/types.ts"
+severity = "error"
+files = ["apps/desktop/src/**/*.{ts,tsx}"]
+
+[check]
+kind = "forbid"
+pattern = ':\s*any\b|\bas any\b|<any>'

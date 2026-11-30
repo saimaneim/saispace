@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 saispace-core = { path = "../core", version = "0.1.0" }
+saispace-mcp = { path = "../mcp", version = "0.1.0" }
 saispace-rules = { path = "../rules", version = "0.1.0" }
 saispace-tui = { path = "../tui", version = "0.1.0" }
 chrono = { workspace = true }

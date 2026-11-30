@@ -168,6 +168,7 @@ const METRIC_LABELS: &[(&str, &str)] = &[
     ("dupes_recall", "Cobertura duplicados"),
     ("index_bytes", "Tamaño índice"),
     ("index_tokens_est", "Tokens índice (est.)"),
+    ("mcp_surface_tokens_est", "Tokens MCP fijos (est.)"),
     ("latency_context_ms_p50", "Latencia contexto p50 (info)"),
     ("latency_search_ms_p50", "Latencia búsqueda p50 (info)"),
     ("latency_save_ms_p50", "Latencia guardado p50 (info)"),
@@ -767,6 +768,13 @@ async fn evaluate_all(fixtures: &Fixtures, root: &Path) -> CliResult<BenchReport
     metrics.insert(
         "index_tokens_est".to_string(),
         size_metric(index_tokens_est, "tokens"),
+    );
+    metrics.insert(
+        "mcp_surface_tokens_est".to_string(),
+        size_metric(
+            saispace_mcp::SaiSpaceServer::advertised_bytes().div_ceil(4),
+            "tokens",
+        ),
     );
     metrics.insert("latency_context_ms_p50".to_string(), latency_metric(ctx_ms));
     metrics.insert(

@@ -1,0 +1,10 @@
+id = "rust-no-print-in-libs"
+description = "Las librerías (core, rules, tui) no imprimen: devuelven datos y el CLI decide"
+severity = "error"
+files = ["crates/core/src/**/*.rs", "crates/rules/src/**/*.rs"]
+fix = "Devuelve el texto o usa tracing"
+
+[check]
+kind = "forbid"
+pattern = '\be?print(ln)?!\('
+stop_at = '^\s*#\[cfg\(test\)\]'

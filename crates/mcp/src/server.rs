@@ -33,6 +33,22 @@ impl ServerHandler for SaiSpaceServer {
 impl SaiSpaceServer {
     #[must_use]
     pub fn new(db: Db, agent_name: String) -> Self {
+        Self {
+            db,
+            agent_name,
+            tool_router: Self::advertised_tools(),
+        }
+    }
+
+    /// What every client loads into its context before the first call: the
+    /// server instructions plus the tool list, in bytes.
+    #[must_use]
+    pub fn advertised_bytes() -> usize {
+        let tools = serde_json::to_string(&Self::advertised_tools().list_all()).unwrap_or_default();
+        tools.len() + INSTRUCTIONS.len()
+    }
+
+    fn advertised_tools() -> ToolRouter<Self> {
         let mut tool_router = Self::project_tool_router();
         tool_router.merge(Self::task_tool_router());
         tool_router.merge(Self::plan_tool_router());
@@ -44,12 +60,7 @@ impl SaiSpaceServer {
         for route in tool_router.map.values_mut() {
             route.attr.input_schema = std::sync::Arc::new(compact_schema(&route.attr.input_schema));
         }
-
-        Self {
-            db,
-            agent_name,
-            tool_router,
-        }
+        tool_router
     }
 
     #[must_use]

@@ -1,0 +1,8 @@
+id = "component-size"
+description = "Componentes de menos de 800 líneas: parte los más grandes"
+severity = "warn"
+files = ["apps/desktop/src/components/**/*.tsx"]
+
+[check]
+kind = "max_lines"
+max = 800

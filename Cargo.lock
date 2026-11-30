@@ -4025,6 +4025,7 @@ dependencies = [
  "chrono",
  "clap",
  "saispace-core",
+ "saispace-mcp",
  "saispace-rules",
  "saispace-tui",
  "serde",

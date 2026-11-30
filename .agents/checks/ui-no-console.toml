@@ -1,0 +1,10 @@
+id = "ui-no-console"
+description = "Sin console.log/debug en la app"
+severity = "error"
+files = ["apps/desktop/src/**/*.{ts,tsx}"]
+fix = "Muestra el error en la UI o quítalo"
+
+[check]
+kind = "forbid"
+pattern = '\bconsole\.(log|debug)\('
+unless_line = '^\s*//'
