@@ -1,14 +1,13 @@
-//! Linux launchers match a window to its `.desktop` file by app id (Wayland,
-//! the bundle identifier) or `WM_CLASS` (X11, the binary name). The installer
-//! only drops a bare binary, so the app registers its own entry and icon.
+//! Linux launchers match a window to the `.desktop` file named after its app
+//! id, which for this app is the binary name (`WM_CLASS` on X11 too). The
+//! installer only drops a bare binary, so the app registers its own entry and
+//! icon.
 
 use std::fs;
 use std::io;
 use std::path::Path;
 
 const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
-const LEGACY_ENTRY: &str = "saispace.desktop";
-
 pub fn ensure_installed(identifier: &str) -> io::Result<()> {
     let Some(data_dir) = std::env::var_os("XDG_DATA_HOME")
         .map(std::path::PathBuf::from)
@@ -24,7 +23,7 @@ pub fn ensure_installed(identifier: &str) -> io::Result<()> {
 
     let icon_path = data_dir
         .join("icons/hicolor/512x512/apps")
-        .join(format!("{identifier}.png"));
+        .join(format!("{exe_name}.png"));
     write_if_changed(&icon_path, ICON_PNG)?;
 
     let applications = data_dir.join("applications");
@@ -34,10 +33,10 @@ pub fn ensure_installed(identifier: &str) -> io::Result<()> {
         icon = icon_path.display(),
     );
     write_if_changed(
-        &applications.join(format!("{identifier}.desktop")),
+        &applications.join(format!("{exe_name}.desktop")),
         entry.as_bytes(),
     )?;
-    remove_legacy_entry(&applications.join(LEGACY_ENTRY), &exe)
+    remove_stale_entry(&applications.join(format!("{identifier}.desktop")), &exe)
 }
 
 fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -50,7 +49,7 @@ fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
     fs::write(path, contents)
 }
 
-fn remove_legacy_entry(path: &Path, exe: &Path) -> io::Result<()> {
+fn remove_stale_entry(path: &Path, exe: &Path) -> io::Result<()> {
     let Ok(contents) = fs::read_to_string(path) else {
         return Ok(());
     };
