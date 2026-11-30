@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const REPO: &str = "saimaneim/saispace";
-const RELEASE_BINARIES: [&str; 3] = ["sai", "saispace-mcp", "saispace"];
+const RELEASE_BINARIES: [&str; 4] = ["sai", "saispace-mcp", "saispace", "saispace-desktop"];
 
 #[derive(Args)]
 pub struct UpgradeArgs {
