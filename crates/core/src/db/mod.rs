@@ -11,6 +11,7 @@ pub mod goal;
 pub mod import;
 pub mod kpi;
 pub mod memory;
+pub mod memory_conflicts;
 pub mod memory_dupes;
 pub mod memory_edit;
 pub mod memory_expiry;
@@ -36,6 +37,7 @@ pub mod technology;
 pub mod timeline;
 mod validation;
 
+pub use memory_conflicts::{ConflictReason, MemoryConflict};
 pub use memory_dupes::DuplicatePair;
 pub use memory_orphans::OrphanGroup;
 pub use memory_stale::StaleReport;

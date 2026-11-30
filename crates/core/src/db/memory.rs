@@ -48,7 +48,7 @@ fn fold_char(c: char) -> char {
     }
 }
 
-fn fold_accents_lowercase(word: &str) -> String {
+pub(crate) fn fold_accents_lowercase(word: &str) -> String {
     word.chars()
         .flat_map(char::to_lowercase)
         .map(fold_char)

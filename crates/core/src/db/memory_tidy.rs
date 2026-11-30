@@ -1,9 +1,11 @@
 //! `sai memory tidy`: one deterministic maintenance pass over the checks that
 //! already exist (look-alike pairs, unused memories, surplus session
-//! summaries, orphans). It only plans by default; `apply` merges pairs,
-//! archives surplus summaries and attaches orphans. Nothing is deleted.
+//! summaries, orphans, conflicts). It only plans by default; `apply` merges
+//! pairs, archives surplus summaries and attaches orphans. Conflicts are only
+//! reported: which side is right is a human call. Nothing is deleted.
 
 use crate::db::Db;
+use crate::db::memory_conflicts::MemoryConflict;
 use crate::db::memory_dupes::DuplicatePair;
 use crate::db::memory_orphans::OrphanGroup;
 use crate::error::CoreResult;
@@ -22,6 +24,8 @@ pub struct TidyPlan {
     pub surplus_sessions: Vec<Memory>,
     /// Orphan groups whose name matches a registered project.
     pub orphans: Vec<(OrphanGroup, Project)>,
+    /// Memories that contradict each other: listed only, never merged.
+    pub conflicts: Vec<MemoryConflict>,
 }
 
 impl TidyPlan {
@@ -31,6 +35,7 @@ impl TidyPlan {
             && self.stale.is_empty()
             && self.surplus_sessions.is_empty()
             && self.orphans.is_empty()
+            && self.conflicts.is_empty()
     }
 }
 
@@ -79,19 +84,30 @@ impl Db {
                 in_scope.then(|| (g, project.clone()))
             })
             .collect();
+        // Every conflict guards the merges, not only the ones listed.
+        let mut conflicts = self.memory_conflicts(scope, usize::MAX).await?;
+        let conflicting: std::collections::HashSet<_> = conflicts
+            .iter()
+            .flat_map(|c| [(c.a.id, c.b.id), (c.b.id, c.a.id)])
+            .collect();
         // A personal note is never merged into a shared one (or the reverse):
-        // the merged text would change who can see it.
+        // the merged text would change who can see it. Look-alikes that
+        // contradict each other ("Usar X" / "No usar X") are never merged.
         let duplicates = self
-            .duplicate_pairs(scope, MAX_PAIRS)
+            .duplicate_pairs(scope, MAX_PAIRS * 2)
             .await?
             .into_iter()
             .filter(|pair| pair.a.scope == pair.b.scope)
+            .filter(|pair| !conflicting.contains(&(pair.a.id, pair.b.id)))
+            .take(MAX_PAIRS)
             .collect();
+        conflicts.truncate(MAX_PAIRS);
         Ok(TidyPlan {
             duplicates,
             stale: report.stale,
             surplus_sessions: report.surplus_sessions,
             orphans,
+            conflicts,
         })
     }
 

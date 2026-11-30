@@ -1,3 +1,4 @@
+pub mod conflict;
 pub mod maintenance;
 pub mod memory;
 pub mod plan;

@@ -266,7 +266,10 @@ impl Db {
         Ok(map)
     }
 
-    async fn fetch_memories_map(&self, ids: &[Uuid]) -> CoreResult<HashMap<Uuid, Memory>> {
+    pub(crate) async fn fetch_memories_map(
+        &self,
+        ids: &[Uuid],
+    ) -> CoreResult<HashMap<Uuid, Memory>> {
         let mut map = HashMap::with_capacity(ids.len());
         for chunk in ids.chunks(CONTENT_BATCH_SIZE) {
             let mut qb = QueryBuilder::new(format!(
