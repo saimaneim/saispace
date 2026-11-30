@@ -8,6 +8,28 @@ Local project memory and static checks for AI coding agents. One SQLite database
 
 The database lives at `~/.local/share/saispace/saispace.db` (override with `SAISPACE_DB_PATH`). Anything saved from one front end is visible in the others. Projects are resolved from the working directory (git root) and registered on the first save.
 
+| Memory | Plan |
+|---|---|
+| ![Project memories in the desktop app](assets/screenshots/memory.png) | ![Goals and tasks in the Plan tab](assets/screenshots/plan.png) |
+| **History** | **Global** |
+| ![Timeline of goals, tasks, PRs and releases](assets/screenshots/history.png) | ![Memories across every project](assets/screenshots/global.png) |
+
+## Diferenciadores
+
+| | saispace |
+|---|---|
+| Search quality | Recall@5 0.933, MRR 0.889 on the fixed fixtures (`sai bench`) |
+| Latency, 1,000 memories | search p50 1.2 ms, save p50 4.4 ms, session context p50 26 ms (release build) |
+| Duplicate detection | precision 1.000, recall 0.750 |
+| Lessons recalled by tool error | precision 1.000, recall 1.000 |
+| Session index | 2,887 bytes (about 722 tokens) |
+| Cloud | none: no account, no server, one local SQLite file |
+| Privacy | credentials scrubbed before storing; ChaCha20-Poly1305 vault for keys |
+| Front ends | MCP server, `sai` CLI and desktop app over the same database |
+| Migration | `sai memory import-engram` (alias `sai import engram`) keeps topics and dates |
+
+Figures from `sai bench` on commit `9c58f5e`; run it yourself, it never touches your database.
+
 ## Quickstart
 
 ```sh
