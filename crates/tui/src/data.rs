@@ -1,0 +1,204 @@
+//! Read-only access to the database for the TUI. Every call blocks on a
+//! private current-thread runtime, so the event loop stays synchronous.
+
+use crate::TuiError;
+use crate::app::{Detail, PendingConflict, StatusInfo};
+use saispace_core::{CoreError, CoreResult, Db, Memory, MemoryScope, Project, SearchKind};
+use std::path::{Path, PathBuf};
+use tokio::runtime::Runtime;
+use uuid::Uuid;
+
+const LIST_LIMIT: i64 = 200;
+const SEARCH_LIMIT: i64 = 50;
+const TIMELINE_DAYS: usize = 7;
+
+/// Inputs for the status view's doctor run.
+#[derive(Debug, Clone)]
+pub struct DoctorTarget {
+    pub db_path: PathBuf,
+    pub version: String,
+    pub cwd: PathBuf,
+    pub home: Option<PathBuf>,
+}
+
+pub struct Loader {
+    runtime: Runtime,
+    db: Db,
+    project: Option<Project>,
+    doctor: Option<DoctorTarget>,
+}
+
+impl Loader {
+    /// Opens the database read-only and resolves the project of `target.cwd`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database is missing or cannot be opened.
+    pub fn open(target: DoctorTarget) -> Result<Self, TuiError> {
+        if !target.db_path.exists() {
+            return Err(TuiError::MissingDb(target.db_path));
+        }
+        let runtime = runtime()?;
+        let (db, project) = runtime.block_on(async {
+            let db = Db::open_read_only(&target.db_path).await?;
+            let project = resolve_project(&db, &target.cwd).await?;
+            Ok::<_, CoreError>((db, project))
+        })?;
+        Ok(Self {
+            runtime,
+            db,
+            project,
+            doctor: Some(target),
+        })
+    }
+
+    /// Wraps a database built by `build` (with the project it should show);
+    /// the status view then skips doctor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the runtime cannot be created or `build` fails.
+    pub fn from_db(
+        build: impl AsyncFnOnce() -> CoreResult<(Db, Option<Project>)>,
+    ) -> Result<Self, TuiError> {
+        let runtime = runtime()?;
+        let (db, project) = runtime.block_on(build())?;
+        Ok(Self {
+            runtime,
+            db,
+            project,
+            doctor: None,
+        })
+    }
+
+    #[must_use]
+    pub fn project(&self) -> Option<&Project> {
+        self.project.as_ref()
+    }
+
+    fn scope(&self) -> MemoryScope {
+        MemoryScope::for_project(self.project.as_ref().map(|p| p.id))
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the memories cannot be loaded.
+    pub fn recent(&self) -> CoreResult<Vec<Memory>> {
+        self.runtime
+            .block_on(self.db.recent_memories(self.scope(), LIST_LIMIT))
+    }
+
+    /// Full-text search, the same one `sai memory search` runs, limited to
+    /// memories. A query without letters or digits lists recent memories.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the search fails.
+    pub fn search(&self, query: &str) -> CoreResult<Vec<Memory>> {
+        self.runtime.block_on(async {
+            let hits = match self
+                .db
+                .search_scoped(query, self.scope(), Some(SEARCH_LIMIT))
+                .await
+            {
+                Ok(hits) => hits,
+                Err(CoreError::Validation(_)) => {
+                    return self.db.recent_memories(self.scope(), LIST_LIMIT).await;
+                }
+                Err(err) => return Err(err),
+            };
+            let mut memories = Vec::with_capacity(hits.len());
+            for hit in hits.iter().filter(|h| h.kind == SearchKind::Memory) {
+                match self.db.get_memory(hit.id).await {
+                    Ok(memory) => memories.push(memory),
+                    Err(CoreError::NotFound { .. }) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(memories)
+        })
+    }
+
+    /// The memory, its graph neighbours and the recent history of its
+    /// project (or of the current one for global memories).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the memory or its links cannot be loaded.
+    pub fn detail(&self, id: Uuid) -> CoreResult<Detail> {
+        self.runtime.block_on(async {
+            let memory = self.db.get_memory(id).await?;
+            let links = self.db.memory_links(id).await?;
+            let project_id = memory.project_id.or(self.project.as_ref().map(|p| p.id));
+            let mut timeline = match project_id {
+                Some(project_id) => self
+                    .db
+                    .project_timeline(project_id, &chrono::Local)
+                    .await
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            timeline.truncate(TIMELINE_DAYS);
+            Ok(Detail {
+                memory,
+                links,
+                timeline,
+            })
+        })
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the doctor or the statistics fail.
+    pub fn status(&self) -> CoreResult<StatusInfo> {
+        self.runtime.block_on(async {
+            let checks = match &self.doctor {
+                Some(t) => {
+                    saispace_core::doctor::run(
+                        &t.db_path,
+                        &t.version,
+                        &t.cwd,
+                        t.home.as_deref(),
+                        false,
+                    )
+                    .await?
+                    .checks
+                }
+                None => Vec::new(),
+            };
+            let stats = self.db.memory_usage_stats().await?;
+            let conflicts = pending_conflicts(&self.db, self.scope()).await?;
+            Ok(StatusInfo {
+                checks,
+                total_memories: stats.total,
+                never_used: stats.never_used,
+                conflicts,
+            })
+        })
+    }
+}
+
+/// Memories that contradict each other. Wired to `Db::memory_conflicts`
+/// once that lands; until then nothing is reported.
+#[allow(clippy::unused_async)] // becomes a query when conflict detection lands
+async fn pending_conflicts(_db: &Db, _scope: MemoryScope) -> CoreResult<Vec<PendingConflict>> {
+    Ok(Vec::new())
+}
+
+fn runtime() -> Result<Runtime, TuiError> {
+    Ok(tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?)
+}
+
+/// Same lookup as the other read commands, without registering anything.
+/// The database is read-only, so a lookup that would register falls back
+/// to the projects already known.
+async fn resolve_project(db: &Db, cwd: &Path) -> CoreResult<Option<Project>> {
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    match db.project_for_path(&cwd, false).await {
+        Ok(project) => Ok(project),
+        Err(CoreError::Validation(msg)) => Err(CoreError::Validation(msg)),
+        Err(_) => db.find_project_for_path(&cwd).await,
+    }
+}
