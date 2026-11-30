@@ -123,6 +123,10 @@ enum ImportCommand {
         about = "Import engram observations and sessions (same as `sai memory import-engram`)"
     )]
     Engram(memory::EngramImportArgs),
+    #[command(
+        about = "Import claude-mem observations and session summaries (same as `sai memory import-claude-mem`)"
+    )]
+    ClaudeMem(memory::ClaudeMemImportArgs),
 }
 
 #[derive(Subcommand)]
@@ -147,6 +151,9 @@ fn main() -> ExitCode {
         Command::Memory(cmd) => memory::run(cmd).map(|()| ExitCode::SUCCESS),
         Command::Import(ImportCommand::Engram(args)) => {
             memory::run(memory::MemoryCommand::ImportEngram(args)).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Import(ImportCommand::ClaudeMem(args)) => {
+            memory::run(memory::MemoryCommand::ImportClaudeMem(args)).map(|()| ExitCode::SUCCESS)
         }
         Command::Plan { command } => plan::run(command.as_ref()).map(|()| ExitCode::SUCCESS),
         Command::Secret(cmd) => secret::run(cmd),

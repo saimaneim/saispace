@@ -1280,3 +1280,140 @@ fn memory_stale_prune_json_stays_parseable() {
     );
     assert_eq!(memory_delete_events(&sb), 2);
 }
+
+fn seed_claude_mem_db(source: &Path) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    runtime.block_on(async {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(source)
+                    .create_if_missing(true),
+            )
+            .await
+            .expect("source pool");
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE observations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project TEXT NOT NULL,
+                type TEXT NOT NULL,
+                title TEXT,
+                subtitle TEXT,
+                narrative TEXT,
+                facts TEXT,
+                created_at TEXT NOT NULL,
+                created_at_epoch INTEGER NOT NULL
+            );
+            CREATE TABLE session_summaries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project TEXT NOT NULL,
+                request TEXT,
+                completed TEXT,
+                created_at TEXT NOT NULL,
+                created_at_epoch INTEGER NOT NULL
+            );
+            INSERT INTO observations (project, type, title, subtitle, narrative, facts, created_at, created_at_epoch) VALUES
+                ('repo', 'decision', 'CLI import works', 'Tested end to end', 'Migrated from claude-mem.', '["Keeps dates"]', '2026-11-25T10:00:00.000Z', 1764064800000);
+            INSERT INTO session_summaries (project, request, completed, created_at, created_at_epoch) VALUES
+                ('repo', 'Migrate claude-mem', 'Added CLI command', '2026-11-26T10:00:00.000Z', 1764151200000);
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("seed claude-mem");
+        pool.close().await;
+    });
+}
+
+#[test]
+fn import_claude_mem_cli_supports_dry_run_env_dir_and_idempotency() {
+    let sb = Sandbox::new("import-claude-mem");
+    let repo = sb.repo();
+    let data_dir = sb.root.join("claude-mem-data");
+    fs::create_dir_all(&data_dir).expect("mkdir data dir");
+    let source = data_dir.join("claude-mem.db");
+    seed_claude_mem_db(&source);
+
+    let dry = sb.sai(
+        &repo,
+        &[
+            "import",
+            "claude-mem",
+            "--path",
+            source.to_str().expect("utf8 path"),
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_report: serde_json::Value = serde_json::from_slice(&dry.stdout).expect("dry json");
+    assert_eq!(dry_report["dry_run"], true);
+    assert_eq!(dry_report["read"], 2);
+    assert_eq!(dry_report["imported"], 2);
+
+    let after_dry = sb.sai(&repo, &["memory", "list", "--all", "--json"]);
+    assert!(after_dry.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&after_dry.stdout)
+            .expect("empty list json")
+            .as_array()
+            .expect("array")
+            .len(),
+        0
+    );
+
+    let via_env = Command::new(env!("CARGO_BIN_EXE_sai"))
+        .args(["import", "claude-mem"])
+        .current_dir(&repo)
+        .env("SAISPACE_DB_PATH", sb.root.join("db/saispace.db"))
+        .env("SAISPACE_AGENT_NAME", "cli-test")
+        .env("CLAUDE_MEM_DATA_DIR", &data_dir)
+        .output()
+        .expect("run sai with CLAUDE_MEM_DATA_DIR");
+    assert!(
+        via_env.status.success(),
+        "{}",
+        String::from_utf8_lossy(&via_env.stderr)
+    );
+    let out = stdout(&via_env);
+    assert!(out.contains("read: 2"), "{out}");
+    assert!(out.contains("imported: 2"), "{out}");
+
+    let again = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "import-claude-mem",
+            "--path",
+            source.to_str().expect("utf8 path"),
+        ],
+    );
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    let again_out = stdout(&again);
+    assert!(again_out.contains("imported: 0"), "{again_out}");
+    assert!(again_out.contains("skipped: 2 (unchanged)"), "{again_out}");
+
+    let list = sb.sai(&repo, &["memory", "list", "--all", "--json"]);
+    assert!(list.status.success());
+    let items: serde_json::Value = serde_json::from_slice(&list.stdout).expect("list json");
+    let titles: Vec<&str> = items
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|m| m["title"].as_str())
+        .collect();
+    assert!(titles.contains(&"CLI import works"), "{titles:?}");
+}

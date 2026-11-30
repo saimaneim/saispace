@@ -59,18 +59,18 @@ struct Session {
     ended_at: Option<String>,
 }
 
-/// One engram row ready to become a saispace memory.
-struct Candidate {
-    source: String,
-    kind: MemoryKind,
-    title: String,
-    content: String,
-    project: Option<String>,
-    topic_key: String,
-    created_at: Option<DateTime<Utc>>,
-    /// `None` when engram has no usable date: such a row never replaces one
+/// One source row ready to become a saispace memory.
+pub(crate) struct Candidate {
+    pub(crate) source: String,
+    pub(crate) kind: MemoryKind,
+    pub(crate) title: String,
+    pub(crate) content: String,
+    pub(crate) project: Option<String>,
+    pub(crate) topic_key: String,
+    pub(crate) created_at: Option<DateTime<Utc>>,
+    /// `None` when the source has no usable date: such a row never replaces one
     /// already in saispace.
-    updated_at: Option<DateTime<Utc>>,
+    pub(crate) updated_at: Option<DateTime<Utc>>,
 }
 
 pub(crate) fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
@@ -85,7 +85,7 @@ pub(crate) fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
         })
 }
 
-fn parse_optional_time(raw: Option<&str>) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_optional_time(raw: Option<&str>) -> Option<DateTime<Utc>> {
     raw.and_then(parse_time)
 }
 
@@ -96,7 +96,7 @@ fn kind_name(kind: MemoryKind) -> String {
         .unwrap_or_default()
 }
 
-fn non_empty(value: Option<String>) -> Option<String> {
+pub(crate) fn non_empty(value: Option<String>) -> Option<String> {
     value
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -109,7 +109,7 @@ fn clean_text(text: &str, vault_names: &[String], max_chars: usize) -> (String, 
     (capped.trim().to_string(), redactions)
 }
 
-async fn table_columns(source: &SqlitePool, table: &str) -> CoreResult<HashSet<String>> {
+pub(crate) async fn table_columns(source: &SqlitePool, table: &str) -> CoreResult<HashSet<String>> {
     let names: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?1)")
         .bind(table)
         .fetch_all(source)
@@ -118,7 +118,7 @@ async fn table_columns(source: &SqlitePool, table: &str) -> CoreResult<HashSet<S
 }
 
 /// `column` when the table has it, `NULL AS column` otherwise.
-fn column_or_null(columns: &HashSet<String>, column: &str, alias: &str) -> String {
+pub(crate) fn column_or_null(columns: &HashSet<String>, column: &str, alias: &str) -> String {
     if columns.contains(column) {
         format!("{column} AS {alias}")
     } else {
@@ -252,10 +252,10 @@ fn matches_project(candidate: &Candidate, filter: Option<&str>) -> bool {
     })
 }
 
-async fn open_read_only(path: &Path) -> CoreResult<SqlitePool> {
+pub(crate) async fn open_read_only(path: &Path, tool: &str) -> CoreResult<SqlitePool> {
     if !path.is_file() {
         return Err(CoreError::Validation(format!(
-            "engram database not found: {}",
+            "{tool} database not found: {}",
             path.display()
         )));
     }
@@ -287,11 +287,11 @@ struct Target {
 
 impl Target {
     fn resolve(
-        engram_project: Option<&str>,
+        source_project: Option<&str>,
         projects: &HashMap<String, (Uuid, String)>,
         orphan_names: &HashMap<String, String>,
     ) -> Self {
-        let Some(lowered) = engram_project.map(str::to_lowercase) else {
+        let Some(lowered) = source_project.map(str::to_lowercase) else {
             return Self {
                 project_id: None,
                 project_name: String::new(),
@@ -324,21 +324,37 @@ impl Db {
             dry_run: options.dry_run,
             ..ImportReport::default()
         };
-        let source = open_read_only(engram_db).await?;
+        let source = open_read_only(engram_db, "engram").await?;
         let observations = read_observations(&source, &mut report.skipped).await;
         let sessions = read_sessions(&source).await;
         source.close().await;
 
-        let filter = options.project.as_deref().filter(|p| !p.trim().is_empty());
         let observations = observations?;
         let summarized = summarized_sessions(&observations);
         let sessions = sessions?
             .into_iter()
             .filter(|s| !summarized.contains(&s.id));
-        let mut candidates: Vec<Candidate> = observations
+        let candidates: Vec<Candidate> = observations
             .into_iter()
             .map(observation_candidate)
             .chain(sessions.map(session_candidate))
+            .collect();
+        self.import_candidates(candidates, options.project.as_deref(), report)
+            .await
+    }
+
+    /// Stores `candidates` (optionally only those of project `filter`):
+    /// newest first per topic, secrets redacted, never overwriting a memory
+    /// edited later in saispace. Shared by every importer.
+    pub(crate) async fn import_candidates(
+        &self,
+        candidates: Vec<Candidate>,
+        filter: Option<&str>,
+        mut report: ImportReport,
+    ) -> CoreResult<ImportReport> {
+        let filter = filter.filter(|p| !p.trim().is_empty());
+        let mut candidates: Vec<Candidate> = candidates
+            .into_iter()
             .filter(|c| matches_project(c, filter))
             .collect();
         report.read = candidates.len();
@@ -365,7 +381,7 @@ impl Db {
         Ok(report)
     }
 
-    /// One spelling per unregistered engram project, ignoring case, so
+    /// One spelling per unregistered source project, ignoring case, so
     /// `Alpha` and `alpha` land in the same orphan group on every run: the
     /// spelling saispace already stores wins, else the smallest one.
     async fn orphan_spellings(
@@ -452,7 +468,7 @@ impl Db {
             }
             let Some(updated_at) = candidate.updated_at else {
                 report.skipped.push(format!(
-                    "{}: no date in engram, keeping the saispace one",
+                    "{}: no date in source, keeping the saispace one",
                     candidate.source
                 ));
                 return Ok(());
