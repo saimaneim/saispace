@@ -153,7 +153,7 @@ async fn run_installer(tag: &str) -> CommandResult<()> {
         // successful script.
         .args([
             "-c",
-            "set -e; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; curl -fsSL -o \"$f\" \"$0\"; sh \"$f\"",
+            "set -e; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; curl -fsSL --connect-timeout 10 --max-time 30 -o \"$f\" \"$0\"; sh \"$f\"",
             &script,
         ])
         .env("SAISPACE_VERSION", tag)

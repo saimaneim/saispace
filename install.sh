@@ -17,7 +17,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 if [ -z "$version" ]; then
-  version=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+  version=$(curl -fsSL --connect-timeout 10 --max-time 30 "https://api.github.com/repos/$repo/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
 fi
 [ -n "$version" ] || { echo "Cannot find the latest version" >&2; exit 1; }
 
@@ -26,8 +26,8 @@ base="https://github.com/$repo/releases/download/$version"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"; rm -f "$bin_dir"/.*.new.$$' EXIT
 
-curl -fsSL -o "$tmp/$archive" "$base/$archive"
-curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
+curl -fsSL --connect-timeout 10 --max-time 300 --speed-time 30 --speed-limit 1024 -o "$tmp/$archive" "$base/$archive"
+curl -fsSL --connect-timeout 10 --max-time 30 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
 expected=$(grep " $archive\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
 if command -v sha256sum >/dev/null 2>&1; then
   actual=$(sha256sum "$tmp/$archive" | cut -d' ' -f1)

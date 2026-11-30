@@ -235,6 +235,7 @@ export function ContextTab({ project }: ContextTabProps) {
   const filesSeq = useRef(0);
   const loadFiles = useCallback(async () => {
     const seq = ++filesSeq.current;
+    setFilesFresh(false);
     try {
       const list = await api.listContextFiles(project.id);
       if (seq !== filesSeq.current) return;
