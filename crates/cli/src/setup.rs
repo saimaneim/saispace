@@ -44,7 +44,7 @@ pub enum SetupCommand {
         uninstall: bool,
     },
     #[command(
-        about = "Copia tus reglas globales al fichero propio de cada agente instalado (Claude, OpenCode, Codex, Gemini, Windsurf, Kiro)"
+        about = "Copia tus reglas globales al fichero propio de cada agente instalado (Claude, OpenCode, Codex, Gemini, Windsurf, Kiro) y el flujo de saispace a Codex, Windsurf y Cursor (.cursor/rules del repositorio)"
     )]
     Rules {
         #[arg(
@@ -52,7 +52,7 @@ pub enum SetupCommand {
             long
         )]
         from: Option<PathBuf>,
-        #[arg(help = "Quita el bloque de saispace de cada fichero", long)]
+        #[arg(help = "Quita los bloques de saispace de cada fichero", long)]
         uninstall: bool,
     },
     #[command(about = "Conecta el MCP de saispace a Cursor (~/.cursor/mcp.json)")]

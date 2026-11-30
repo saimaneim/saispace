@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 
 const START: &str = "<!-- saispace:rules:start (edita el origen y ejecuta `sai setup rules`) -->";
 const END: &str = "<!-- saispace:rules:end -->";
+const WORKFLOW_START: &str = "<!-- saispace:workflow:start (lo gestiona `sai setup rules`) -->";
+const WORKFLOW_END: &str = "<!-- saispace:workflow:end -->";
+/// How agents use saispace (memory, lessons, `sai check`), shared by every tool.
+pub const WORKFLOW: &str = include_str!("../../../integrations/agents/workflow.md");
+const CURSOR_RULE: &str = ".cursor/rules/saispace.mdc";
 
 /// An agent and where it keeps its global instructions.
 pub struct Target {
@@ -87,27 +92,45 @@ pub fn default_source(home: &Path) -> PathBuf {
 /// separate it from the block are normalized.
 #[must_use]
 pub fn with_block(text: &str, rules: Option<&str>) -> String {
-    let outside = match (text.find(START), text.find(END)) {
-        (Some(a), Some(b)) if b > a => {
+    with_marked_block(text, (START, END), rules)
+}
+
+/// `text` with the saispace workflow block set to `workflow` (or removed).
+#[must_use]
+pub fn with_workflow_block(text: &str, workflow: Option<&str>) -> String {
+    with_marked_block(text, (WORKFLOW_START, WORKFLOW_END), workflow)
+}
+
+fn with_marked_block(text: &str, (start, end): (&str, &str), body: Option<&str>) -> String {
+    let markers = match (text.find(start), text.find(end)) {
+        (Some(a), Some(b)) if b > a => Some((a, b)),
+        _ => None,
+    };
+    if let (Some((a, b)), Some(body)) = (markers, body) {
+        let (before, after) = (&text[..a], &text[b + end.len()..]);
+        return format!("{before}{start}\n{}\n{end}{after}", body.trim());
+    }
+    let outside = match markers {
+        Some((a, b)) => {
             let before = text[..a].trim_end_matches('\n');
-            let after = text[b + END.len()..].trim_start_matches('\n');
+            let after = text[b + end.len()..].trim_start_matches('\n');
             match (before.is_empty(), after.is_empty()) {
                 (true, _) => after.to_string(),
                 (false, true) => format!("{before}\n"),
                 (false, false) => format!("{before}\n\n{after}"),
             }
         }
-        _ => text.to_string(),
+        None => text.to_string(),
     };
     let outside = if outside.is_empty() || outside.ends_with('\n') {
         outside
     } else {
         format!("{outside}\n")
     };
-    let Some(rules) = rules else {
+    let Some(body) = body else {
         return outside;
     };
-    let block = format!("{START}\n{}\n{END}\n", rules.trim());
+    let block = format!("{start}\n{}\n{end}\n", body.trim());
     if outside.trim().is_empty() {
         block
     } else {
@@ -124,6 +147,8 @@ pub enum Outcome {
     NotInstalled,
     /// The target is the rules source itself: left untouched.
     IsSource,
+    /// The path holds a file saispace did not write: left untouched.
+    Foreign,
 }
 
 fn not_found_ok<T: Default>(res: std::io::Result<T>) -> std::io::Result<T> {
@@ -195,17 +220,8 @@ pub fn apply(target: &Target, source: &Path, rules: Option<&str>) -> CliResult<O
     }
     if points_at_source {
         fs::remove_file(file)?;
-    } else if file.exists() {
-        let backup = PathBuf::from(format!("{}.bak", file.display()));
-        if !backup.exists() {
-            fs::copy(file, &backup)?;
-        }
     }
-    if next.is_empty() && rules.is_none() {
-        not_found_ok(fs::remove_file(file))?;
-    } else {
-        write_atomic(file, &next)?;
-    }
+    rewrite(file, &current, &next, rules.is_none())?;
     Ok(if rules.is_some() {
         Outcome::Written
     } else {
@@ -213,34 +229,203 @@ pub fn apply(target: &Target, source: &Path, rules: Option<&str>) -> CliResult<O
     })
 }
 
+/// Backs `file` up once (when it holds text of the user's), then writes
+/// `next`; a removal that leaves nothing deletes the file.
+fn rewrite(file: &Path, current: &str, next: &str, removing: bool) -> CliResult<()> {
+    let users_text = with_block(&with_workflow_block(current, None), None);
+    if file.exists() && !users_text.trim().is_empty() {
+        let backup = PathBuf::from(format!("{}.bak", file.display()));
+        if !backup.exists() {
+            fs::copy(file, &backup)?;
+        }
+    }
+    if next.is_empty() && removing {
+        not_found_ok(fs::remove_file(file))?;
+    } else {
+        write_atomic(file, next)?;
+    }
+    Ok(())
+}
+
+/// Agents whose global file also gets the saispace workflow block.
+#[must_use]
+pub fn workflow_targets(home: &Path) -> Vec<Target> {
+    targets(home)
+        .into_iter()
+        .filter(|t| matches!(t.name, "Codex" | "Windsurf"))
+        .collect()
+}
+
+/// Writes (or with `workflow = None` removes) the workflow block in one
+/// target's file, next to the rules block and the user's own text.
+///
 /// # Errors
 ///
-/// Returns an error if `HOME` is unset, the source is missing, or a write fails.
+/// Returns an error if the file cannot be read or written.
+pub fn apply_workflow(
+    target: &Target,
+    source: &Path,
+    workflow: Option<&str>,
+) -> CliResult<Outcome> {
+    if !target.dir.is_dir() {
+        return Ok(Outcome::NotInstalled);
+    }
+    let Some(file) = &target.file else {
+        return Ok(Outcome::Manual);
+    };
+    let links_to_source = fs::read_link(file).is_ok_and(|t| t == source);
+    if links_to_source
+        || matches!(
+            (fs::canonicalize(file), fs::canonicalize(source)),
+            (Ok(a), Ok(b)) if a == b
+        )
+    {
+        return Ok(Outcome::IsSource);
+    }
+    let current = not_found_ok(fs::read_to_string(file))?;
+    let next = with_workflow_block(&current, workflow);
+    if next == current {
+        return Ok(if workflow.is_some() {
+            Outcome::Unchanged
+        } else {
+            Outcome::NotInstalled
+        });
+    }
+    rewrite(file, &current, &next, workflow.is_none())?;
+    Ok(if workflow.is_some() {
+        Outcome::Written
+    } else {
+        Outcome::Removed
+    })
+}
+
+/// The git repository that contains `dir`, if any.
+#[must_use]
+pub fn git_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|d| d.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
+const CURSOR_HEADER: &str = "---\ndescription: Flujo de saispace (memoria, lecciones y sai check)\nalwaysApply: true\n---\n";
+
+#[must_use]
+pub fn cursor_rule(workflow: &str) -> String {
+    format!(
+        "{CURSOR_HEADER}\n{WORKFLOW_START}\n{}\n{WORKFLOW_END}\n",
+        workflow.trim()
+    )
+}
+
+/// Writes (or with `workflow = None` removes) `.cursor/rules/saispace.mdc`
+/// in `repo`. A file there that saispace did not write is left alone, and
+/// text the user added around the block survives both install and removal.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, written or removed.
+pub fn apply_cursor(repo: &Path, workflow: Option<&str>) -> CliResult<Outcome> {
+    let file = repo.join(CURSOR_RULE);
+    let current = not_found_ok(fs::read_to_string(&file))?;
+    let ours = current.contains(WORKFLOW_START);
+    if file.exists() && !ours {
+        return Ok(if workflow.is_some() {
+            Outcome::Foreign
+        } else {
+            Outcome::NotInstalled
+        });
+    }
+    let Some(workflow) = workflow else {
+        if !ours {
+            return Ok(Outcome::NotInstalled);
+        }
+        let remaining = with_workflow_block(&current, None);
+        if remaining.trim() != CURSOR_HEADER.trim() {
+            write_atomic(&file, &remaining)?;
+            return Ok(Outcome::Removed);
+        }
+        fs::remove_file(&file)?;
+        for dir in [repo.join(".cursor/rules"), repo.join(".cursor")] {
+            if fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_none()) {
+                fs::remove_dir(&dir)?;
+            }
+        }
+        return Ok(Outcome::Removed);
+    };
+    let next = if ours {
+        with_workflow_block(&current, Some(workflow))
+    } else {
+        cursor_rule(workflow)
+    };
+    if next == current {
+        return Ok(Outcome::Unchanged);
+    }
+    write_atomic(&file, &next)?;
+    Ok(Outcome::Written)
+}
+
+/// # Errors
+///
+/// Returns an error if `HOME` is unset, `--from` is missing, or a write fails.
 pub fn run(from: Option<&Path>, uninstall: bool) -> CliResult<()> {
     let home = env_dir("HOME").ok_or_else(|| CliError::Usage("HOME is not set".to_string()))?;
-    let source = from.map_or_else(|| default_source(&home), Path::to_path_buf);
+    let cwd = std::env::current_dir()?;
+    run_in(&home, &cwd, from, uninstall)
+}
+
+fn read_source(source: &Path, explicit: bool) -> CliResult<Option<String>> {
+    let text = match fs::read_to_string(source) {
+        Ok(text) => text,
+        Err(err) if !explicit && err.kind() == std::io::ErrorKind::NotFound => {
+            crate::out!(
+                "Reglas: no existe {}; escribe ahí tus reglas o pasa --from <fichero>",
+                source.display()
+            );
+            return Ok(None);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CliError::Usage(format!(
+                "no existe {}: escribe ahí tus reglas o pasa --from <fichero>",
+                source.display()
+            )));
+        }
+        Err(err) => {
+            return Err(CliError::Usage(format!(
+                "no se puede leer {}: {err}",
+                source.display()
+            )));
+        }
+    };
+    let markers = [START, END, WORKFLOW_START, WORKFLOW_END];
+    if markers.iter().any(|m| text.contains(m)) {
+        return Err(CliError::Usage(
+            "el origen contiene un bloque de saispace: usa un fichero propio".to_string(),
+        ));
+    }
+    Ok(Some(text))
+}
+
+fn run_in(home: &Path, cwd: &Path, from: Option<&Path>, uninstall: bool) -> CliResult<()> {
+    let source = from.map_or_else(|| default_source(home), Path::to_path_buf);
     let rules = if uninstall {
         None
     } else {
-        let text = fs::read_to_string(&source).map_err(|_| {
-            CliError::Usage(format!(
-                "no existe {}: escribe ahí tus reglas o pasa --from <fichero>",
-                source.display()
-            ))
-        })?;
-        if text.contains(START) || text.contains(END) {
-            return Err(CliError::Usage(
-                "el origen contiene un bloque de saispace: usa un fichero propio".to_string(),
-            ));
-        }
-        Some(text)
+        read_source(&source, from.is_some())?
     };
-    for target in targets(&home) {
+    if uninstall || rules.is_some() {
+        sync_rules(home, &source, rules.as_deref())?;
+    }
+    let workflow = (!uninstall).then_some(WORKFLOW);
+    sync_workflow(home, cwd, &source, workflow)
+}
+
+fn sync_rules(home: &Path, source: &Path, rules: Option<&str>) -> CliResult<()> {
+    for target in targets(home) {
         let label = target
             .file
             .as_ref()
             .map_or_else(String::new, |f| f.display().to_string());
-        match apply(&target, &source, rules.as_deref())? {
+        match apply(&target, source, rules)? {
             Outcome::Written => crate::out!("{}: actualizado {label}", target.name),
             Outcome::Unchanged => crate::out!("{}: al día", target.name),
             Outcome::Removed => crate::out!("{}: bloque quitado de {label}", target.name),
@@ -250,8 +435,47 @@ pub fn run(from: Option<&Path>, uninstall: bool) -> CliResult<()> {
                 source.display()
             ),
             Outcome::IsSource => crate::out!("{}: es el origen, se omite", target.name),
-            Outcome::Manual | Outcome::NotInstalled => {}
+            Outcome::Manual | Outcome::NotInstalled | Outcome::Foreign => {}
         }
+    }
+    Ok(())
+}
+
+fn sync_workflow(home: &Path, cwd: &Path, source: &Path, workflow: Option<&str>) -> CliResult<()> {
+    for target in workflow_targets(home) {
+        let label = target
+            .file
+            .as_ref()
+            .map_or_else(String::new, |f| f.display().to_string());
+        match apply_workflow(&target, source, workflow)? {
+            Outcome::Written => crate::out!("{}: flujo de saispace en {label}", target.name),
+            Outcome::Unchanged => crate::out!("{}: flujo al día", target.name),
+            Outcome::Removed => crate::out!("{}: flujo quitado de {label}", target.name),
+            _ => {}
+        }
+    }
+    let Some(repo) = git_root(cwd).filter(|repo| repo != home) else {
+        if workflow.is_none() {
+            crate::out!(
+                "Cursor: ejecuta `sai setup rules --uninstall` en cada repositorio para quitar {CURSOR_RULE}"
+            );
+        } else if home.join(".cursor").is_dir() {
+            crate::out!(
+                "Cursor: ejecuta `sai setup rules` dentro de un repositorio git para crear {CURSOR_RULE}"
+            );
+        }
+        return Ok(());
+    };
+    if workflow.is_some() && !home.join(".cursor").is_dir() && !repo.join(".cursor").is_dir() {
+        return Ok(());
+    }
+    let label = repo.join(CURSOR_RULE).display().to_string();
+    match apply_cursor(&repo, workflow)? {
+        Outcome::Written => crate::out!("Cursor: flujo de saispace en {label}"),
+        Outcome::Unchanged => crate::out!("Cursor: flujo al día"),
+        Outcome::Removed => crate::out!("Cursor: quitado {label}"),
+        Outcome::Foreign => crate::out!("Cursor: {label} no es de saispace, se deja igual"),
+        _ => {}
     }
     Ok(())
 }

@@ -1,0 +1,146 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Sandbox {
+    root: tempfile::TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let root = tempfile::tempdir().expect("tempdir");
+        for dir in [".codex", ".codeium/windsurf/memories", ".cursor"] {
+            fs::create_dir_all(root.path().join("home").join(dir)).expect("mkdir");
+        }
+        fs::create_dir_all(root.path().join("repo/.git")).expect("mkdir repo");
+        Self { root }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.path().join("home")
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.root.path().join("repo")
+    }
+
+    fn sai(&self, cwd: &Path, args: &[&str]) -> Output {
+        let out = Command::new(env!("CARGO_BIN_EXE_sai"))
+            .args(args)
+            .current_dir(cwd)
+            .env("HOME", self.home())
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env("SAISPACE_DB_PATH", self.root.path().join("db/s.db"))
+            .output()
+            .expect("run sai");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    }
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+#[test]
+fn workflow_is_installed_idempotently_and_uninstalled_to_the_original_bytes() {
+    let sb = Sandbox::new();
+    let codex = sb.home().join(".codex/AGENTS.md");
+    let windsurf = sb.home().join(".codeium/windsurf/memories/global_rules.md");
+    let mdc = sb.repo().join(".cursor/rules/saispace.mdc");
+    let codex_original = "# Mis reglas de Codex\n\n- usa tabs\n";
+    fs::write(&codex, codex_original).expect("codex");
+    let rules = sb.home().join(".config/saispace/rules.md");
+    fs::create_dir_all(rules.parent().expect("parent")).expect("mkdir");
+    fs::write(&rules, "- responde corto\n").expect("rules");
+
+    sb.sai(&sb.repo(), &["setup", "rules"]);
+    let codex_text = read(&codex);
+    assert!(
+        codex_text.contains("saispace:workflow:start"),
+        "{codex_text}"
+    );
+    assert!(codex_text.contains("saispace:rules:start"), "{codex_text}");
+    assert!(codex_text.contains("sai memory search"), "{codex_text}");
+    assert!(
+        codex_text.ends_with(codex_original),
+        "user text kept: {codex_text}"
+    );
+    assert!(read(&windsurf).contains("sai check"));
+    let rule = read(&mdc);
+    assert!(rule.starts_with("---\ndescription:") && rule.contains("alwaysApply: true"));
+
+    let snapshot = [read(&codex), read(&windsurf), read(&mdc)];
+    let again = sb.sai(&sb.repo(), &["setup", "rules"]);
+    assert_eq!(
+        [read(&codex), read(&windsurf), read(&mdc)],
+        snapshot,
+        "idempotent"
+    );
+    let again = String::from_utf8_lossy(&again.stdout);
+    assert!(again.contains("flujo al día"), "{again}");
+    assert!(
+        !again.contains("actualizado") && !again.contains("flujo de saispace en"),
+        "nothing rewritten on a second run: {again}"
+    );
+
+    sb.sai(&sb.repo(), &["setup", "rules", "--uninstall"]);
+    assert_eq!(read(&codex), codex_original, "original bytes restored");
+    assert!(
+        !windsurf.exists(),
+        "file that only held saispace blocks removed"
+    );
+    assert!(!sb.repo().join(".cursor").exists(), "cursor rule removed");
+}
+
+#[test]
+fn workflow_without_rules_source_and_foreign_cursor_rule_is_left_alone() {
+    let sb = Sandbox::new();
+    let mdc = sb.repo().join(".cursor/rules/saispace.mdc");
+    fs::create_dir_all(mdc.parent().expect("parent")).expect("mkdir");
+    fs::write(&mdc, "mi regla propia\n").expect("mdc");
+
+    let out = sb.sai(&sb.repo(), &["setup", "rules"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("no es de saispace"), "{stdout}");
+    assert_eq!(read(&mdc), "mi regla propia\n");
+    assert!(read(&sb.home().join(".codex/AGENTS.md")).contains("saispace:workflow:start"));
+
+    sb.sai(&sb.repo(), &["setup", "rules", "--uninstall"]);
+    assert_eq!(read(&mdc), "mi regla propia\n");
+    assert!(!sb.home().join(".codex/AGENTS.md").exists());
+}
+
+#[test]
+fn outside_a_git_repo_cursor_gets_a_hint() {
+    let sb = Sandbox::new();
+    let outside = sb.root.path().join("plain");
+    fs::create_dir_all(&outside).expect("mkdir");
+    let out = sb.sai(&outside, &["setup", "rules"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("dentro de un repositorio git"), "{stdout}");
+}
+
+#[test]
+fn user_text_in_the_cursor_rule_survives_reinstall_and_uninstall() {
+    let sb = Sandbox::new();
+    let mdc = sb.repo().join(".cursor/rules/saispace.mdc");
+    sb.sai(&sb.repo(), &["setup", "rules"]);
+    let edited = format!("{}\nMi nota propia\n", read(&mdc));
+    fs::write(&mdc, &edited).expect("edit");
+
+    sb.sai(&sb.repo(), &["setup", "rules"]);
+    assert_eq!(read(&mdc), edited, "user note kept");
+    sb.sai(&sb.repo(), &["setup", "rules", "--uninstall"]);
+    let left = read(&mdc);
+    assert!(
+        left.contains("Mi nota propia") && !left.contains("saispace:workflow"),
+        "{left}"
+    );
+}
