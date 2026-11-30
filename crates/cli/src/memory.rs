@@ -911,7 +911,7 @@ async fn set_pinned(db: &Db, id: Uuid, pinned: bool) -> CliResult<()> {
     .await?;
     crate::out!(
         "{} {}",
-        if pinned { "fijada" } else { "desfijada" },
+        if pinned { "pinned" } else { "unpinned" },
         short_id(id)
     );
     Ok(())
