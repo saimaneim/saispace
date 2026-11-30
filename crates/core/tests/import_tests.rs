@@ -205,3 +205,73 @@ async fn missing_database_is_an_error_and_is_not_created() {
     );
     assert!(!missing.exists());
 }
+
+async fn engram_exec(engram: &Path, sql: &str) {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(engram))
+        .await
+        .unwrap();
+    sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn undated_source_rows_never_replace_a_stored_memory() {
+    let (_dir, db, engram) = setup().await;
+    db.import_engram(&engram, &options(None, false))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET content = 'edited locally' WHERE title = 'Use SQLite'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    engram_exec(
+        &engram,
+        "UPDATE observations SET content = 'old engram text', created_at = 'unknown',
+         updated_at = 'unknown' WHERE title = 'Use SQLite'",
+    )
+    .await;
+
+    let report = db
+        .import_engram(&engram, &options(None, false))
+        .await
+        .unwrap();
+
+    assert_eq!(report.imported, 0, "{report:?}");
+    let content: String =
+        sqlx::query_scalar("SELECT content FROM memories WHERE title = 'Use SQLite'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(content, "edited locally");
+}
+
+#[tokio::test]
+async fn conditional_save_keeps_a_newer_stored_row() {
+    use chrono::{Duration, Utc};
+    use saispace_core::SaveMemoryInput;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("s.db")).await.unwrap();
+    let input = |content: &str| SaveMemoryInput {
+        project_id: None,
+        project_name: Some("alpha".to_string()),
+        kind: MemoryKind::Decision,
+        title: "Storage".to_string(),
+        content: content.to_string(),
+        topic_key: Some("storage".to_string()),
+    };
+    let now = Utc::now();
+    db.save_memory_at(input("newer"), now, None).await.unwrap();
+
+    let older = db
+        .save_memory_if_newer(input("older"), now - Duration::days(1), None)
+        .await
+        .unwrap();
+    assert!(older.is_none());
+    let later = db
+        .save_memory_if_newer(input("later"), now + Duration::seconds(1), None)
+        .await
+        .unwrap();
+    assert_eq!(later.map(|m| m.content), Some("later".to_string()));
+}

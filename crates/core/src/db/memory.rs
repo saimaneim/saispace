@@ -306,6 +306,36 @@ impl Db {
         updated_at: DateTime<Utc>,
         created_at: Option<DateTime<Utc>>,
     ) -> CoreResult<Memory> {
+        self.upsert_memory(input, updated_at, created_at, false)
+            .await?
+            .ok_or_else(|| CoreError::Validation("memory not stored".to_string()))
+    }
+
+    /// Like [`Self::save_memory_at`], but leaves a stored row with the same
+    /// topic alone (returning `None`) when it was updated after `updated_at`.
+    /// The check and the write are one statement, so a concurrent edit is
+    /// never overwritten.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the input is invalid or the memory cannot be stored.
+    pub async fn save_memory_if_newer(
+        &self,
+        input: SaveMemoryInput,
+        updated_at: DateTime<Utc>,
+        created_at: Option<DateTime<Utc>>,
+    ) -> CoreResult<Option<Memory>> {
+        self.upsert_memory(input, updated_at, created_at, true)
+            .await
+    }
+
+    async fn upsert_memory(
+        &self,
+        input: SaveMemoryInput,
+        updated_at: DateTime<Utc>,
+        created_at: Option<DateTime<Utc>>,
+        only_if_newer: bool,
+    ) -> CoreResult<Option<Memory>> {
         let title = text_with_limit("title", &input.title, MAX_MEMORY_TITLE_CHARS)?;
         let content = text_with_limit("content", &input.content, MAX_MEMORY_CONTENT_CHARS)?;
         let title = self.scrub_secrets(&title).await?;
@@ -336,6 +366,7 @@ impl Db {
             ON CONFLICT (project_name, topic_key) WHERE topic_key <> ''
             DO UPDATE SET kind = excluded.kind, title = excluded.title, content = excluded.content,
                           project_id = excluded.project_id, updated_at = excluded.updated_at
+            WHERE ?10 = 0 OR julianday(memories.updated_at) <= julianday(excluded.updated_at)
             RETURNING {MEMORY_COLUMNS}
             "
         );
@@ -349,7 +380,8 @@ impl Db {
             .bind(topic_key)
             .bind(created_at.unwrap_or(updated_at))
             .bind(updated_at)
-            .fetch_one(&self.pool)
+            .bind(only_if_newer)
+            .fetch_optional(&self.pool)
             .await?;
         Ok(memory)
     }

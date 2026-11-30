@@ -68,7 +68,9 @@ struct Candidate {
     project: Option<String>,
     topic_key: String,
     created_at: Option<DateTime<Utc>>,
-    updated_at: DateTime<Utc>,
+    /// `None` when engram has no usable date: such a row never replaces one
+    /// already in saispace.
+    updated_at: Option<DateTime<Utc>>,
 }
 
 pub(crate) fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
@@ -184,6 +186,11 @@ fn summarized_sessions(observations: &[Observation]) -> HashSet<String> {
     observations
         .iter()
         .filter(|o| o.kind.as_deref() == Some("session_summary"))
+        .filter(|o| {
+            let filled =
+                |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
+            filled(&o.title) && filled(&o.content)
+        })
         .filter_map(|o| o.session_id.clone())
         .collect()
 }
@@ -197,8 +204,7 @@ fn observation_candidate(row: Observation) -> Candidate {
         // re-importing upserts instead of duplicating.
         .unwrap_or_else(|| format!("engram-obs-{}", row.id));
     let updated_at = parse_optional_time(row.updated_at.as_deref())
-        .or_else(|| parse_optional_time(row.created_at.as_deref()))
-        .unwrap_or_else(Utc::now);
+        .or_else(|| parse_optional_time(row.created_at.as_deref()));
     Candidate {
         source: format!("#{}", row.id),
         kind: row
@@ -217,9 +223,7 @@ fn observation_candidate(row: Observation) -> Candidate {
 
 fn session_candidate(row: Session) -> Candidate {
     let started = parse_optional_time(row.started_at.as_deref());
-    let updated_at = parse_optional_time(row.ended_at.as_deref())
-        .or(started)
-        .unwrap_or_else(Utc::now);
+    let updated_at = parse_optional_time(row.ended_at.as_deref()).or(started);
     let project = non_empty(row.project);
     let title = match (&project, started) {
         (Some(p), Some(at)) => format!("Resumen de sesión: {p} · {}", at.format("%Y-%m-%d")),
@@ -446,7 +450,14 @@ impl Db {
                 report.omitted += 1;
                 return Ok(());
             }
-            if existing.updated_at > candidate.updated_at {
+            let Some(updated_at) = candidate.updated_at else {
+                report.skipped.push(format!(
+                    "{}: sin fecha en engram, se conserva la de saispace",
+                    candidate.source
+                ));
+                return Ok(());
+            };
+            if existing.updated_at > updated_at {
                 report.skipped.push(format!(
                     "{}: editada después en saispace, se conserva",
                     candidate.source
@@ -465,12 +476,23 @@ impl Db {
                 content,
                 topic_key: Some(candidate.topic_key),
             };
-            if let Err(err) = self
-                .save_memory_at(input, candidate.updated_at, candidate.created_at)
+            let updated_at = candidate.updated_at.unwrap_or_else(Utc::now);
+            match self
+                .save_memory_if_newer(input, updated_at, candidate.created_at)
                 .await
             {
-                report.skipped.push(format!("{}: {err}", candidate.source));
-                return Ok(());
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    report.skipped.push(format!(
+                        "{}: editada después en saispace, se conserva",
+                        candidate.source
+                    ));
+                    return Ok(());
+                }
+                Err(err) => {
+                    report.skipped.push(format!("{}: {err}", candidate.source));
+                    return Ok(());
+                }
             }
         }
         report.imported += 1;
