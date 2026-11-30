@@ -7,4 +7,4 @@ fix = "Devuelve el texto o usa tracing"
 [check]
 kind = "forbid"
 pattern = '\be?print(ln)?!\('
-stop_at = '^\s*#\[cfg\(test\)\]'
+stop_at = '^\s*mod tests\b'

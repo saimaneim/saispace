@@ -5,4 +5,4 @@ files = ["apps/desktop/src/**/*.{ts,tsx}"]
 
 [check]
 kind = "forbid"
-pattern = ':\s*any\b|\bas any\b|<any>'
+pattern = '[:=<,|(]\s*any\b|\bas any\b'
