@@ -5,9 +5,11 @@ import * as matchers from "@testing-library/jest-dom/matchers";
 import { cleanup } from "@testing-library/react";
 import { applyLang } from "../lib/i18n";
 
+type DomMatchers<T> = Omit<TestingLibraryMatchers<void, T>, "toBeEmpty">;
+
 declare module "bun:test" {
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type -- module augmentation needs an interface
-  interface Matchers<T = unknown> extends TestingLibraryMatchers<unknown, T> {}
+  interface Matchers<T = unknown> extends DomMatchers<T> {}
 }
 
 expect.extend(matchers);

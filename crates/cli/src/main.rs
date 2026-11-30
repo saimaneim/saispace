@@ -27,7 +27,7 @@ mod setup_rules;
 mod skills;
 mod sync;
 mod tui;
-mod update;
+mod upgrade;
 
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -111,8 +111,11 @@ enum Command {
     Bench(bench::BenchArgs),
     #[command(about = "Show the daily memory and learning KPIs")]
     Kpi(kpi::KpiArgs),
-    #[command(about = "Install the latest release of sai, the MCP server and the app")]
-    Update(update::UpdateArgs),
+    #[command(
+        about = "Upgrade sai, the MCP server and the app to the latest release",
+        visible_alias = "update"
+    )]
+    Upgrade(upgrade::UpgradeArgs),
     #[command(about = "Browse memories, links and status in the terminal (read-only)")]
     Tui,
 }
@@ -142,7 +145,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Check(args) => rules::check(&args),
         Command::Doctor(args) => doctor::run(&args),
-        Command::Update(args) => update::run(&args),
+        Command::Upgrade(args) => upgrade::run(&args),
         Command::Sync(cmd) => sync::sync(&cmd).map(|()| ExitCode::SUCCESS),
         Command::Export(cmd) => sync::export(&cmd).map(|()| ExitCode::SUCCESS),
         Command::Init { name } => init::run(name.as_deref()).map(|()| ExitCode::SUCCESS),

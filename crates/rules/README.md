@@ -224,7 +224,7 @@ ignore = ["github", "discord"]
 
 ### `element`: JSX/TSX elements (ancestors, children, props)
 
-A lightweight JSX scanner (not a full AST: ignores strings, template literals,
+A syntactic JSX scanner (not a full AST: ignores strings, template literals,
 comments, `Foo<Bar>` generics and `a < b` comparisons) records each element's
 tag, attributes, children and ancestors. `element` filters elements and,
 depending on the assertion field, reports the element itself (line of `<`),
