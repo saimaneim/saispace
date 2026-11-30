@@ -5,6 +5,7 @@ pub mod error;
 pub mod error_log;
 
 use commands::{
+    about::{app_about, available_update, install_update},
     activity::{list_activity, list_activity_by_project},
     context::{list_context_files, read_context_file, write_context_file},
     favicon::project_favicon,
@@ -96,6 +97,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            app_about,
+            available_update,
+            install_update,
             list_projects,
             project_favicon,
             get_project,

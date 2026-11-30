@@ -23,7 +23,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, cached } from "../lib/api";
 import type { Project, TimelineDay, TimelineItem, TimelineKind } from "../lib/types";
 import { cn } from "../lib/utils";
 
@@ -296,7 +296,7 @@ interface HistoryTabProps {
 }
 
 export function HistoryTab({ project, refreshKey, onError }: HistoryTabProps) {
-  const [days, setDays] = useState<TimelineDay[] | null>(null);
+  const [days, setDays] = useState<TimelineDay[] | null>(() => cached.timeline(project.id) ?? null);
   const [filter, setFilter] = useState<Filter>("all");
   const seq = useRef(0);
 

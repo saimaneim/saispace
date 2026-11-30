@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, formatError } from "../lib/api";
+import { api, cached, formatError } from "../lib/api";
 import type { DuplicatePair, Memory, Project, StaleReport } from "../lib/types";
 import { cn, formatTimeAgo } from "../lib/utils";
 import { AgentContextDialog } from "./AgentContextDialog";
@@ -56,12 +56,17 @@ function formatFullDate(isoString: string): string {
 }
 
 export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabProps) {
-  const [memories, setMemories] = useState<Memory[]>([]);
-  const [loading, setLoading] = useState(refreshKey !== undefined);
-  const [duplicates, setDuplicates] = useState<DuplicatePair[]>([]);
+  const cachedMemories = cached.memories(project?.id ?? null, 200);
+  const [memories, setMemories] = useState<Memory[]>(cachedMemories ?? []);
+  const [loading, setLoading] = useState(refreshKey !== undefined && !cachedMemories);
+  const [duplicates, setDuplicates] = useState<DuplicatePair[]>(
+    () => cached.duplicates(project?.id ?? null) ?? [],
+  );
   const [dismissedPairKeys, setDismissedPairKeys] = useState<Set<string>>(new Set());
   const [showDuplicates, setShowDuplicates] = useState(false);
-  const [staleReport, setStaleReport] = useState<StaleReport>({ stale: [], surplus_sessions: [] });
+  const [staleReport, setStaleReport] = useState<StaleReport>(
+    () => cached.stale(project?.id ?? null) ?? { stale: [], surplus_sessions: [] },
+  );
   const [showStale, setShowStale] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(focusId ?? null);
   const [filter, setFilter] = useState("");

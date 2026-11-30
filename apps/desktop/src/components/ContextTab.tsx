@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, formatError } from "../lib/api";
+import { api, cached, formatError } from "../lib/api";
 import type { ContextFile, Project } from "../lib/types";
 import { cn } from "../lib/utils";
 import { Markdown } from "./Markdown";
@@ -215,7 +215,7 @@ Contexto y directrices principales de este proyecto.
 `;
 
 export function ContextTab({ project }: ContextTabProps) {
-  const [files, setFiles] = useState<ContextFile[]>([]);
+  const [files, setFiles] = useState<ContextFile[]>(() => cached.contextFiles(project.id) ?? []);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [content, setContent] = useState("");
   const [savedContent, setSavedContent] = useState("");

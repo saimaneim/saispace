@@ -346,3 +346,19 @@ export interface TimelineDay {
   date: string;
   items: TimelineItem[];
 }
+
+export interface HealthCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface About {
+  version: string;
+  commit: string;
+  repository: string;
+  platform: string;
+  dbPath: string;
+  dbBytes: number;
+  checks: HealthCheck[];
+}

@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  About,
   ActivityEvent,
   AgentContext,
   AiInventory,
@@ -48,13 +49,58 @@ export function formatError(err: unknown): string {
   return "Error inesperado";
 }
 
+/**
+ * Read commands whose last answer is kept, so a screen opened again paints
+ * at once from it while a fresh read runs (stale-while-revalidate). Writes go
+ * through the same bridge and refresh the screens that show them.
+ */
+const CACHED_READS = new Set([
+  "list_projects",
+  "plan_get",
+  "project_timeline",
+  "list_context_files",
+  "read_context_file",
+  "list_technologies",
+  "list_project_tech_rules",
+  "list_memories",
+  "memory_duplicates",
+  "memory_stale",
+  "global_ai_inventory",
+  "app_about",
+]);
+const readCache = new Map<string, unknown>();
+const inflight = new Map<string, Promise<unknown>>();
+
+function cacheKey(cmd: string, args?: Record<string, unknown>) {
+  return `${cmd}:${JSON.stringify(args ?? {})}`;
+}
+
+/** The last answer to a cached read, if there is one. */
+export function peek<T>(cmd: string, args?: Record<string, unknown>): T | undefined {
+  return readCache.get(cacheKey(cmd, args)) as T | undefined;
+}
+
+function cachedInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const key = cacheKey(cmd, args);
+  const pending = inflight.get(key);
+  if (pending) return pending as Promise<T>;
+  const request = invoke<T>(cmd, args)
+    .then((value) => {
+      readCache.set(key, value);
+      return value;
+    })
+    .finally(() => inflight.delete(key));
+  inflight.set(key, request);
+  return request;
+}
+
 async function invokeOrFallback<T>(
   cmd: string,
   args?: Record<string, unknown>,
   fallback?: T,
 ): Promise<T> {
   if (isTauri()) {
-    return invoke<T>(cmd, args);
+    return CACHED_READS.has(cmd) ? cachedInvoke<T>(cmd, args) : invoke<T>(cmd, args);
   }
   if (fallback !== undefined) {
     return fallback;
@@ -227,6 +273,12 @@ export const api = {
 
   openUrl: (url: string) => invokeOrFallback<void>("open_url", { url }),
 
+  about: () => invokeOrFallback<About>("app_about"),
+
+  availableUpdate: () => invokeOrFallback<string | null>("available_update", undefined, null),
+
+  installUpdate: () => invokeOrFallback<void>("install_update"),
+
   onActivityChanged: async (callback: () => void): Promise<UnlistenFn> => {
     if (!isTauri()) {
       return () => {};
@@ -234,3 +286,29 @@ export const api = {
     return listen("saispace:activity", () => callback());
   },
 };
+
+/** Last known answers, to paint a screen before its fresh read returns. */
+export const cached = {
+  plan: (projectId: string, filter: PlanFilter) => peek<Plan>("plan_get", { projectId, filter }),
+  timeline: (projectId: string) => peek<TimelineDay[]>("project_timeline", { projectId }),
+  contextFiles: (projectId: string) => peek<ContextFile[]>("list_context_files", { projectId }),
+  technologies: (projectId: string) => peek<Technology[]>("list_technologies", { projectId }),
+  memories: (projectId: string | null, limit?: number) =>
+    peek<Memory[]>("list_memories", { projectId, limit }),
+  duplicates: (projectId: string | null) =>
+    peek<DuplicatePair[]>("memory_duplicates", { projectId }),
+  stale: (projectId: string | null) => peek<StaleReport>("memory_stale", { projectId }),
+};
+
+/** Warms every tab of a project so switching tabs paints at once. */
+export function prefetchProject(projectId: string) {
+  if (!isTauri()) return;
+  const quiet = () => {};
+  api.getPlan(projectId, "all").catch(quiet);
+  api.projectTimeline(projectId).catch(quiet);
+  api.listContextFiles(projectId).catch(quiet);
+  api.listTechnologies(projectId).catch(quiet);
+  api.listMemories(projectId, 200).catch(quiet);
+  api.memoryDuplicates(projectId).catch(quiet);
+  api.memoryStale(projectId).catch(quiet);
+}
