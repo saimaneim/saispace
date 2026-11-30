@@ -213,7 +213,7 @@ pub enum MemoryCommand {
         prune_sessions: bool,
     },
     #[command(
-        about = "Pasada de mantenimiento: parecidas, sin uso, sesiones sobrantes y huérfanas. Sin --apply solo muestra el plan"
+        about = "Pasada de mantenimiento: parecidas, contradicciones, sin uso, sesiones sobrantes y huérfanas. Sin --apply solo muestra el plan"
     )]
     Tidy {
         #[arg(
@@ -628,6 +628,22 @@ async fn tidy(db: &Db, apply: bool, days: i64, all: bool, json: bool) -> CliResu
                 excerpt(&pair.a.title, 60),
                 short_id(pair.b.id),
                 excerpt(&pair.b.title, 60)
+            );
+        }
+    }
+    if !plan.conflicts.is_empty() {
+        crate::out!(
+            "# Se contradicen, decide cuál vale con la herramienta MCP resolve_conflict · {}",
+            plan.conflicts.len()
+        );
+        for conflict in &plan.conflicts {
+            crate::out!(
+                "- {} {} ≠ {} {} ({})",
+                short_id(conflict.a.id),
+                excerpt(&conflict.a.title, 60),
+                short_id(conflict.b.id),
+                excerpt(&conflict.b.title, 60),
+                conflict.reason.label()
             );
         }
     }

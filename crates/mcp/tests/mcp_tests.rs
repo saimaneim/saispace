@@ -95,7 +95,7 @@ async fn assert_expected_tools(
     // Every session loads this list: keep it within budget.
     let listed = serde_json::to_string(&tools_list.tools).expect("serialize tools");
     assert!(
-        listed.len() <= 8_600,
+        listed.len() <= 8_800,
         "tools/list grew to {} bytes",
         listed.len()
     );
@@ -127,6 +127,7 @@ async fn assert_expected_tools(
         "delete_memory",
         "link_memories",
         "consolidate_memories",
+        "resolve_conflict",
         "list_secrets",
         "request_secret_access",
     ] {
