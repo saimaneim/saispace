@@ -48,6 +48,12 @@ pub fn ensure_installed() -> io::Result<()> {
         return Ok(());
     };
     let exe = std::env::current_exe()?;
+    // An AppImage runs from a temporary mount; the launcher must start the
+    // AppImage file itself.
+    let launch = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| exe.clone());
     let exe_name = exe
         .file_name()
         .and_then(|name| name.to_str())
@@ -61,7 +67,7 @@ pub fn ensure_installed() -> io::Result<()> {
     let applications = data_dir.join("applications");
     let entry = format!(
         "[Desktop Entry]\nName=saispace\nComment=Memoria y contexto para agentes\nExec={exe}\nIcon={icon}\nType=Application\nCategories=Development;\nStartupWMClass={exe_name}\n",
-        exe = exec_argument(&exe),
+        exe = exec_argument(&launch),
         icon = icon_path.display(),
     );
     write_if_changed(
