@@ -213,14 +213,35 @@ export function Sidebar({
     lastZone.current = null;
   };
 
-  const onDragStart = ({ active }: DragStartEvent) => setActiveId(String(active.id));
+  // Real pointer height: dnd-kit's delta also counts the list's scroll.
+  const pointerY = useRef(0);
+  useEffect(() => {
+    if (!isDragging) return;
+    const track = (e: PointerEvent) => {
+      pointerY.current = e.clientY;
+    };
+    window.addEventListener("pointermove", track, { capture: true });
+    return () => window.removeEventListener("pointermove", track, { capture: true });
+  }, [isDragging]);
+
+  // Hiding the sidebar mid-drag drops nothing.
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  useEffect(() => {
+    if (!isOpen) setTarget(null);
+  }, [isOpen]);
+
+  const onDragStart = ({ active, activatorEvent }: DragStartEvent) => {
+    if (activatorEvent instanceof PointerEvent) pointerY.current = activatorEvent.clientY;
+    setActiveId(String(active.id));
+  };
 
   // The zone is read from the live layout on every move: the section under
   // the pointer wins, and between sections the last one stays, so the target
   // never flickers, even while the list scrolls.
-  const onDragMove = ({ active, activatorEvent, delta }: DragMoveEvent) => {
-    if (!(activatorEvent instanceof PointerEvent)) return;
-    const y = activatorEvent.clientY + delta.y;
+  const onDragMove = ({ active }: DragMoveEvent) => {
+    if (!isOpenRef.current) return;
+    const y = pointerY.current;
     const zones = [...(navRef.current?.querySelectorAll<HTMLElement>("[data-zone]") ?? [])];
     const hit = zones.find((z) => {
       const r = z.getBoundingClientRect();
@@ -241,7 +262,7 @@ export function Sidebar({
   };
 
   const onDragEnd = () => {
-    const drop = targetRef.current;
+    const drop = isOpenRef.current ? targetRef.current : null;
     const moved = activeId ? byId.get(activeId) : undefined;
     resetDrag();
     suppressClick.current = true;
