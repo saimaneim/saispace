@@ -36,8 +36,8 @@ jobs:
               - 'Cargo.lock'
               - 'Cargo.toml'
             frontend:
-              - 'apps/desktop/**'
-              - '!apps/desktop/src-tauri/**'
+              - 'apps/desktop/*'
+              - 'apps/desktop/!(src-tauri)/**'
             plugins:
               - 'integrations/**'
 
