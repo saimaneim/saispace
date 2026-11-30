@@ -234,7 +234,7 @@ fn integration_checks(home: &Path) -> Vec<Check> {
             client.label(),
             client.agent_name(),
             client.install_dir(home),
-            contains(&client.config_path(home), mcp),
+            client.is_wired(home),
         )
     }));
     agents

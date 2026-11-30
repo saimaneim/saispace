@@ -304,8 +304,9 @@ pub(crate) fn read_settings_object(path: &Path) -> CliResult<Value> {
     }
     // Zed, Amp and VS Code-style configs allow comments and trailing commas;
     // they are dropped on rewrite (the `.bak` keeps the original).
-    let parsed: Value = serde_json::from_str(&raw)
-        .or_else(|err| serde_json::from_str(&strip_jsonc(&raw)).map_err(|_| err))?;
+    let parsed: Value = serde_json::from_str(&raw).or_else(|err| {
+        serde_json::from_str(&saispace_core::mcp_clients::strip_jsonc(&raw)).map_err(|_| err)
+    })?;
     if !parsed.is_object() {
         return Err(CliError::Usage(format!(
             "{} debe ser un objeto JSON",
@@ -313,48 +314,6 @@ pub(crate) fn read_settings_object(path: &Path) -> CliResult<Value> {
         )));
     }
     Ok(parsed)
-}
-
-/// `text` without `//` and `/* */` comments or trailing commas, leaving
-/// string contents untouched.
-fn strip_jsonc(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                out.push(c);
-                while let Some(s) = chars.next() {
-                    out.push(s);
-                    match s {
-                        '\\' => out.extend(chars.next()),
-                        '"' => break,
-                        _ => {}
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'/') => while chars.next_if(|&n| n != '\n').is_some() {},
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut previous = ' ';
-                for n in chars.by_ref() {
-                    if previous == '*' && n == '/' {
-                        break;
-                    }
-                    previous = n;
-                }
-            }
-            ']' | '}' => {
-                let kept = out.trim_end().len();
-                if out[..kept].ends_with(',') {
-                    out.truncate(kept - 1);
-                }
-                out.push(c);
-            }
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 /// Writes `value` as pretty JSON to `path`, through a dotfiles symlink to its

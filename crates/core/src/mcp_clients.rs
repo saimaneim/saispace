@@ -135,6 +135,7 @@ impl McpClient {
             Self::GeminiCli => home.join(".gemini/settings.json"),
             Self::Antigravity => home.join(".gemini/config/mcp_config.json"),
             Self::ClaudeDesktop => claude_desktop_dir(home).join("claude_desktop_config.json"),
+            Self::Zed if cfg!(windows) => app_data_dir(home).join("Zed/settings.json"),
             Self::Zed => xdg.join("zed/settings.json"),
             Self::Cline => self
                 .install_dir(home)
@@ -197,6 +198,22 @@ impl McpClient {
         }
     }
 
+    /// Whether the client's config has an active saispace server entry.
+    #[must_use]
+    pub fn is_wired(self, home: &Path) -> bool {
+        let Ok(text) = std::fs::read_to_string(self.config_path(home)) else {
+            return false;
+        };
+        match self.format() {
+            ConfigFormat::Toml => text
+                .lines()
+                .any(|line| line.trim() == "[mcp_servers.saispace]"),
+            ConfigFormat::Json => serde_json::from_str::<serde_json::Value>(&text)
+                .or_else(|_| serde_json::from_str(&strip_jsonc(&text)))
+                .is_ok_and(|root| root[self.servers_key()].get("saispace").is_some()),
+        }
+    }
+
     #[must_use]
     pub fn format(self) -> ConfigFormat {
         if self == Self::Codex {
@@ -241,4 +258,75 @@ fn vscode_user_dir(home: &Path) -> PathBuf {
 
 fn claude_desktop_dir(home: &Path) -> PathBuf {
     app_data_dir(home).join("Claude")
+}
+
+/// `text` with `//` and `/* */` comments turned into a space (so the tokens
+/// around them never merge) and trailing commas dropped, leaving string
+/// contents untouched.
+#[must_use]
+pub fn strip_jsonc(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                out.push(c);
+                while let Some(s) = chars.next() {
+                    out.push(s);
+                    match s {
+                        '\\' => out.extend(chars.next()),
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'/') => while chars.next_if(|&n| n != '\n').is_some() {},
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut previous = ' ';
+                for n in chars.by_ref() {
+                    if previous == '*' && n == '/' {
+                        break;
+                    }
+                    previous = n;
+                }
+                out.push(' ');
+            }
+            ']' | '}' => {
+                let kept = out.trim_end().len();
+                if out[..kept].ends_with(',') {
+                    out.truncate(kept - 1);
+                }
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comments_never_join_tokens() {
+        let text = r#"{"tab_size":1/* note */0}"#;
+        assert!(serde_json::from_str::<serde_json::Value>(&strip_jsonc(text)).is_err());
+    }
+
+    #[test]
+    fn a_comment_naming_the_server_is_not_a_connection() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = McpClient::Kiro.config_path(home.path());
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(&path, "// saispace-mcp removed\n{\"mcpServers\": {},}\n").expect("seed");
+        assert!(!McpClient::Kiro.is_wired(home.path()));
+        std::fs::write(
+            &path,
+            r#"{"mcpServers": {"saispace": {"command": "saispace-mcp"}}}"#,
+        )
+        .expect("seed");
+        assert!(McpClient::Kiro.is_wired(home.path()));
+    }
 }
