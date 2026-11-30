@@ -180,6 +180,12 @@ function GoalSection({
 }: GoalSectionProps) {
   const { goal } = item;
   const [newTask, setNewTask] = useState("");
+  const hasTaskDraft = newTask.trim() !== "";
+  useEffect(() => {
+    const id = `plan-task-draft-${goal.id}`;
+    setUnsaved(id, hasTaskDraft);
+    return () => setUnsaved(id, false);
+  }, [hasTaskDraft, goal.id]);
   const progress = item.total === 0 ? 0 : Math.round((item.done / item.total) * 100);
   const allDone = goal.status === "active" && item.total > 0 && item.done === item.total;
 
