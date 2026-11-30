@@ -293,7 +293,7 @@ function AboutSection({ about }: { about: About | null }) {
 
   const install = (tag: string) => {
     setUpdate({ kind: "installing", tag });
-    api.installUpdate(tag).catch((err: unknown) =>
+    api.installUpdate().catch((err: unknown) =>
       setUpdate({
         kind: "failed",
         message: (err as { message?: string })?.message ?? String(err),

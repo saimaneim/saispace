@@ -57,6 +57,10 @@ pub async fn app_about() -> CommandResult<About> {
 /// Returns an error if GitHub cannot be reached.
 #[tauri::command]
 pub async fn available_update() -> CommandResult<Option<String>> {
+    newer_release().await
+}
+
+async fn newer_release() -> CommandResult<Option<String>> {
     let release: serde_json::Value = reqwest::Client::builder()
         .user_agent("saispace-desktop")
         .timeout(Duration::from_secs(8))
@@ -89,20 +93,25 @@ fn is_newer(tag: &str, installed: &str) -> bool {
     !tag.is_empty() && parse(tag) > parse(installed)
 }
 
-/// Installs release `tag` with its own `install.sh` into this app's folder:
+/// Installs the latest release, when it is newer than this build, with its
+/// own `install.sh` into this app's folder:
 /// every binary (sai, saispace-mcp, the app) is swapped in place, so a run
 /// that stopped half way is finished by the next one. The launcher is left
 /// untouched and the app restarts afterwards.
 ///
 /// # Errors
 ///
-/// Returns an error on Windows, on a malformed tag or if the install fails.
+/// Returns an error on Windows, when no newer release exists or if the install fails.
 #[tauri::command]
-pub async fn install_update(app: tauri::AppHandle, tag: String) -> CommandResult<()> {
+pub async fn install_update(app: tauri::AppHandle) -> CommandResult<()> {
     if UPDATING.swap(true, Ordering::SeqCst) {
         return Err(CoreError::Validation("ya hay una actualización en curso".to_string()).into());
     }
-    let result = run_installer(&tag).await;
+    let result = match newer_release().await {
+        Ok(Some(tag)) => run_installer(&tag).await,
+        Ok(None) => Err(CoreError::Validation("ya tienes la última versión".to_string()).into()),
+        Err(err) => Err(err),
+    };
     UPDATING.store(false, Ordering::SeqCst);
     result?;
     app.restart();
@@ -137,7 +146,13 @@ async fn run_installer(tag: &str) -> CommandResult<()> {
         .ok_or_else(|| CoreError::Validation("no sé dónde está instalada la app".to_string()))?;
     let script = format!("https://github.com/{REPO}/releases/download/{tag}/install.sh");
     let output = tokio::process::Command::new("sh")
-        .args(["-c", "curl -fsSL \"$0\" | sh", &script])
+        // Download first: a failed download must not reach `sh` as an empty,
+        // successful script.
+        .args([
+            "-c",
+            "set -e; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; curl -fsSL -o \"$f\" \"$0\"; sh \"$f\"",
+            &script,
+        ])
         .env("SAISPACE_VERSION", tag)
         .env("SAISPACE_BIN_DIR", &bin_dir)
         .output()

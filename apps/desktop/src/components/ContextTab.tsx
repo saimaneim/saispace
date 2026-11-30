@@ -236,10 +236,9 @@ export function ContextTab({ project }: ContextTabProps) {
     try {
       const list = await api.listContextFiles(project.id);
       setFiles(list);
+      setFilesFresh(true);
     } catch {
       setFiles([]);
-    } finally {
-      setFilesFresh(true);
     }
   }, [project.id]);
 

@@ -24,7 +24,7 @@ fi
 archive="saispace-$version-$target.tar.gz"
 base="https://github.com/$repo/releases/download/$version"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp"; rm -f "$bin_dir"/.*.new.$$' EXIT
 
 curl -fsSL -o "$tmp/$archive" "$base/$archive"
 curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
@@ -38,12 +38,18 @@ fi
 
 mkdir -p "$bin_dir"
 tar -xzf "$tmp/$archive" -C "$tmp"
-# Each binary goes in under a temp name and is renamed over the old one, so a
-# running copy (the app, the MCP server or `sai update` itself) keeps working.
+# Every binary is staged first under a name unique to this run, then each is
+# renamed over the old one: a running copy (the app, the MCP server or
+# `sai update` itself) keeps working, two runs never share a staging file and
+# a failed copy leaves the old set in place.
+staged=""
 for bin in sai saispace-mcp saispace; do
   [ -f "$tmp/$bin" ] || continue
-  install -m 755 "$tmp/$bin" "$bin_dir/.$bin.new"
-  mv -f "$bin_dir/.$bin.new" "$bin_dir/$bin"
+  install -m 755 "$tmp/$bin" "$bin_dir/.$bin.new.$$"
+  staged="$staged $bin"
+done
+for bin in $staged; do
+  mv -f "$bin_dir/.$bin.new.$$" "$bin_dir/$bin"
 done
 echo "Installed $version in $bin_dir. Next: sai setup <agent> and sai doctor. To update: sai update"
 case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Add $bin_dir to your PATH" ;; esac
