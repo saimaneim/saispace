@@ -2,7 +2,8 @@
 //! own config file. Idempotent, backs the file up once (`.bak`) and leaves
 //! every other server untouched.
 
-use crate::setup::{read_settings_object, write_json_atomic_with_backup};
+use crate::setup::{json_step, read_settings_object};
+use crate::setup_plan::Step;
 use crate::{CliError, CliResult};
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -140,12 +141,36 @@ fn without_toml_block(text: &str) -> String {
     out
 }
 
+#[cfg(test)]
 /// Adds or refreshes the entry. Returns whether the file changed.
 ///
 /// # Errors
 ///
 /// Returns an error if the file is not valid JSON/an object or cannot be written.
 pub fn install(client: Client, path: &Path, command: &str) -> CliResult<bool> {
+    let steps = plan_install(client, path, command)?;
+    crate::setup_plan::execute(&steps)?;
+    Ok(!steps.is_empty())
+}
+
+#[cfg(test)]
+/// Removes the entry. Returns whether it was there.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or written.
+pub fn uninstall(client: Client, path: &Path) -> CliResult<bool> {
+    let steps = plan_uninstall(client, path)?;
+    crate::setup_plan::execute(&steps)?;
+    Ok(!steps.is_empty())
+}
+
+/// The change [`install`] makes, without touching the disk.
+///
+/// # Errors
+///
+/// Returns an error if the file is not valid JSON/an object or cannot be read.
+pub(crate) fn plan_install(client: Client, path: &Path, command: &str) -> CliResult<Vec<Step>> {
     if client == Client::Codex {
         // Only a missing file counts as empty: any other read error must not
         // end with the user's config replaced by the saispace block alone.
@@ -154,80 +179,89 @@ pub fn install(client: Client, path: &Path, command: &str) -> CliResult<bool> {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(err) => return Err(err.into()),
         };
-        let mut next = without_toml_block(&current).trim_end().to_string();
+        let stripped = without_toml_block(&current);
+        let mut next = stripped.trim_end().to_string();
         if !next.is_empty() {
             next.push_str("\n\n");
         }
         next.push_str(&toml_block(command));
         if next == current {
-            return Ok(false);
+            return Ok(Vec::new());
         }
-        backup_once(path)?;
-        crate::setup_rules::write_atomic(path, &next)?;
-        return Ok(true);
+        let verb = if stripped == current {
+            "añade"
+        } else {
+            "actualiza"
+        };
+        return Ok(vec![
+            Step::write(path, next, format!("{verb} [mcp_servers.{SERVER}]")).with_backup_of(path),
+        ]);
     }
     let mut root = read_settings_object(path)?;
     let entry = json_entry(client, command);
+    let key = client.servers_key();
     let obj = root
         .as_object_mut()
         .ok_or_else(|| CliError::Usage(format!("{} no es un objeto JSON", path.display())))?;
-    let servers = obj
-        .entry(client.servers_key())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let servers = servers.as_object_mut().ok_or_else(|| {
-        CliError::Usage(format!(
-            "{}: «{}» no es un objeto",
-            path.display(),
-            client.servers_key()
-        ))
-    })?;
-    if servers.get(SERVER) == Some(&entry) {
-        return Ok(false);
-    }
+    let servers = obj.entry(key).or_insert_with(|| Value::Object(Map::new()));
+    let servers = servers
+        .as_object_mut()
+        .ok_or_else(|| CliError::Usage(format!("{}: «{key}» no es un objeto", path.display())))?;
+    let verb = match servers.get(SERVER) {
+        Some(current) if current == &entry => return Ok(Vec::new()),
+        Some(_) => "actualiza",
+        None => "añade",
+    };
     servers.insert(SERVER.to_string(), entry);
-    write_json_atomic_with_backup(path, &root)?;
-    Ok(true)
+    Ok(vec![json_step(
+        path,
+        &root,
+        format!("{verb} {key}.{SERVER}"),
+    )?])
 }
 
-/// Removes the entry. Returns whether it was there.
+/// The change [`uninstall`] makes, without touching the disk.
 ///
 /// # Errors
 ///
-/// Returns an error if the file cannot be read or written.
-pub fn uninstall(client: Client, path: &Path) -> CliResult<bool> {
+/// Returns an error if the file cannot be read or parsed.
+pub(crate) fn plan_uninstall(client: Client, path: &Path) -> CliResult<Vec<Step>> {
     if !path.exists() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     if client == Client::Codex {
         let current = fs::read_to_string(path)?;
-        let next = without_toml_block(&current);
-        if next == current {
-            return Ok(false);
+        let stripped = without_toml_block(&current);
+        if stripped == current {
+            return Ok(Vec::new());
         }
-        backup_once(path)?;
-        crate::setup_rules::write_atomic(path, &next)?;
-        return Ok(true);
+        // Drop the blank line `install` put before the block.
+        let next = match stripped.strip_suffix("\n\n") {
+            Some(rest) => format!("{rest}\n"),
+            None => stripped,
+        };
+        return Ok(vec![
+            Step::write(path, next, format!("quita [mcp_servers.{SERVER}]")).with_backup_of(path),
+        ]);
     }
     let mut root = read_settings_object(path)?;
-    let removed = root
-        .get_mut(client.servers_key())
-        .and_then(Value::as_object_mut)
-        .and_then(|s| s.remove(SERVER))
-        .is_some();
-    if removed {
-        write_json_atomic_with_backup(path, &root)?;
+    let key = client.servers_key();
+    let Some(servers) = root.get_mut(key).and_then(Value::as_object_mut) else {
+        return Ok(Vec::new());
+    };
+    if servers.remove(SERVER).is_none() {
+        return Ok(Vec::new());
     }
-    Ok(removed)
-}
-
-fn backup_once(path: &Path) -> CliResult<()> {
-    if path.exists() {
-        let backup = PathBuf::from(format!("{}.bak", path.display()));
-        if !backup.exists() {
-            fs::copy(path, &backup)?;
-        }
+    if servers.is_empty()
+        && let Some(obj) = root.as_object_mut()
+    {
+        obj.remove(key);
     }
-    Ok(())
+    Ok(vec![json_step(
+        path,
+        &root,
+        format!("quita {key}.{SERVER}"),
+    )?])
 }
 
 /// Snippets to paste into any other MCP client.
