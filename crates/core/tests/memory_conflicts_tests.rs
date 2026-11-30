@@ -177,6 +177,32 @@ async fn a_large_group_still_reports_opposite_rules() {
 }
 
 #[tokio::test]
+async fn a_large_group_flags_every_rule_without_pairing_them_all() {
+    let (db, project) = setup().await;
+    let mut ids = std::collections::HashSet::new();
+    for n in 0..60 {
+        for title in ["Usar biome para formatear", "No usar biome para formatear"] {
+            ids.insert(save(&db, &project, title, &format!("caso {n}")).await.id);
+        }
+    }
+
+    let found = db
+        .memory_conflicts(MemoryScope::Project(project.id), usize::MAX)
+        .await
+        .expect("conflicts");
+    // Every "do" against every "don't" would be 3600 pairs.
+    assert_eq!(found.len(), 60, "{found:?}");
+    let flagged: std::collections::HashSet<_> =
+        found.iter().flat_map(|c| [c.a.id, c.b.id]).collect();
+    assert_eq!(flagged, ids);
+    assert!(
+        found
+            .iter()
+            .all(|c| c.reason == ConflictReason::OppositePolarity)
+    );
+}
+
+#[tokio::test]
 async fn agreeing_or_separated_memories_do_not_conflict() {
     let (db, project) = setup().await;
     let other = db

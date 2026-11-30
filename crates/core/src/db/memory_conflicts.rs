@@ -7,7 +7,7 @@ use crate::db::Db;
 use crate::db::memory::{fold_accents_lowercase, memory_tokens, title_words};
 use crate::db::memory_graph::short_id;
 use crate::error::{CoreError, CoreResult};
-use crate::models::{Memory, MemoryScope};
+use crate::models::{Memory, MemoryKind, MemoryScope};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -119,6 +119,23 @@ struct ConflictRow {
 }
 
 impl ConflictRow {
+    fn from_memory(m: &Memory) -> Self {
+        Self {
+            id: m.id,
+            project_id: m.project_id,
+            project_name: m.project_name.clone().unwrap_or_default(),
+            title: m.title.clone(),
+            topic_key: m.topic_key.clone().unwrap_or_default(),
+            snippet: m
+                .content
+                .chars()
+                .take(usize::try_from(CONTENT_PREFIX_CHARS).unwrap_or(usize::MAX))
+                .collect(),
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        }
+    }
+
     /// Memories conflict only within one project (or among global ones).
     fn project_key(&self) -> String {
         self.project_id.map_or_else(
@@ -247,9 +264,31 @@ struct Found {
     reason: ConflictReason,
 }
 
+/// Why two memories sharing `basis` contradict each other, if they do.
+/// `overlap` is only computed when the polarity alone does not settle it.
+fn conflict_reason(
+    basis: &Basis,
+    a: Polarity,
+    b: Polarity,
+    overlap: impl FnOnce() -> f64,
+) -> Option<ConflictReason> {
+    let opposite = matches!(
+        (a, b),
+        (Polarity::Positive, Polarity::Negative) | (Polarity::Negative, Polarity::Positive)
+    );
+    if opposite {
+        Some(ConflictReason::OppositePolarity)
+    } else if matches!(basis, Basis::Topic(_)) && overlap() < MAX_DIVERGENT_OVERLAP {
+        Some(ConflictReason::DivergentContent)
+    } else {
+        None
+    }
+}
+
 /// Pairs of one bucket worth comparing. In an oversized bucket only a "do"
-/// against a "don't" is: content there is too generic to compare, but tidy
-/// must still never merge a rule with its opposite.
+/// against a "don't" is, and only enough of them to flag every member once:
+/// content there is too generic to compare, and pairing every "do" with every
+/// "don't" would grow quadratically. `memories_conflict` guards tidy's merges.
 fn candidate_pairs(members: &[usize], polarity: &[Polarity]) -> Vec<(usize, usize)> {
     if members.len() <= MAX_BUCKET {
         return members
@@ -258,14 +297,22 @@ fn candidate_pairs(members: &[usize], polarity: &[Polarity]) -> Vec<(usize, usiz
             .flat_map(|(pos, &i)| members[pos + 1..].iter().map(move |&j| (i, j)))
             .collect();
     }
-    let of = |wanted: Polarity| {
+    let of = |wanted: Polarity| -> Vec<usize> {
         members
             .iter()
             .copied()
-            .filter(move |&k| polarity[k] == wanted)
+            .filter(|&k| polarity[k] == wanted)
+            .collect()
     };
-    of(Polarity::Positive)
-        .flat_map(|i| of(Polarity::Negative).map(move |j| (i, j)))
+    let (positive, negative) = (of(Polarity::Positive), of(Polarity::Negative));
+    let (longer, shorter) = if positive.len() >= negative.len() {
+        (positive, negative)
+    } else {
+        (negative, positive)
+    };
+    longer
+        .into_iter()
+        .zip(shorter.into_iter().cycle())
         .collect()
 }
 
@@ -293,25 +340,18 @@ fn find_conflicts(rows: &[ConflictRow]) -> Vec<Found> {
             if seen.contains(&key) {
                 continue;
             }
-            let opposite = matches!(
-                (polarity[i], polarity[j]),
-                (Polarity::Positive, Polarity::Negative) | (Polarity::Negative, Polarity::Positive)
-            );
-            let reason = if opposite {
-                ConflictReason::OppositePolarity
-            } else if matches!(basis, Basis::Topic(_)) {
-                let mut words = |k: usize| {
+            let overlap = || {
+                for k in [i, j] {
                     tokens
                         .entry(k)
-                        .or_insert_with(|| memory_tokens(&rows[k].title, &rows[k].snippet))
-                        .clone()
-                };
-                let (wi, wj) = (words(i), words(j));
-                if word_overlap(&wi, &wj) >= MAX_DIVERGENT_OVERLAP {
-                    continue;
+                        .or_insert_with(|| memory_tokens(&rows[k].title, &rows[k].snippet));
                 }
-                ConflictReason::DivergentContent
-            } else {
+                match (tokens.get(&i), tokens.get(&j)) {
+                    (Some(a), Some(b)) => word_overlap(a, b),
+                    _ => 1.0,
+                }
+            };
+            let Some(reason) = conflict_reason(basis, polarity[i], polarity[j], overlap) else {
                 continue;
             };
             seen.insert(key);
@@ -334,6 +374,35 @@ fn find_conflicts(rows: &[ConflictRow]) -> Vec<Found> {
         (b.updated_at, b.id, rows[y.older].id).cmp(&(a.updated_at, a.id, rows[x.older].id))
     });
     found
+}
+
+/// Whether two memories contradict each other, checked directly instead of
+/// through `memory_conflicts`, which samples oversized groups.
+pub(crate) fn memories_conflict(a: &Memory, b: &Memory) -> bool {
+    if [a, b].iter().any(|m| m.kind == MemoryKind::SessionSummary) {
+        return false;
+    }
+    let [ra, rb] = [a, b].map(ConflictRow::from_memory);
+    if ra.project_key() != rb.project_key() {
+        return false;
+    }
+    let (pa, pb) = (
+        memory_polarity(&ra.title, &ra.snippet),
+        memory_polarity(&rb.title, &rb.snippet),
+    );
+    let shared_b = bases(&rb);
+    bases(&ra)
+        .iter()
+        .filter(|basis| shared_b.contains(basis))
+        .any(|basis| {
+            conflict_reason(basis, pa, pb, || {
+                word_overlap(
+                    &memory_tokens(&ra.title, &ra.snippet),
+                    &memory_tokens(&rb.title, &rb.snippet),
+                )
+            })
+            .is_some()
+        })
 }
 
 impl Db {
@@ -489,7 +558,43 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use super::{Polarity, file_references, memory_polarity, rule_subject};
+    use super::{Polarity, file_references, memories_conflict, memory_polarity, rule_subject};
+    use crate::models::{Memory, MemoryKind, Visibility};
+    use chrono::Utc;
+    use uuid::Uuid;
+
+    fn memory(project_id: Uuid, title: &str, content: &str) -> Memory {
+        Memory {
+            id: Uuid::new_v4(),
+            project_id: Some(project_id),
+            project_name: None,
+            kind: MemoryKind::Decision,
+            title: title.to_string(),
+            content: content.to_string(),
+            topic_key: None,
+            pinned: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_used_at: None,
+            use_count: 0,
+            superseded_by: None,
+            scope: Visibility::default(),
+        }
+    }
+
+    #[test]
+    fn opposite_rules_conflict_when_checked_directly() {
+        let project = Uuid::new_v4();
+        let usar = memory(project, "Usar biome para formatear", "caso 1");
+        let no_usar = memory(project, "No usar biome para formatear", "caso 1");
+        let otra = memory(project, "Usar biome para formatear", "caso 2");
+        assert!(memories_conflict(&usar, &no_usar));
+        assert!(!memories_conflict(&usar, &otra));
+        assert!(!memories_conflict(
+            &usar,
+            &memory(Uuid::new_v4(), "No usar biome para formatear", "caso 1")
+        ));
+    }
 
     #[test]
     fn polarity_reads_spanish_and_english_without_accents() {

@@ -5,7 +5,7 @@
 //! reported: which side is right is a human call. Nothing is deleted.
 
 use crate::db::Db;
-use crate::db::memory_conflicts::MemoryConflict;
+use crate::db::memory_conflicts::{MemoryConflict, memories_conflict};
 use crate::db::memory_dupes::DuplicatePair;
 use crate::db::memory_orphans::OrphanGroup;
 use crate::error::CoreResult;
@@ -84,12 +84,7 @@ impl Db {
                 in_scope.then(|| (g, project.clone()))
             })
             .collect();
-        // Every conflict guards the merges, not only the ones listed.
-        let mut conflicts = self.memory_conflicts(scope, usize::MAX).await?;
-        let conflicting: std::collections::HashSet<_> = conflicts
-            .iter()
-            .flat_map(|c| [(c.a.id, c.b.id), (c.b.id, c.a.id)])
-            .collect();
+        let conflicts = self.memory_conflicts(scope, MAX_PAIRS).await?;
         // A personal note is never merged into a shared one (or the reverse):
         // the merged text would change who can see it. Look-alikes that
         // contradict each other ("Usar X" / "No usar X") are never merged.
@@ -98,10 +93,9 @@ impl Db {
             .await?
             .into_iter()
             .filter(|pair| pair.a.scope == pair.b.scope)
-            .filter(|pair| !conflicting.contains(&(pair.a.id, pair.b.id)))
+            .filter(|pair| !memories_conflict(&pair.a, &pair.b))
             .take(MAX_PAIRS)
             .collect();
-        conflicts.truncate(MAX_PAIRS);
         Ok(TidyPlan {
             duplicates,
             stale: report.stale,

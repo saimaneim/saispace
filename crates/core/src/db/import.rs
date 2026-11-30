@@ -415,13 +415,6 @@ impl Db {
                 .push(format!("{}: tema vacío", candidate.source));
             return Ok(());
         }
-        if !seen.insert((project_name.clone(), topic_key.clone())) {
-            report.skipped.push(format!(
-                "{}: versión antigua de {topic_key}",
-                candidate.source
-            ));
-            return Ok(());
-        }
         let (title, title_redactions) =
             clean_text(&candidate.title, vault_names, MAX_MEMORY_TITLE_CHARS);
         let (content, content_redactions) =
@@ -430,6 +423,13 @@ impl Db {
             report
                 .skipped
                 .push(format!("{}: sin título o contenido", candidate.source));
+            return Ok(());
+        }
+        if !seen.insert((project_name.clone(), topic_key.clone())) {
+            report.skipped.push(format!(
+                "{}: versión antigua de {topic_key}",
+                candidate.source
+            ));
             return Ok(());
         }
 

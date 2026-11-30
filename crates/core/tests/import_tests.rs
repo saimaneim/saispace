@@ -275,3 +275,31 @@ async fn conditional_save_keeps_a_newer_stored_row() {
         .unwrap();
     assert_eq!(later.map(|m| m.content), Some("later".to_string()));
 }
+
+#[tokio::test]
+async fn invalid_newest_observation_does_not_hide_an_older_valid_one() {
+    let (_dir, db, engram) = setup().await;
+    engram_exec(
+        &engram,
+        "INSERT INTO observations (session_id, type, title, content, project, scope, topic_key,
+         created_at, updated_at) VALUES ('s-3', 'decision', '   ', 'blank title', 'alpha',
+         'project', 'storage-choice', '2026-11-03 10:05:00', '2026-11-03 10:06:00')",
+    )
+    .await;
+
+    let report = db
+        .import_engram(&engram, &options(None, false))
+        .await
+        .unwrap();
+
+    let content: String =
+        sqlx::query_scalar("SELECT content FROM memories WHERE title = 'Use SQLite'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(content, "Local first, no cloud", "{report:?}");
+    assert!(
+        report.skipped.iter().any(|s| s.contains("sin título")),
+        "{report:?}"
+    );
+}
