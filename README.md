@@ -127,6 +127,11 @@ $ sai memory connect 90f0ad12 1ae0c0f3 --relation depends_on
 $ sai memory merge 90f0ad12 55b298f2 --title "…" --content -   # archive, never delete
 $ sai memory context        # memory index for the current project
 $ sai check                 # run .agents/checks against the repo
+$ sai rule add|list|show|rm # manage the rules in .agents/checks
+$ sai context src/app.ts    # rules and guides that apply to these files
+$ sai plan                  # goals and tasks; sai plan goal|task|done|complete
+$ sai secret list|request|set|run|rm   # stored secrets: agents use them with permission, never seeing the value
+$ sai tui                   # browse memories, links and status in the terminal (read-only)
 $ sai skills sync           # link .agents/skills into .claude/skills (Claude Code)
 $ sai setup opencode        # install the OpenCode plugin
 $ sai setup claude          # install the Claude Code memory hooks
