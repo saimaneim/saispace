@@ -241,7 +241,7 @@ export function ContextTab({ project }: ContextTabProps) {
       setFiles(list);
       setFilesFresh(true);
     } catch {
-      if (seq === filesSeq.current) setFiles([]);
+      // Keep the last known list so a failed refresh does not wipe the selection.
     }
   }, [project.id]);
 

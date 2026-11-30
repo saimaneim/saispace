@@ -105,11 +105,13 @@ fn is_newer(tag: &str, installed: &str) -> bool {
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle) -> CommandResult<()> {
     if UPDATING.swap(true, Ordering::SeqCst) {
-        return Err(CoreError::Validation("ya hay una actualización en curso".to_string()).into());
+        return Err(CoreError::Validation("an update is already in progress".to_string()).into());
     }
     let result = match newer_release().await {
         Ok(Some(tag)) => run_installer(&tag).await,
-        Ok(None) => Err(CoreError::Validation("ya tienes la última versión".to_string()).into()),
+        Ok(None) => {
+            Err(CoreError::Validation("you already have the latest version".to_string()).into())
+        }
         Err(err) => Err(err),
     };
     UPDATING.store(false, Ordering::SeqCst);
@@ -117,8 +119,7 @@ pub async fn install_update(app: tauri::AppHandle) -> CommandResult<()> {
     app.restart();
 }
 
-/// One install at a time: `install.sh` stages each binary under a fixed
-/// temporary name, so two runs would race on it.
+/// One install at a time, so two desktop runs do not race on the bin folder.
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
 fn is_release_tag(tag: &str) -> bool {
@@ -133,17 +134,19 @@ fn is_release_tag(tag: &str) -> bool {
 async fn run_installer(tag: &str) -> CommandResult<()> {
     if cfg!(windows) {
         return Err(CoreError::Validation(format!(
-            "en Windows descarga {tag} desde https://github.com/{REPO}/releases/latest"
+            "on Windows download {tag} from https://github.com/{REPO}/releases/latest"
         ))
         .into());
     }
     if !is_release_tag(tag) {
-        return Err(CoreError::Validation(format!("versión no válida: {tag}")).into());
+        return Err(CoreError::Validation(format!("invalid release tag: {tag}")).into());
     }
     let bin_dir = std::env::current_exe()?
         .parent()
         .map(std::path::Path::to_path_buf)
-        .ok_or_else(|| CoreError::Validation("no sé dónde está instalada la app".to_string()))?;
+        .ok_or_else(|| {
+            CoreError::Validation("cannot locate the app executable directory".to_string())
+        })?;
     let script = format!("https://github.com/{REPO}/releases/download/{tag}/install.sh");
     let output = tokio::process::Command::new("sh")
         // Download first: a failed download must not reach `sh` as an empty,
