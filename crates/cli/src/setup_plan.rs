@@ -192,7 +192,7 @@ fn missing_dir(path: &Path) -> Option<&Path> {
     missing
 }
 
-/// One line per change, in Spanish, without touching the disk.
+/// One line per change, without touching the disk.
 #[must_use]
 pub(crate) fn describe(steps: &[Step], home: &Path) -> Vec<String> {
     let mut lines = Vec::new();

@@ -188,3 +188,53 @@ fn dry_run_describes_workflow_and_cursor_changes_without_touching_disk() {
         "dry-run changed disk"
     );
 }
+
+#[test]
+fn upgrades_and_uninstalls_legacy_spanish_markers() {
+    let sb = Sandbox::new();
+    let codex = sb.home().join(".codex/AGENTS.md");
+    let mdc = sb.repo().join(".cursor/rules/saispace.mdc");
+    let rules = sb.home().join(".config/saispace/rules.md");
+    fs::create_dir_all(rules.parent().expect("parent")).expect("mkdir");
+    fs::write(&rules, "- keep short\n").expect("rules");
+
+    let legacy_rules =
+        "<!-- saispace:rules:start (edita el origen y ejecuta `sai setup rules`) -->";
+    let legacy_wf = "<!-- saispace:workflow:start (lo gestiona `sai setup rules`) -->";
+    let user_codex = "# User Codex Rules\n";
+    fs::write(
+        &codex,
+        format!(
+            "{legacy_wf}\nold workflow\n<!-- saispace:workflow:end -->\n\n{legacy_rules}\n- vieja\n<!-- saispace:rules:end -->\n\n{user_codex}"
+        ),
+    )
+    .expect("write legacy codex");
+    fs::create_dir_all(mdc.parent().expect("parent")).expect("mkdir mdc");
+    let legacy_cursor_header = "---\ndescription: Flujo de saispace (memoria, lecciones y sai check)\nalwaysApply: true\n---\n";
+    fs::write(
+        &mdc,
+        format!(
+            "{legacy_cursor_header}\n{legacy_wf}\nold workflow\n<!-- saispace:workflow:end -->\n"
+        ),
+    )
+    .expect("write legacy mdc");
+
+    let out = sb.sai(&sb.repo(), &["setup", "rules"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("not from saispace"), "{stdout}");
+
+    let codex_after = read(&codex);
+    assert!(!codex_after.contains(legacy_rules), "{codex_after}");
+    assert!(!codex_after.contains(legacy_wf), "{codex_after}");
+    assert_eq!(codex_after.matches("saispace:rules:start").count(), 1);
+    assert_eq!(codex_after.matches("saispace:workflow:start").count(), 1);
+    assert!(codex_after.ends_with(user_codex), "{codex_after}");
+
+    let mdc_after = read(&mdc);
+    assert!(!mdc_after.contains(legacy_wf), "{mdc_after}");
+    assert_eq!(mdc_after.matches("saispace:workflow:start").count(), 1);
+
+    sb.sai(&sb.repo(), &["setup", "rules", "--uninstall"]);
+    assert_eq!(read(&codex), user_codex);
+    assert!(!mdc.exists(), "legacy cursor rule removed on uninstall");
+}

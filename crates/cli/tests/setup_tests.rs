@@ -179,7 +179,7 @@ fn dry_run_names_files_keys_and_backups() {
     let remove = stdout(&home.sai(&["setup", "cursor", "--uninstall", "--dry-run"]));
     assert!(remove.contains("removes mcpServers.saispace"), "{remove}");
     assert!(
-        !remove.contains("copia de seguridad"),
+        !remove.contains("backup at"),
         "backup already made: {remove}"
     );
 }

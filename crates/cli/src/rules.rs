@@ -175,20 +175,20 @@ pub fn rule(cmd: RuleCommand) -> CliResult<()> {
                 for r in rules {
                     let kind = match &r.check {
                         Some(Check::Forbid { .. }) => "forbids",
-                        Some(Check::Require { .. }) => "exige",
+                        Some(Check::Require { .. }) => "require",
                         Some(Check::MaxLines { .. }) => "max lines",
                         Some(Check::RefsExist { .. }) => "valid paths",
-                        Some(Check::Block { .. }) => "bloques",
+                        Some(Check::Block { .. }) => "blocks",
                         Some(Check::UnusedSymbols { .. }) => "unused",
-                        Some(Check::SetCovered { .. }) => "conjuntos",
-                        Some(Check::Element(_)) => "elementos",
-                        Some(Check::Contrast(_) | Check::CssContrast { .. }) => "contraste",
+                        Some(Check::SetCovered { .. }) => "sets",
+                        Some(Check::Element(_)) => "elements",
+                        Some(Check::Contrast(_) | Check::CssContrast { .. }) => "contrast",
                         Some(
                             Check::CssLength { .. }
                             | Check::CssLineHeight { .. }
                             | Check::CssScale { .. }
                             | Check::CssRefs { .. },
-                        ) => "tokens CSS",
+                        ) => "CSS tokens",
                         None => "guide",
                     };
                     crate::out!(

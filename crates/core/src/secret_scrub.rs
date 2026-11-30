@@ -72,7 +72,7 @@ pub fn scrub(text: &str, vault_names: &[String]) -> (String, usize) {
         let value = &caps[2];
         let sensitive =
             credential.is_match(key) || vault_names.iter().any(|n| n.eq_ignore_ascii_case(key));
-        if !sensitive || is_placeholder(value) || value.contains(REDACTED) {
+        if !sensitive || is_placeholder(value) || value == REDACTED {
             return caps[0].to_string();
         }
         count += 1;
@@ -116,5 +116,16 @@ mod tests {
         ] {
             assert_eq!(scrub(text, &[]), (text.to_string(), 0), "{text}");
         }
+    }
+
+    #[test]
+    fn skips_exact_redacted_marker_but_redacts_embedded_secrets() {
+        assert_eq!(
+            scrub("PASSWORD=[REDACTED]", &[]),
+            ("PASSWORD=[REDACTED]".to_string(), 0)
+        );
+        let (out, n) = scrub("PASSWORD=[REDACTED]real_secret", &[]);
+        assert_eq!(out, "PASSWORD=[REDACTED]");
+        assert_eq!(n, 1);
     }
 }

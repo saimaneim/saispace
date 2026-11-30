@@ -9,8 +9,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const START: &str = "<!-- saispace:rules:start (edit the source and run `sai setup rules`) -->";
+const LEGACY_START: &str =
+    "<!-- saispace:rules:start (edita el origen y ejecuta `sai setup rules`) -->";
+const RULES_STARTS: [&str; 2] = [START, LEGACY_START];
 const END: &str = "<!-- saispace:rules:end -->";
 const WORKFLOW_START: &str = "<!-- saispace:workflow:start (managed by `sai setup rules`) -->";
+const LEGACY_WORKFLOW_START: &str =
+    "<!-- saispace:workflow:start (lo gestiona `sai setup rules`) -->";
+const WORKFLOW_STARTS: [&str; 2] = [WORKFLOW_START, LEGACY_WORKFLOW_START];
 const WORKFLOW_END: &str = "<!-- saispace:workflow:end -->";
 /// How agents use saispace (memory, lessons, `sai check`), shared by every tool.
 pub const WORKFLOW: &str = include_str!("../../../integrations/agents/workflow.md");
@@ -94,20 +100,29 @@ pub fn default_source(home: &Path) -> PathBuf {
 /// separate it from the block are normalized.
 #[must_use]
 pub fn with_block(text: &str, rules: Option<&str>) -> String {
-    with_marked_block(text, (START, END), rules)
+    with_marked_block(text, &RULES_STARTS, END, rules)
 }
 
 /// `text` with the saispace workflow block set to `workflow` (or removed).
 #[must_use]
 pub fn with_workflow_block(text: &str, workflow: Option<&str>) -> String {
-    with_marked_block(text, (WORKFLOW_START, WORKFLOW_END), workflow)
+    with_marked_block(text, &WORKFLOW_STARTS, WORKFLOW_END, workflow)
 }
 
-fn with_marked_block(text: &str, (start, end): (&str, &str), body: Option<&str>) -> String {
-    let markers = match (text.find(start), text.find(end)) {
-        (Some(a), Some(b)) if b > a => Some((a, b)),
-        _ => None,
-    };
+fn find_block(text: &str, starts: &[&str], end: &str) -> Option<(usize, usize)> {
+    starts
+        .iter()
+        .filter_map(|start| {
+            let a = text.find(start)?;
+            let b = text[a + start.len()..].find(end)? + a + start.len();
+            Some((a, b))
+        })
+        .min_by_key(|(a, _)| *a)
+}
+
+fn with_marked_block(text: &str, starts: &[&str], end: &str, body: Option<&str>) -> String {
+    let start = starts[0];
+    let markers = find_block(text, starts, end);
     if let (Some((a, b)), Some(body)) = (markers, body) {
         let (before, after) = (&text[..a], &text[b + end.len()..]);
         return format!("{before}{start}\n{}\n{end}{after}", body.trim());
@@ -217,7 +232,7 @@ fn plan(target: &Target, source: &Path, rules: Option<&str>) -> CliResult<(Outco
         };
         return Ok((outcome, Vec::new()));
     }
-    let had_block = current.contains(START);
+    let had_block = RULES_STARTS.iter().any(|s| current.contains(s));
     let step = if next.is_empty() && rules.is_none() {
         Step::remove(file, "only had the saispace rules block")
     } else {
@@ -288,7 +303,8 @@ fn plan_workflow(
             Outcome::NotInstalled
         });
     }
-    let detail = match (workflow.is_some(), current.contains(WORKFLOW_START)) {
+    let had_workflow = WORKFLOW_STARTS.iter().any(|s| current.contains(s));
+    let detail = match (workflow.is_some(), had_workflow) {
         (true, true) => "updates the saispace workflow",
         (true, false) => "adds the saispace workflow",
         (false, _) => "removes the saispace workflow",
@@ -334,6 +350,8 @@ pub fn git_root(dir: &Path) -> Option<PathBuf> {
 
 const CURSOR_HEADER: &str =
     "---\ndescription: saispace workflow (memory, lessons and sai check)\nalwaysApply: true\n---\n";
+const LEGACY_CURSOR_HEADER: &str = "---\ndescription: Flujo de saispace (memoria, lecciones y sai check)\nalwaysApply: true\n---\n";
+const CURSOR_HEADERS: [&str; 2] = [CURSOR_HEADER, LEGACY_CURSOR_HEADER];
 
 #[must_use]
 pub fn cursor_rule(workflow: &str) -> String {
@@ -381,7 +399,7 @@ fn plan_cursor(repo: &Path, workflow: Option<&str>) -> CliResult<(Outcome, Vec<S
         return Ok((Outcome::Foreign, Vec::new()));
     }
     let current = read_or_empty(&file)?;
-    let ours = current.contains(WORKFLOW_START);
+    let ours = WORKFLOW_STARTS.iter().any(|s| current.contains(s));
     if file.exists() && !ours {
         let outcome = if workflow.is_some() {
             Outcome::Foreign
@@ -395,7 +413,8 @@ fn plan_cursor(repo: &Path, workflow: Option<&str>) -> CliResult<(Outcome, Vec<S
             return Ok((Outcome::NotInstalled, Vec::new()));
         }
         let remaining = with_workflow_block(&current, None);
-        if remaining.trim() != CURSOR_HEADER.trim() {
+        let only_header = CURSOR_HEADERS.iter().any(|h| remaining.trim() == h.trim());
+        if !only_header {
             let step = Step::write(&file, remaining, "removes the saispace workflow");
             return Ok((Outcome::Removed, vec![step]));
         }
@@ -406,10 +425,13 @@ fn plan_cursor(repo: &Path, workflow: Option<&str>) -> CliResult<(Outcome, Vec<S
         return Ok((Outcome::Removed, steps));
     };
     let (next, detail) = if ours {
-        (
-            with_workflow_block(&current, Some(workflow)),
-            "updates the saispace workflow",
-        )
+        let updated = with_workflow_block(&current, Some(workflow));
+        let updated = if let Some(rest) = updated.strip_prefix(LEGACY_CURSOR_HEADER) {
+            format!("{CURSOR_HEADER}{rest}")
+        } else {
+            updated
+        };
+        (updated, "updates the saispace workflow")
     } else {
         (cursor_rule(workflow), "adds the saispace workflow")
     };
@@ -451,7 +473,14 @@ fn read_source(source: &Path, explicit: bool) -> CliResult<Option<String>> {
             )));
         }
     };
-    let markers = [START, END, WORKFLOW_START, WORKFLOW_END];
+    let markers = [
+        START,
+        LEGACY_START,
+        END,
+        WORKFLOW_START,
+        LEGACY_WORKFLOW_START,
+        WORKFLOW_END,
+    ];
     if markers.iter().any(|m| text.contains(m)) {
         return Err(CliError::Usage(
             "the source contains a saispace block: use a file of your own".to_string(),
@@ -692,6 +721,23 @@ mod tests {
             Outcome::Removed
         );
         assert!(!file.exists(), "a file that only held the block goes away");
+    }
+
+    #[test]
+    fn legacy_spanish_markers_are_replaced_and_removed() {
+        let legacy = format!("{LEGACY_START}\n- vieja regla\n{END}\n\nMis reglas propias\n");
+        let upgraded = with_block(&legacy, Some("- new rule"));
+        assert!(upgraded.starts_with(START), "{upgraded}");
+        assert!(!upgraded.contains(LEGACY_START), "{upgraded}");
+        assert!(upgraded.contains("- new rule") && !upgraded.contains("- vieja regla"));
+        assert!(upgraded.ends_with("Mis reglas propias\n"), "{upgraded}");
+        assert_eq!(with_block(&legacy, None), "Mis reglas propias\n");
+
+        let legacy_wf = format!("{LEGACY_WORKFLOW_START}\nold workflow\n{WORKFLOW_END}\n");
+        let upgraded_wf = with_workflow_block(&legacy_wf, Some("new workflow"));
+        assert!(upgraded_wf.starts_with(WORKFLOW_START), "{upgraded_wf}");
+        assert!(!upgraded_wf.contains(LEGACY_WORKFLOW_START));
+        assert_eq!(with_workflow_block(&legacy_wf, None), "");
     }
 
     #[cfg(unix)]

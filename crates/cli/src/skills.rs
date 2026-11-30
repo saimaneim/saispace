@@ -214,7 +214,7 @@ pub fn run(args: &SyncArgs) -> CliResult<ExitCode> {
         match outcome {
             Outcome::Linked(name) if args.check => {
                 pending = true;
-                crate::out!("falta enlazar   {name}");
+                crate::out!("needs link     {name}");
             }
             Outcome::Linked(name) => crate::out!("linked         {name}"),
             Outcome::Copied(name) => {
@@ -232,7 +232,7 @@ pub fn run(args: &SyncArgs) -> CliResult<ExitCode> {
                 crate::out!(
                     "{}{name}",
                     if args.check {
-                        "sobra           "
+                        "extra          "
                     } else {
                         "removed        "
                     }
