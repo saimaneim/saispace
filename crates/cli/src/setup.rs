@@ -27,6 +27,14 @@ const CLAUDE_HOOKS: &[(&str, &str)] = &[
 
 const DRY_RUN_HELP: &str = "Muestra qué ficheros cambiaría sin tocar nada";
 
+#[derive(clap::Args, Clone, Copy)]
+pub struct McpArgs {
+    #[arg(help = "Quita la conexión", long)]
+    uninstall: bool,
+    #[arg(help = DRY_RUN_HELP, long)]
+    dry_run: bool,
+}
+
 #[derive(Subcommand)]
 pub enum SetupCommand {
     #[command(
@@ -64,62 +72,72 @@ pub enum SetupCommand {
         dry_run: bool,
     },
     #[command(about = "Conecta el MCP de saispace a Cursor (~/.cursor/mcp.json)")]
-    Cursor {
-        #[arg(help = "Quita la conexión", long)]
-        uninstall: bool,
-        #[arg(help = DRY_RUN_HELP, long)]
-        dry_run: bool,
-    },
+    Cursor(McpArgs),
     #[command(about = "Conecta el MCP de saispace a Windsurf")]
-    Windsurf {
-        #[arg(help = "Quita la conexión", long)]
-        uninstall: bool,
-        #[arg(help = DRY_RUN_HELP, long)]
-        dry_run: bool,
-    },
+    Windsurf(McpArgs),
     #[command(about = "Conecta el MCP de saispace a VS Code (Copilot)")]
-    Vscode {
-        #[arg(help = "Quita la conexión", long)]
-        uninstall: bool,
-        #[arg(help = DRY_RUN_HELP, long)]
-        dry_run: bool,
-    },
+    Vscode(McpArgs),
     #[command(about = "Conecta el MCP de saispace a Codex (~/.codex/config.toml)")]
-    Codex {
-        #[arg(help = "Quita la conexión", long)]
-        uninstall: bool,
-        #[arg(help = DRY_RUN_HELP, long)]
-        dry_run: bool,
-    },
+    Codex(McpArgs),
     #[command(about = "Conecta el MCP de saispace a Gemini CLI")]
-    GeminiCli {
-        #[arg(help = "Quita la conexión", long)]
-        uninstall: bool,
-        #[arg(help = DRY_RUN_HELP, long)]
-        dry_run: bool,
-    },
+    GeminiCli(McpArgs),
     #[command(about = "Conecta el MCP de saispace a Antigravity")]
-    Antigravity {
-        #[arg(help = "Quita la conexión", long)]
-        uninstall: bool,
-        #[arg(help = DRY_RUN_HELP, long)]
-        dry_run: bool,
-    },
+    Antigravity(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Claude Desktop")]
+    ClaudeDesktop(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Zed")]
+    Zed(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Cline")]
+    Cline(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Roo Code")]
+    RooCode(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Kilo Code")]
+    KiloCode(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Amp")]
+    Amp(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Qwen Code")]
+    QwenCode(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Crush")]
+    Crush(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Kiro")]
+    Kiro(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Junie (JetBrains)")]
+    Junie(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a GitHub Copilot CLI")]
+    CopilotCli(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Factory Droid")]
+    Droid(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a Continue")]
+    Continue(McpArgs),
+    #[command(about = "Conecta el MCP de saispace a LM Studio")]
+    LmStudio(McpArgs),
     #[command(about = "Muestra la configuración para pegarla en cualquier otro cliente MCP")]
     Manual,
 }
 
-fn mcp_client(cmd: &SetupCommand) -> Option<(crate::setup_mcp::Client, bool, bool)> {
+fn mcp_client(cmd: &SetupCommand) -> Option<(crate::setup_mcp::Client, McpArgs)> {
     use crate::setup_mcp::Client;
     Some(match *cmd {
-        SetupCommand::Cursor { uninstall, dry_run } => (Client::Cursor, uninstall, dry_run),
-        SetupCommand::Windsurf { uninstall, dry_run } => (Client::Windsurf, uninstall, dry_run),
-        SetupCommand::Vscode { uninstall, dry_run } => (Client::Vscode, uninstall, dry_run),
-        SetupCommand::Codex { uninstall, dry_run } => (Client::Codex, uninstall, dry_run),
-        SetupCommand::GeminiCli { uninstall, dry_run } => (Client::GeminiCli, uninstall, dry_run),
-        SetupCommand::Antigravity { uninstall, dry_run } => {
-            (Client::Antigravity, uninstall, dry_run)
-        }
+        SetupCommand::Cursor(args) => (Client::Cursor, args),
+        SetupCommand::Windsurf(args) => (Client::Windsurf, args),
+        SetupCommand::Vscode(args) => (Client::Vscode, args),
+        SetupCommand::Codex(args) => (Client::Codex, args),
+        SetupCommand::GeminiCli(args) => (Client::GeminiCli, args),
+        SetupCommand::Antigravity(args) => (Client::Antigravity, args),
+        SetupCommand::ClaudeDesktop(args) => (Client::ClaudeDesktop, args),
+        SetupCommand::Zed(args) => (Client::Zed, args),
+        SetupCommand::Cline(args) => (Client::Cline, args),
+        SetupCommand::RooCode(args) => (Client::RooCode, args),
+        SetupCommand::KiloCode(args) => (Client::KiloCode, args),
+        SetupCommand::Amp(args) => (Client::Amp, args),
+        SetupCommand::QwenCode(args) => (Client::QwenCode, args),
+        SetupCommand::Crush(args) => (Client::Crush, args),
+        SetupCommand::Kiro(args) => (Client::Kiro, args),
+        SetupCommand::Junie(args) => (Client::Junie, args),
+        SetupCommand::CopilotCli(args) => (Client::CopilotCli, args),
+        SetupCommand::Droid(args) => (Client::Droid, args),
+        SetupCommand::Continue(args) => (Client::Continue, args),
+        SetupCommand::LmStudio(args) => (Client::LmStudio, args),
         _ => return None,
     })
 }
@@ -284,7 +302,11 @@ pub(crate) fn read_settings_object(path: &Path) -> CliResult<Value> {
     if raw.trim().is_empty() {
         return Ok(Value::Object(Map::new()));
     }
-    let parsed: Value = serde_json::from_str(&raw)?;
+    // Zed, Amp and VS Code-style configs allow comments and trailing commas;
+    // they are dropped on rewrite (the `.bak` keeps the original).
+    let parsed: Value = serde_json::from_str(&raw).or_else(|err| {
+        serde_json::from_str(&saispace_core::mcp_clients::strip_jsonc(&raw)).map_err(|_| err)
+    })?;
     if !parsed.is_object() {
         return Err(CliError::Usage(format!(
             "{} debe ser un objeto JSON",
@@ -467,8 +489,8 @@ fn plan_uninstall_claude(config: &Path) -> CliResult<Vec<Step>> {
 }
 
 pub fn run(cmd: &SetupCommand) -> CliResult<ExitCode> {
-    if let Some((client, remove, dry_run)) = mcp_client(cmd) {
-        run_mcp(client, remove, dry_run)?;
+    if let Some((client, args)) = mcp_client(cmd) {
+        run_mcp(client, args.uninstall, args.dry_run)?;
         return Ok(ExitCode::SUCCESS);
     }
     match *cmd {
@@ -478,12 +500,6 @@ pub fn run(cmd: &SetupCommand) -> CliResult<ExitCode> {
                 crate::setup_mcp::manual(&crate::setup_mcp::server_command())
             );
         }
-        SetupCommand::Cursor { .. }
-        | SetupCommand::Windsurf { .. }
-        | SetupCommand::Vscode { .. }
-        | SetupCommand::Codex { .. }
-        | SetupCommand::GeminiCli { .. }
-        | SetupCommand::Antigravity { .. } => {}
         SetupCommand::Rules {
             ref from,
             uninstall,
@@ -497,6 +513,8 @@ pub fn run(cmd: &SetupCommand) -> CliResult<ExitCode> {
             dry_run,
         } => run_opencode(uninstall, force, dry_run)?,
         SetupCommand::Claude { uninstall, dry_run } => run_claude(uninstall, dry_run)?,
+        // MCP clients returned above through `mcp_client`.
+        _ => {}
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -577,6 +595,23 @@ mod tests {
     use super::{Installed, MARKER, install, install_claude, uninstall, uninstall_claude};
     use serde_json::Value;
     use std::fs;
+
+    #[derive(clap::Parser)]
+    struct Setup {
+        #[command(subcommand)]
+        command: super::SetupCommand,
+    }
+
+    #[test]
+    fn every_mcp_client_has_the_subcommand_doctor_suggests() {
+        use clap::Parser;
+        for client in crate::setup_mcp::Client::ALL {
+            let parsed = Setup::try_parse_from(["setup", client.agent_name()])
+                .unwrap_or_else(|err| panic!("{}: {err}", client.agent_name()));
+            let (wired, _) = super::mcp_client(&parsed.command).expect("mcp client");
+            assert_eq!(wired, client);
+        }
+    }
 
     #[test]
     fn installs_updates_and_refuses_foreign_files() {

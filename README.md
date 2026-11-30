@@ -34,7 +34,9 @@ Figures from `sai bench` on commit `9c58f5e`; run it yourself, it never touches 
 
 ```sh
 curl -fsSL https://github.com/saimaneim/saispace/releases/latest/download/install.sh | sh
-sai setup claude        # or: opencode, cursor, windsurf, vscode, codex, gemini-cli, antigravity, manual
+sai setup claude        # or any of: opencode, cursor, windsurf, vscode, codex, gemini-cli, antigravity,
+                        # claude-desktop, zed, cline, roo-code, kilo-code, amp, qwen-code, crush,
+                        # kiro, junie, copilot-cli, droid, continue, lm-studio, manual
 sai doctor              # database, index, vault key and connected agents, read-only
 ```
 
@@ -127,7 +129,7 @@ $ sai skills sync           # link .agents/skills into .claude/skills (Claude Co
 $ sai setup opencode        # install the OpenCode plugin
 $ sai setup claude          # install the Claude Code memory hooks
 $ sai setup rules           # copy ~/.config/saispace/rules.md into every installed agent's global file
-$ sai setup cursor          # MCP for cursor, windsurf, vscode, codex, gemini-cli, antigravity (backs up with .bak)
+$ sai setup cursor          # MCP for any client listed in `sai setup --help` (backs up with .bak)
 $ sai doctor [--deep] [--json]
 $ sai init [name]           # pin this repo to a project name with .saispace.toml
 $ sai memory save --personal …   # personal note: never exported

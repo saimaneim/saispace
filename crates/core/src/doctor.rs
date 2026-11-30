@@ -4,6 +4,7 @@
 
 use crate::db::Db;
 use crate::error::CoreResult;
+use crate::mcp_clients::McpClient;
 use crate::models::MemoryScope;
 use crate::paths::vault_key_path_for;
 use serde::Serialize;
@@ -210,9 +211,10 @@ fn integration_checks(home: &Path) -> Vec<Check> {
         .map_or_else(|| home.join(".claude"), PathBuf::from);
     let opencode = xdg.join("opencode");
     let mcp = "saispace-mcp";
-    let agents: [(&str, PathBuf, bool); 7] = [
+    let mut agents: Vec<(&str, &str, PathBuf, bool)> = vec![
         (
             "Claude Code",
+            "claude",
             claude.clone(),
             contains(&claude.join("settings.json"), "sai memory context")
                 && (contains(&home.join(".claude.json"), mcp)
@@ -220,48 +222,32 @@ fn integration_checks(home: &Path) -> Vec<Check> {
         ),
         (
             "OpenCode",
+            "opencode",
             opencode.clone(),
             opencode.join("plugins/saispace.ts").exists()
                 && (contains(&opencode.join("opencode.json"), mcp)
                     || contains(&opencode.join("opencode.jsonc"), mcp)),
         ),
-        (
-            "Codex",
-            home.join(".codex"),
-            contains(&home.join(".codex/config.toml"), mcp),
-        ),
-        (
-            "Gemini CLI",
-            home.join(".gemini"),
-            contains(&home.join(".gemini/settings.json"), mcp),
-        ),
-        (
-            "Antigravity",
-            home.join(".gemini/config"),
-            contains(&home.join(".gemini/config/mcp_config.json"), mcp),
-        ),
-        (
-            "Windsurf",
-            home.join(".codeium/windsurf"),
-            contains(&home.join(".codeium/windsurf/mcp_config.json"), mcp),
-        ),
-        (
-            "Cursor",
-            home.join(".cursor"),
-            contains(&home.join(".cursor/mcp.json"), mcp),
-        ),
     ];
+    agents.extend(McpClient::ALL.into_iter().map(|client| {
+        (
+            client.label(),
+            client.agent_name(),
+            client.install_dir(home),
+            client.is_wired(home),
+        )
+    }));
     agents
         .into_iter()
-        .filter(|(_, dir, _)| dir.is_dir())
-        .map(|(name, _, wired)| {
+        .filter(|(_, _, dir, _)| dir.is_dir())
+        .map(|(name, setup, _, wired)| {
             check(
                 name,
                 wired,
                 if wired {
-                    "conectado"
+                    "conectado".to_string()
                 } else {
-                    "sin conectar: ejecuta sai setup <agente>"
+                    format!("sin conectar: ejecuta sai setup {setup}")
                 },
             )
         })

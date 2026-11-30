@@ -7,87 +7,12 @@ use crate::setup_plan::Step;
 use crate::{CliError, CliResult};
 use serde_json::{Map, Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const SERVER: &str = "saispace";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Client {
-    Cursor,
-    Windsurf,
-    Vscode,
-    Codex,
-    GeminiCli,
-    Antigravity,
-}
-
-impl Client {
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Cursor => "Cursor",
-            Self::Windsurf => "Windsurf",
-            Self::Vscode => "VS Code",
-            Self::Codex => "Codex",
-            Self::GeminiCli => "Gemini CLI",
-            Self::Antigravity => "Antigravity",
-        }
-    }
-
-    /// Name the server reports as author of what it saves.
-    fn agent_name(self) -> &'static str {
-        match self {
-            Self::Cursor => "cursor",
-            Self::Windsurf => "windsurf",
-            Self::Vscode => "vscode",
-            Self::Codex => "codex",
-            Self::GeminiCli => "gemini-cli",
-            Self::Antigravity => "antigravity",
-        }
-    }
-
-    /// The client's MCP config file.
-    #[must_use]
-    pub fn config_path(self, home: &Path) -> PathBuf {
-        let codex = std::env::var_os("CODEX_HOME")
-            .filter(|v| !v.is_empty())
-            .map_or_else(|| home.join(".codex"), PathBuf::from);
-        match self {
-            Self::Cursor => home.join(".cursor/mcp.json"),
-            Self::Windsurf => home.join(".codeium/windsurf/mcp_config.json"),
-            Self::Vscode => vscode_user_dir(home).join("mcp.json"),
-            Self::Codex => codex.join("config.toml"),
-            Self::GeminiCli => home.join(".gemini/settings.json"),
-            Self::Antigravity => home.join(".gemini/config/mcp_config.json"),
-        }
-    }
-
-    /// Key holding the servers map: VS Code uses `servers`, the rest
-    /// `mcpServers`.
-    fn servers_key(self) -> &'static str {
-        if self == Self::Vscode {
-            "servers"
-        } else {
-            "mcpServers"
-        }
-    }
-}
-
-fn vscode_user_dir(home: &Path) -> PathBuf {
-    if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Code/User")
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map_or_else(
-            || home.join("AppData/Roaming/Code/User"),
-            |d| PathBuf::from(d).join("Code/User"),
-        )
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map_or_else(|| home.join(".config"), PathBuf::from)
-            .join("Code/User")
-    }
-}
+pub use saispace_core::mcp_clients::McpClient as Client;
+use saispace_core::mcp_clients::{ConfigFormat, Transport};
 
 /// `saispace-mcp` next to the running `sai` when present (GUI apps often
 /// lack the shell's PATH), else the bare name.
@@ -109,8 +34,13 @@ fn json_entry(client: Client, command: &str) -> Value {
         "args": [],
         "env": { "SAISPACE_AGENT_NAME": client.agent_name() },
     });
-    if client == Client::Vscode {
-        entry["type"] = json!("stdio");
+    match client.transport() {
+        Transport::Implicit => {}
+        Transport::Stdio => entry["type"] = json!("stdio"),
+        Transport::CopilotLocal => {
+            entry["type"] = json!("local");
+            entry["tools"] = json!(["*"]);
+        }
     }
     entry
 }
@@ -171,7 +101,7 @@ pub fn uninstall(client: Client, path: &Path) -> CliResult<bool> {
 ///
 /// Returns an error if the file is not valid JSON/an object or cannot be read.
 pub(crate) fn plan_install(client: Client, path: &Path, command: &str) -> CliResult<Vec<Step>> {
-    if client == Client::Codex {
+    if client.format() == ConfigFormat::Toml {
         // Only a missing file counts as empty: any other read error must not
         // end with the user's config replaced by the saispace block alone.
         let current = match fs::read_to_string(path) {
@@ -229,7 +159,7 @@ pub(crate) fn plan_uninstall(client: Client, path: &Path) -> CliResult<Vec<Step>
     if !path.exists() {
         return Ok(Vec::new());
     }
-    if client == Client::Codex {
+    if client.format() == ConfigFormat::Toml {
         let current = fs::read_to_string(path)?;
         let stripped = without_toml_block(&current);
         if stripped == current {
@@ -315,6 +245,48 @@ mod tests {
         let v: Value =
             serde_json::from_str(&fs::read_to_string(&vscode).expect("read")).expect("json");
         assert_eq!(v["servers"]["saispace"]["type"], "stdio");
+    }
+
+    #[test]
+    fn each_client_writes_its_own_key_and_transport() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let read = |path: &Path| -> Value {
+            serde_json::from_str(&fs::read_to_string(path).expect("read")).expect("json")
+        };
+        let cases = [
+            (Client::Zed, "context_servers", None),
+            (Client::Crush, "mcp", Some("stdio")),
+            (Client::Amp, "amp.mcpServers", None),
+            (Client::CopilotCli, "mcpServers", Some("local")),
+            (Client::Droid, "mcpServers", Some("stdio")),
+            (Client::Kiro, "mcpServers", None),
+        ];
+        for (client, key, transport) in cases {
+            let path = dir.path().join(format!("{}.json", client.agent_name()));
+            install(client, &path, "saispace-mcp").expect("install");
+            let entry = &read(&path)[key]["saispace"];
+            assert_eq!(entry["command"], "saispace-mcp", "{}", client.label());
+            assert_eq!(entry["type"].as_str(), transport, "{}", client.label());
+        }
+        let copilot = read(&dir.path().join("copilot-cli.json"));
+        assert_eq!(copilot["mcpServers"]["saispace"]["tools"][0], "*");
+    }
+
+    #[test]
+    fn commented_settings_are_read_and_rewritten_as_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            "// Zed settings\n{\n  /* theme */ \"theme\": \"One // Dark\",\n  \"vim_mode\": true,\n}\n",
+        )
+        .expect("seed");
+        assert!(install(Client::Zed, &path, "saispace-mcp").expect("install"));
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(v["theme"], "One // Dark");
+        assert_eq!(v["vim_mode"], true);
+        assert_eq!(v["context_servers"]["saispace"]["command"], "saispace-mcp");
     }
 
     #[test]
