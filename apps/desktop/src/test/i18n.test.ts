@@ -33,15 +33,21 @@ describe("t()", () => {
 
   it("keeps the language when it cannot be saved", () => {
     applyLang("en");
-    const original = Storage.prototype.setItem;
-    Storage.prototype.setItem = () => {
-      throw new Error("storage blocked");
-    };
+    const real = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error("storage blocked");
+        },
+      },
+    });
     try {
       expect(setLang("es")).toBe(false);
       expect(getLang()).toBe("en");
     } finally {
-      Storage.prototype.setItem = original;
+      if (real) Object.defineProperty(globalThis, "localStorage", real);
     }
   });
 
