@@ -2,6 +2,7 @@ import { Activity, Bot, User as UserIcon } from "lucide-react";
 import { useMemo } from "react";
 import type { ActivityEvent } from "../lib/types";
 import { cn, formatTimeAgo } from "../lib/utils";
+import { t } from "../lib/i18n";
 
 interface ActivityFeedProps {
   activities: ActivityEvent[];
@@ -16,25 +17,25 @@ export function ActivityFeed({ activities }: ActivityFeedProps) {
 
   const getActionLabel = (action: string, entity: string) => {
     const entityMap: Record<string, string> = {
-      project: "proyecto",
-      task: "tarea",
-      context_notes: "contexto",
-      tech_rule: "regla técnica",
+      project: t("project"),
+      task: t("task"),
+      context_notes: t("context"),
+      tech_rule: t("tech rule"),
       stack: "stack",
-      search: "búsqueda",
-      memory: "memoria",
+      search: t("search"),
+      memory: t("memory"),
     };
     const translatedEntity = entityMap[entity] ?? entity;
 
     switch (action) {
       case "create":
-        return `creó ${translatedEntity}`;
+        return t("created {entity}", { entity: translatedEntity });
       case "update":
-        return `actualizó ${translatedEntity}`;
+        return t("updated {entity}", { entity: translatedEntity });
       case "delete":
-        return `eliminó ${translatedEntity}`;
+        return t("deleted {entity}", { entity: translatedEntity });
       case "read":
-        return `consultó ${translatedEntity}`;
+        return t("read {entity}", { entity: translatedEntity });
       default:
         return `${action} ${translatedEntity}`;
     }
@@ -42,21 +43,23 @@ export function ActivityFeed({ activities }: ActivityFeedProps) {
 
   return (
     <section
-      aria-label="Actividad"
+      aria-label={t("Activity")}
       className="flex h-full w-full flex-col bg-transparent select-none"
     >
       <div className="bg-carbon flex h-12 flex-shrink-0 items-center px-4">
-        <span className="text-paper font-sans text-sm font-semibold tracking-tight">Actividad</span>
+        <span className="text-paper font-sans text-sm font-semibold tracking-tight">
+          {t("Activity")}
+        </span>
       </div>
 
       <div
         role="feed"
-        aria-label="Eventos recientes de actividad"
+        aria-label={t("Recent activity events")}
         className="flex-1 space-y-1.5 overflow-y-auto px-3 pb-3"
       >
         {sortedActivities.map((a) => {
           const isAgent = a.actor.type === "agent";
-          const actorName = a.actor.type === "agent" ? a.actor.name : "Usuario";
+          const actorName = a.actor.type === "agent" ? a.actor.name : t("User");
 
           return (
             <div
@@ -100,7 +103,7 @@ export function ActivityFeed({ activities }: ActivityFeedProps) {
         {sortedActivities.length === 0 && (
           <div className="text-fog space-y-2 py-16 text-center text-sm">
             <Activity className="text-ash mx-auto mb-2 h-6 w-6" />
-            <p>Sin actividad registrada</p>
+            <p>{t("No activity yet")}</p>
           </div>
         )}
       </div>

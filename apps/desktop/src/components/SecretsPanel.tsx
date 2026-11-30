@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog";
+import { t } from "../lib/i18n";
 
 interface SecretsPanelProps {
   onChanged: () => void;
@@ -20,9 +21,9 @@ interface SecretsPanelProps {
 const POLL_MS = 3000;
 
 const STATUS_LABEL: Record<SecretGrant["status"], string> = {
-  pending: "pendiente",
-  approved: "con acceso",
-  denied: "denegado",
+  pending: t("pending"),
+  approved: t("with access"),
+  denied: t("denied"),
 };
 
 const inputClass =
@@ -76,58 +77,58 @@ function AddSecretDialog({
       <DialogContent>
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
-            <DialogTitle>Guardar clave</DialogTitle>
+            <DialogTitle>{t("Save secret")}</DialogTitle>
             <DialogDescription>
-              Cifrada en tu equipo; los agentes solo ven el nombre.
+              {t("Encrypted on your machine; agents only see the name.")}
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
               <label htmlFor="secret-name" className="text-fog text-xs font-medium">
-                Nombre
+                {t("Name")}
               </label>
               <input
                 id="secret-name"
                 value={name}
                 onChange={(e) => setName(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "_"))}
                 placeholder="GITHUB_TOKEN…"
-                aria-label="Nombre"
+                aria-label={t("Name")}
                 spellCheck={false}
                 className={cn(inputClass, "font-mono")}
               />
             </div>
             <div className="flex flex-col gap-1.5">
               <label htmlFor="secret-value" className="text-fog text-xs font-medium">
-                Valor
+                {t("Value")}
               </label>
               <input
                 id="secret-value"
                 type="password"
                 value={value}
                 onChange={(e) => setValue(e.target.value)}
-                placeholder="Valor secreto…"
-                aria-label="Valor"
+                placeholder={t("Secret value…")}
+                aria-label={t("Value")}
                 autoComplete="off"
                 className={cn(inputClass, "font-mono")}
               />
             </div>
             <div className="flex flex-col gap-1.5">
               <label htmlFor="secret-desc" className="text-fog text-xs font-medium">
-                Descripción (opcional)
+                {t("Description (optional)")}
               </label>
               <input
                 id="secret-desc"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Para qué sirve…"
-                aria-label="Descripción"
+                placeholder={t("What it is for…")}
+                aria-label={t("Description")}
                 className={inputClass}
               />
             </div>
           </div>
           {replaces && (
             <p className="text-status-amber text-xs break-words">
-              Ya existe {name.trim()}: se sustituirá su valor.
+              {t("{name} already exists: its value will be replaced.", { name: name.trim() })}
             </p>
           )}
           {error && (
@@ -137,10 +138,10 @@ function AddSecretDialog({
           )}
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={() => handleOpenChange(false)}>
-              Cancelar
+              {t("Cancel")}
             </Button>
             <Button type="submit" variant="default" disabled={!name || !value || isSaving}>
-              {isSaving ? "Guardando…" : replaces ? "Sustituir" : "Guardar"}
+              {isSaving ? t("Saving…") : replaces ? t("Replace") : t("Save")}
             </Button>
           </DialogFooter>
         </form>
@@ -190,7 +191,7 @@ export function SecretsPanel({ onChanged }: SecretsPanelProps) {
       <div className="max-w-3xl space-y-6">
         {pending.length > 0 && (
           <section className="space-y-2">
-            <h3 className="text-accent px-1 text-xs font-semibold">Solicitudes de acceso</h3>
+            <h3 className="text-accent px-1 text-xs font-semibold">{t("Access requests")}</h3>
             {pending.map((grant) => (
               <div
                 key={grant.id}
@@ -198,7 +199,7 @@ export function SecretsPanel({ onChanged }: SecretsPanelProps) {
               >
                 <div className="min-w-0 flex-1">
                   <p className="text-paper text-sm break-words">
-                    <span className="font-medium">{grant.agent}</span> quiere usar{" "}
+                    <span className="font-medium">{grant.agent}</span> {t("wants to use")}{" "}
                     <span className="font-mono">{grant.secret_name}</span>
                   </p>
                   {grant.reason && <p className="text-fog truncate text-xs">{grant.reason}</p>}
@@ -209,7 +210,7 @@ export function SecretsPanel({ onChanged }: SecretsPanelProps) {
                   onClick={() => act(() => api.decideSecretGrant(grant.id, false))}
                 >
                   <X className="mr-1 h-4 w-4" />
-                  Denegar
+                  {t("Deny")}
                 </Button>
                 <Button
                   size="sm"
@@ -217,7 +218,7 @@ export function SecretsPanel({ onChanged }: SecretsPanelProps) {
                   onClick={() => act(() => api.decideSecretGrant(grant.id, true))}
                 >
                   <Check className="mr-1 h-4 w-4" />
-                  Permitir
+                  {t("Allow")}
                 </Button>
               </div>
             ))}
@@ -226,10 +227,10 @@ export function SecretsPanel({ onChanged }: SecretsPanelProps) {
 
         <section className="space-y-2">
           <div className="flex items-center justify-between px-1">
-            <h3 className="text-fog text-xs font-semibold">Claves guardadas</h3>
+            <h3 className="text-fog text-xs font-semibold">{t("Stored secrets")}</h3>
             <Button size="sm" variant="secondary" onClick={() => setIsAddOpen(true)}>
               <Plus className="mr-1.5 h-3.5 w-3.5" />
-              Añadir
+              {t("Add")}
             </Button>
           </div>
 
@@ -238,10 +239,11 @@ export function SecretsPanel({ onChanged }: SecretsPanelProps) {
               <div className="bg-carbon text-ash mb-1 flex h-10 w-10 items-center justify-center rounded-xl">
                 <KeyRound className="h-5 w-5" />
               </div>
-              <p className="text-paper text-sm font-medium">Sin claves</p>
+              <p className="text-paper text-sm font-medium">{t("No secrets")}</p>
               <p className="text-fog max-w-xs text-xs leading-relaxed">
-                Los agentes las usan con <code className="text-mist font-mono">sai secret run</code>{" "}
-                sin leer su valor.
+                {t("Agents use them with")}{" "}
+                <code className="text-mist font-mono">sai secret run</code>{" "}
+                {t("without reading their value.")}
               </p>
             </div>
           )}
@@ -265,16 +267,16 @@ export function SecretsPanel({ onChanged }: SecretsPanelProps) {
                   </span>
                   <span
                     className="text-fog flex-shrink-0 text-xs tabular-nums"
-                    title="Cuenta solo cuando un agente la usa con sai secret run"
+                    title={t("Counts only when an agent uses it with sai secret run")}
                   >
                     {secret.last_used_at
-                      ? `usada ${formatTimeAgo(secret.last_used_at)}`
-                      : "sin usar"}
+                      ? t("used {time}", { time: formatTimeAgo(secret.last_used_at) })
+                      : t("unused")}
                   </span>
                   <button
                     type="button"
                     onClick={() => setPendingDelete(secret)}
-                    aria-label={`Eliminar ${secret.name}`}
+                    aria-label={t("Delete {name}", { name: secret.name })}
                     className="text-fog hover:text-coral-red hover:bg-coral-red/10 focus-visible:ring-accent/40 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -296,8 +298,8 @@ export function SecretsPanel({ onChanged }: SecretsPanelProps) {
                         <button
                           type="button"
                           onClick={() => act(() => api.revokeSecretGrant(grant.id))}
-                          aria-label={`Quitar permiso de ${grant.agent}`}
-                          title="Quitar"
+                          aria-label={t("Remove access for {agent}", { agent: grant.agent })}
+                          title={t("Remove")}
                           className="hover:bg-obsidian focus-visible:ring-accent/40 flex h-4 w-4 items-center justify-center rounded-full transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
                         >
                           <X className="h-3 w-3" />
@@ -327,14 +329,16 @@ export function SecretsPanel({ onChanged }: SecretsPanelProps) {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Eliminar {pendingDelete?.name}</DialogTitle>
+            <DialogTitle>
+              {t("Delete")} {pendingDelete?.name}
+            </DialogTitle>
             <DialogDescription>
-              Se borra la clave y todos sus permisos. Los agentes dejarán de poder usarla.
+              {t("The secret and all its grants are deleted. Agents can no longer use it.")}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="secondary" onClick={() => setPendingDelete(null)}>
-              Cancelar
+              {t("Cancel")}
             </Button>
             <Button
               variant="destructive"
@@ -344,7 +348,7 @@ export function SecretsPanel({ onChanged }: SecretsPanelProps) {
                 if (target) act(() => api.deleteSecret(target.name));
               }}
             >
-              Eliminar
+              {t("Delete")}
             </Button>
           </DialogFooter>
         </DialogContent>

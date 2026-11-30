@@ -21,21 +21,27 @@ import type { About } from "../lib/types";
 import { cn } from "../lib/utils";
 import { Logo } from "./Logo";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
+import { getLang, type Lang, setLang, t } from "../lib/i18n";
 
 const TAB_OPTIONS: { id: DefaultTabId; label: string; icon: typeof ListTodo }[] = [
-  { id: "context", label: "Contexto", icon: FileText },
+  { id: "context", label: t("Context"), icon: FileText },
   { id: "plan", label: "Plan", icon: ListTodo },
-  { id: "history", label: "Historial", icon: History },
-  { id: "tech", label: "Tecnologías", icon: Boxes },
-  { id: "memory", label: "Memoria", icon: Brain },
+  { id: "history", label: t("History"), icon: History },
+  { id: "tech", label: t("Technologies"), icon: Boxes },
+  { id: "memory", label: t("Memory"), icon: Brain },
+];
+
+const LANGUAGES: { id: Lang; label: string }[] = [
+  { id: "en", label: "English" },
+  { id: "es", label: "Español" },
 ];
 
 type SectionId = "appearance" | "status" | "about";
 
 const SECTIONS: { id: SectionId; label: string; icon: typeof Palette }[] = [
-  { id: "appearance", label: "Apariencia", icon: Palette },
-  { id: "status", label: "Estado", icon: Activity },
-  { id: "about", label: "Acerca de", icon: Info },
+  { id: "appearance", label: t("Appearance"), icon: Palette },
+  { id: "status", label: t("Status"), icon: Activity },
+  { id: "about", label: t("About"), icon: Info },
 ];
 
 export function SettingsDialog({
@@ -71,11 +77,11 @@ export function SettingsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="h-[min(560px,calc(100vh-2rem))] max-w-3xl grid-cols-[180px_minmax(0,1fr)] gap-0 overflow-hidden p-0">
         <DialogDescription className="sr-only">
-          Apariencia, estado de la instalación e información de la versión.
+          {t("Appearance, installation status and version information.")}
         </DialogDescription>
-        <nav aria-label="Secciones" className="bg-carbon flex flex-col gap-0.5 p-3">
+        <nav aria-label={t("Sections")} className="bg-carbon flex flex-col gap-0.5 p-3">
           <DialogTitle className="text-fog px-2.5 pt-1 pb-3 text-xs font-semibold">
-            Configuración
+            {t("Settings")}
           </DialogTitle>
           {SECTIONS.map(({ id, label, icon: Icon }) => (
             <button
@@ -127,6 +133,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 function AppearanceSection() {
   const [accent, setAccent] = useState(readAccent);
   const [defaultTab, setDefaultTab] = useState<DefaultTabId>(readDefaultTab);
+  const lang = getLang();
 
   const pickAccent = (value: string) => {
     const normalized = value.toLowerCase();
@@ -143,20 +150,42 @@ function AppearanceSection() {
   const isDefault = accent.toLowerCase() === DEFAULT_ACCENT.toLowerCase();
 
   return (
-    <section aria-label="Apariencia">
-      <SectionTitle>Apariencia</SectionTitle>
+    <section aria-label={t("Appearance")}>
+      <SectionTitle>{t("Appearance")}</SectionTitle>
       <div className="space-y-6">
+        <div className="space-y-2.5">
+          <span className="text-mist block text-sm">{t("Language")}</span>
+          <div className="bg-obsidian grid grid-cols-2 gap-1 rounded-lg p-1">
+            {LANGUAGES.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => id !== lang && setLang(id)}
+                aria-pressed={lang === id}
+                className={cn(
+                  "focus-visible:ring-accent/40 flex h-8 items-center justify-center rounded-md text-xs transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
+                  lang === id
+                    ? "bg-elevated text-paper"
+                    : "text-fog hover:text-paper hover:bg-carbon",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-mist text-sm">Color de acento</span>
+            <span className="text-mist text-sm">{t("Accent color")}</span>
             <div className="flex items-center gap-1.5">
               <span className="text-fog font-mono text-xs">{accent}</span>
               {!isDefault && (
                 <button
                   type="button"
                   onClick={() => pickAccent(DEFAULT_ACCENT)}
-                  title="Restablecer"
-                  aria-label="Restablecer color predeterminado"
+                  title={t("Reset")}
+                  aria-label={t("Reset to the default color")}
                   className="text-fog hover:text-paper hover:bg-obsidian focus-visible:ring-accent/40 flex h-6 w-6 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -188,7 +217,7 @@ function AppearanceSection() {
               );
             })}
             <label
-              title="Color personalizado"
+              title={t("Custom color")}
               className={cn(
                 "bg-obsidian ring-smoke text-fog hover:text-paper focus-within:ring-paper/70 relative flex h-8 w-8 cursor-pointer items-center justify-center overflow-hidden rounded-full ring-1 transition-colors duration-[120ms] focus-within:ring-2",
                 isCustom && "ring-paper/80 ring-offset-elevated text-paper ring-2 ring-offset-2",
@@ -200,7 +229,7 @@ function AppearanceSection() {
               />
               <input
                 type="color"
-                aria-label="Color personalizado"
+                aria-label={t("Custom color")}
                 value={accent}
                 onChange={(e) => pickAccent(e.target.value)}
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
@@ -210,8 +239,8 @@ function AppearanceSection() {
         </div>
 
         <div className="space-y-2.5">
-          <span className="text-mist block text-sm">Pestaña inicial</span>
-          <div className="bg-obsidian grid grid-cols-5 gap-1 rounded-lg p-1">
+          <span className="text-mist block text-sm">{t("Start tab")}</span>
+          <div className="bg-obsidian flex gap-1 rounded-lg p-1">
             {TAB_OPTIONS.map(({ id, label, icon: Icon }) => {
               const selected = defaultTab === id;
               return (
@@ -221,7 +250,7 @@ function AppearanceSection() {
                   onClick={() => pickTab(id)}
                   aria-pressed={selected}
                   className={cn(
-                    "focus-visible:ring-accent/40 flex h-8 min-w-0 items-center justify-center gap-1.5 rounded-md px-1 text-xs transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
+                    "focus-visible:ring-accent/40 flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs whitespace-nowrap transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
                     selected
                       ? "bg-elevated text-paper"
                       : "text-fog hover:text-paper hover:bg-carbon",
@@ -242,8 +271,8 @@ function AppearanceSection() {
 function StatusSection({ about }: { about: About | null }) {
   if (!about) return <Loading />;
   return (
-    <section aria-label="Estado">
-      <SectionTitle>Estado</SectionTitle>
+    <section aria-label={t("Status")}>
+      <SectionTitle>{t("Status")}</SectionTitle>
       <ul className="space-y-0.5">
         {about.checks.map((check) => (
           <li key={check.name} className="flex min-h-9 items-start gap-3 py-1.5">
@@ -252,7 +281,7 @@ function StatusSection({ about }: { about: About | null }) {
                 "mt-1.5 h-2 w-2 flex-shrink-0 rounded-full",
                 check.ok ? "bg-pulse-green" : "bg-status-amber",
               )}
-              aria-label={check.ok ? "Correcto" : "Revisar"}
+              aria-label={check.ok ? t("OK") : t("Review")}
             />
             <div className="min-w-0">
               <p className="text-bone text-sm first-letter:uppercase">{check.name}</p>
@@ -285,7 +314,7 @@ function AboutSection({ about }: { about: About | null }) {
     api
       .availableUpdate()
       .then((tag) => alive && setUpdate(tag ? { kind: "available", tag } : { kind: "current" }))
-      .catch(() => alive && setUpdate({ kind: "failed", message: "Sin conexión con GitHub" }));
+      .catch(() => alive && setUpdate({ kind: "failed", message: t("Cannot reach GitHub") }));
     return () => {
       alive = false;
     };
@@ -305,46 +334,48 @@ function AboutSection({ about }: { about: About | null }) {
   const releases = `${about.repository}/releases`;
 
   return (
-    <section aria-label="Acerca de">
+    <section aria-label={t("About")}>
       <div className="mb-6 flex items-center gap-4">
         <div className="bg-obsidian flex h-14 w-14 items-center justify-center rounded-xl">
           <Logo size={30} />
         </div>
         <div className="min-w-0">
           <h2 className="text-paper text-lg font-semibold">saispace</h2>
-          <p className="text-fog text-sm">Memoria y contexto para agentes</p>
+          <p className="text-fog text-sm">{t("Memory and context for agents")}</p>
         </div>
       </div>
 
       <div className="divide-obsidian divide-y">
-        <Row label="Versión">
+        <Row label={t("Version")}>
           <span className="text-bone font-mono text-sm tabular-nums">{about.version}</span>
           <span className="text-fog font-mono text-xs">{about.commit}</span>
         </Row>
-        <Row label="Actualizaciones">
-          {update.kind === "checking" && <span className="text-fog text-sm">Comprobando…</span>}
+        <Row label={t("Updates")}>
+          {update.kind === "checking" && <span className="text-fog text-sm">{t("Checking…")}</span>}
           {update.kind === "current" && (
             <span className="text-fog flex items-center gap-1.5 text-sm">
               <Check className="text-pulse-green h-3.5 w-3.5" />
-              Al día
+              {t("Up to date")}
             </span>
           )}
           {update.kind === "available" && (
             <>
-              <span className="text-bone text-sm">{update.tag} disponible</span>
+              <span className="text-bone text-sm">
+                {update.tag} {t("available")}
+              </span>
               <button
                 type="button"
                 onClick={() => install(update.tag)}
                 className="bg-accent text-accent-ink focus-visible:ring-accent/40 h-8 rounded-md px-3 text-sm font-medium transition-opacity duration-[120ms] hover:opacity-90 focus:outline-none focus-visible:ring-2"
               >
-                Actualizar
+                {t("Update")}
               </button>
             </>
           )}
           {update.kind === "installing" && (
             <span className="text-fog flex items-center gap-1.5 text-sm">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Instalando {update.tag}…
+              {t("Installing")} {update.tag}…
             </span>
           )}
           {update.kind === "failed" && (
@@ -353,10 +384,10 @@ function AboutSection({ about }: { about: About | null }) {
             </span>
           )}
         </Row>
-        <Row label="Sistema">
+        <Row label={t("System")}>
           <span className="text-bone font-mono text-sm">{about.platform}</span>
         </Row>
-        <Row label="Base de datos">
+        <Row label={t("Database")}>
           <span className="text-fog truncate font-mono text-xs" title={about.dbPath}>
             {about.dbPath}
           </span>
@@ -364,15 +395,15 @@ function AboutSection({ about }: { about: About | null }) {
             {formatBytes(about.dbBytes)}
           </span>
         </Row>
-        <Row label="Licencia">
+        <Row label={t("License")}>
           <span className="text-bone text-sm">MIT</span>
         </Row>
       </div>
 
       <div className="mt-6 flex flex-wrap gap-2">
-        <LinkButton href={about.repository}>Código fuente</LinkButton>
-        <LinkButton href={releases}>Novedades</LinkButton>
-        <LinkButton href={`${about.repository}/issues`}>Informar de un problema</LinkButton>
+        <LinkButton href={about.repository}>{t("Source code")}</LinkButton>
+        <LinkButton href={releases}>{t("What's new")}</LinkButton>
+        <LinkButton href={`${about.repository}/issues`}>{t("Report a problem")}</LinkButton>
       </div>
     </section>
   );
@@ -400,7 +431,7 @@ function LoadError({ message, onRetry }: { message: string; onRetry: () => void 
         onClick={onRetry}
         className="bg-obsidian text-mist hover:text-paper hover:bg-graphite focus-visible:ring-accent/40 h-8 rounded-md px-3 text-sm transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
       >
-        Reintentar
+        {t("Retry")}
       </button>
     </div>
   );

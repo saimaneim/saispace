@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, formatError } from "../lib/api";
 import type { Technology, TechRule } from "../lib/types";
+import { t } from "../lib/i18n";
 
 interface TechRulesSectionProps {
   projectId: string;
@@ -27,8 +28,10 @@ export function TechRulesSection({ projectId, stackVersion }: TechRulesSectionPr
   if (rules.length === 0 && !error) return null;
 
   return (
-    <section aria-label="Reglas por tecnología" className="space-y-2">
-      <h3 className="text-fog px-1 text-xs font-semibold tabular-nums">Reglas · {rules.length}</h3>
+    <section aria-label={t("Rules per technology")} className="space-y-2">
+      <h3 className="text-fog px-1 text-xs font-semibold tabular-nums">
+        {t("Rules ·")} {rules.length}
+      </h3>
 
       {error && (
         <div

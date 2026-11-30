@@ -5,15 +5,16 @@ import type { Project, Technology } from "../lib/types";
 import { cn } from "../lib/utils";
 import { TechIcon } from "./TechIcon";
 import { TechRulesSection } from "./TechRulesSection";
+import { t } from "../lib/i18n";
 
 interface TechnologiesTabProps {
   project: Project;
 }
 
 const ECOSYSTEM_LABELS: Record<Technology["ecosystem"], string> = {
-  runtime: "Entorno de ejecución",
+  runtime: t("Runtime"),
   cargo: "Rust",
-  npm: "JavaScript y TypeScript",
+  npm: t("JavaScript and TypeScript"),
   pypi: "Python",
   go: "Go",
 };
@@ -57,9 +58,9 @@ const FAMILY_LABELS: Record<string, string> = {
   hugeicons: "Hugeicons",
   tanstack: "TanStack",
   postgres: "PostgreSQL",
-  "@types": "Tipos",
+  "@types": t("Types"),
   typescript: "TypeScript",
-  fonts: "Fuentes",
+  fonts: t("Fonts"),
 };
 
 const ECOSYSTEM_ORDER: Technology["ecosystem"][] = ["runtime", "npm", "cargo", "pypi", "go"];
@@ -123,7 +124,10 @@ function TechRow({
     <button
       type="button"
       onClick={() => api.openUrl(tech.docs_url).catch((e) => onError(formatError(e)))}
-      title={`Abrir documentación de ${tech.name} ${tech.version}`}
+      title={t("Open the documentation of {name} {version}", {
+        name: tech.name,
+        version: tech.version,
+      })}
       className={cn(
         "group hover:bg-obsidian focus-visible:ring-accent/40 flex w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
         nested ? "h-8 pl-3.5" : "h-10",
@@ -216,15 +220,15 @@ export function TechnologiesTab({ project }: TechnologiesTabProps) {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filtrar…"
-              aria-label="Filtrar tecnologías"
+              placeholder={t("Filter…")}
+              aria-label={t("Filter technologies")}
               className="bg-obsidian text-paper placeholder:text-fog focus-visible:ring-accent/40 h-9 w-full rounded-md pr-7 pl-8 text-sm transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                aria-label="Limpiar filtro"
+                aria-label={t("Clear filter")}
                 className="text-fog hover:text-paper hover:bg-elevated focus-visible:ring-accent/40 absolute top-1/2 right-1.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
               >
                 <X className="h-3.5 w-3.5" />
@@ -285,12 +289,12 @@ export function TechnologiesTab({ project }: TechnologiesTabProps) {
         ))}
 
         {isLoaded && syncCount > 0 && grouped.length === 0 && !query && (
-          <div className="text-fog py-16 text-center text-sm">Sin dependencias detectadas</div>
+          <div className="text-fog py-16 text-center text-sm">{t("No dependencies detected")}</div>
         )}
 
         {query && grouped.length === 0 && (
           <div className="text-fog py-12 text-center text-sm">
-            Ninguna tecnología coincide con el filtro
+            {t("No technology matches the filter")}
           </div>
         )}
       </div>

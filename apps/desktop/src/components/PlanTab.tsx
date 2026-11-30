@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, cached } from "../lib/api";
 import type { GoalWithTasks, Plan, PlanFilter, Project, Task, UpdateGoalInput } from "../lib/types";
 import { cn, formatTimeAgo } from "../lib/utils";
+import { t } from "../lib/i18n";
 
 /** Side rail on wide screens: what comes next and what just got done. */
 function PlanRail({ plan }: { plan: Plan }) {
@@ -35,10 +36,10 @@ function PlanRail({ plan }: { plan: Plan }) {
   return (
     <aside className="hidden min-w-0 flex-col gap-5 pt-1 xl:flex">
       {next.length > 0 && (
-        <section aria-label="Siguiente" className="space-y-1.5">
+        <section aria-label={t("Next")} className="space-y-1.5">
           <h3 className="text-fog flex items-center gap-1.5 px-1 text-xs font-medium">
             <ArrowRight className="h-3.5 w-3.5" />
-            Siguiente
+            {t("Next")}
           </h3>
           <ul className="space-y-1">
             {next.map(({ task, goal }) => (
@@ -51,10 +52,10 @@ function PlanRail({ plan }: { plan: Plan }) {
         </section>
       )}
       {recent.length > 0 && (
-        <section aria-label="Hecho hace poco" className="space-y-1.5">
+        <section aria-label={t("Done recently")} className="space-y-1.5">
           <h3 className="text-fog flex items-center gap-1.5 px-1 text-xs font-medium">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            Hecho hace poco
+            {t("Done recently")}
           </h3>
           <ul className="space-y-0.5">
             {recent.map((task) => (
@@ -113,7 +114,7 @@ function TaskRow({ task, pending, onToggle }: TaskRowProps) {
           type="checkbox"
           checked={done}
           aria-label={task.title}
-          title={done ? "Marcar como pendiente" : "Marcar como hecha"}
+          title={done ? t("Mark as pending") : t("Mark as done")}
           disabled={pending}
           onChange={() => void onToggle(task)}
           className="peer ring-smoke bg-obsidian checked:ring-accent checked:bg-accent hover:ring-fog focus-visible:ring-accent/40 h-4 w-4 cursor-pointer appearance-none rounded-[5px] ring-1 transition-colors duration-[120ms] ring-inset focus:outline-none focus-visible:ring-2 disabled:cursor-wait"
@@ -135,12 +136,12 @@ function TaskRow({ task, pending, onToggle }: TaskRowProps) {
       </span>
       {task.status === "in_progress" && (
         <span className="bg-status-amber/12 text-status-amber flex-shrink-0 rounded px-1.5 py-0.5 text-xs font-medium">
-          En curso
+          {t("In progress")}
         </span>
       )}
       {task.status === "blocked" && (
         <span className="bg-coral-red/12 text-coral-red flex-shrink-0 rounded px-1.5 py-0.5 text-xs font-medium">
-          Bloqueada
+          {t("Blocked")}
         </span>
       )}
     </li>
@@ -193,7 +194,7 @@ function GoalSection({
         <button
           type="button"
           onClick={onToggleCollapsed}
-          aria-label={`${collapsed ? "Expandir" : "Contraer"} ${goal.title}`}
+          aria-label={`${collapsed ? t("Expand") : t("Collapse")} ${goal.title}`}
           aria-expanded={!collapsed}
           aria-controls={`goal-${goal.id}-tasks`}
           className="text-fog hover:bg-obsidian hover:text-paper focus-visible:ring-accent/40 mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
@@ -217,7 +218,7 @@ function GoalSection({
           </span>
           {goal.criteria && (
             <span className="text-fog mt-0.5 block min-w-0 text-xs leading-5 break-words">
-              Hecho cuando: {goal.criteria}
+              {t("Done when:")} {goal.criteria}
             </span>
           )}
         </button>
@@ -236,8 +237,8 @@ function GoalSection({
             onClick={() =>
               void onUpdate({ status: goal.status === "active" ? "completed" : "active" })
             }
-            aria-label={`${goal.status === "active" ? "Completar" : "Reactivar"} ${goal.title}`}
-            title={goal.status === "active" ? "Completar meta" : "Reactivar meta"}
+            aria-label={`${goal.status === "active" ? t("Complete") : t("Reopen")} ${goal.title}`}
+            title={goal.status === "active" ? t("Complete goal") : t("Reopen goal")}
             className="text-fog hover:bg-obsidian hover:text-pulse-green focus-visible:ring-accent/40 flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2 disabled:cursor-wait"
           >
             {goal.status === "active" ? (
@@ -251,8 +252,8 @@ function GoalSection({
               type="button"
               disabled={busy}
               onClick={() => void onUpdate({ status: "archived" })}
-              aria-label={`Archivar ${goal.title}`}
-              title="Archivar meta"
+              aria-label={t("Archive {title}", { title: goal.title })}
+              title={t("Archive goal")}
               className="text-fog hover:bg-obsidian hover:text-paper focus-visible:ring-accent/40 flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2 disabled:cursor-wait"
             >
               <Archive className="h-3.5 w-3.5" />
@@ -262,8 +263,8 @@ function GoalSection({
             type="button"
             disabled={busy}
             onClick={() => onConfirmDeleteChange(true)}
-            aria-label={`Eliminar ${goal.title}`}
-            title="Eliminar meta"
+            aria-label={t("Delete {name}", { name: goal.title })}
+            title={t("Delete goal")}
             className="text-fog hover:bg-coral-red/10 hover:text-coral-red focus-visible:ring-accent/40 flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2 disabled:cursor-wait"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -277,7 +278,7 @@ function GoalSection({
 
       <div
         role="progressbar"
-        aria-label={`Progreso de ${goal.title}`}
+        aria-label={t("Progress of {title}", { title: goal.title })}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={progress}
@@ -295,14 +296,14 @@ function GoalSection({
       {confirmingDelete && (
         <div className="text-fog flex min-w-0 flex-wrap items-center gap-2 px-3.5 py-2.5 text-xs">
           <span className="min-w-0 flex-1 break-words">
-            ¿Eliminar la meta? Sus tareas quedarán en «Sin meta».
+            {t("Delete the goal? Its tasks move to “No goal”.")}
           </span>
           <button
             type="button"
             onClick={() => onConfirmDeleteChange(false)}
             className="text-mist hover:bg-obsidian focus-visible:ring-accent/40 h-7 rounded-md px-2.5 transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
           >
-            Cancelar
+            {t("Cancel")}
           </button>
           <button
             type="button"
@@ -310,7 +311,7 @@ function GoalSection({
             onClick={() => void onDelete()}
             className="bg-coral-red/12 text-coral-red hover:bg-coral-red/20 focus-visible:ring-coral-red/40 h-7 rounded-md px-2.5 transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2 disabled:cursor-wait"
           >
-            Eliminar
+            {t("Delete")}
           </button>
         </div>
       )}
@@ -318,7 +319,10 @@ function GoalSection({
       {!collapsed && (
         <div id={`goal-${goal.id}-tasks`} className="min-w-0 px-2 pt-1.5 pb-2.5">
           {item.tasks.length > 0 && (
-            <ul aria-label={`Tareas de ${goal.title}`} className="min-w-0 space-y-0.5">
+            <ul
+              aria-label={t("Tasks of {title}", { title: goal.title })}
+              className="min-w-0 space-y-0.5"
+            >
               {item.tasks.map((task) => (
                 <TaskRow
                   key={task.id}
@@ -332,14 +336,14 @@ function GoalSection({
 
           {allDone && (
             <div className="text-fog flex min-w-0 flex-wrap items-center gap-2 px-2.5 py-2 text-xs">
-              <span className="min-w-0 break-words">Todos los pasos están listos.</span>
+              <span className="min-w-0 break-words">{t("Every step is done.")}</span>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void onUpdate({ status: "completed" })}
                 className="text-pulse-green hover:bg-obsidian focus-visible:ring-accent/40 flex-shrink-0 rounded-md px-2 py-1 transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
               >
-                Completar meta
+                {t("Complete goal")}
               </button>
             </div>
           )}
@@ -361,11 +365,11 @@ function GoalSection({
                     event.currentTarget.blur();
                   }
                 }}
-                aria-label={`Nueva tarea para ${goal.title}`}
-                placeholder="Agregar tarea…"
+                aria-label={t("New task for {title}", { title: goal.title })}
+                placeholder={t("Add task…")}
                 className="text-bone placeholder:text-ash h-8 min-w-0 flex-1 bg-transparent text-sm outline-none disabled:cursor-wait"
               />
-              {addingTask && <span className="text-ash flex-shrink-0 text-xs">Guardando…</span>}
+              {addingTask && <span className="text-ash flex-shrink-0 text-xs">{t("Saving…")}</span>}
             </div>
           )}
         </div>
@@ -574,16 +578,16 @@ export function PlanTab({ project, refreshKey, onError, onChanged }: PlanTabProp
                   event.currentTarget.blur();
                 }
               }}
-              aria-label="Nueva meta"
-              placeholder="Nueva meta…"
+              aria-label={t("New goal")}
+              placeholder={t("New goal…")}
               className="text-paper placeholder:text-ash h-8 min-w-0 flex-1 bg-transparent text-sm outline-none disabled:cursor-wait"
             />
             <button
               type="button"
               onClick={() => setShowCriteria((visible) => !visible)}
-              aria-label="Añadir criterio de finalización"
+              aria-label={t("Add a completion criterion")}
               aria-expanded={showCriteria}
-              title="Criterio «Hecho cuando»"
+              title={t("“Done when” criterion")}
               className={cn(
                 "focus-visible:ring-accent/40 mr-1 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
                 showCriteria
@@ -611,8 +615,8 @@ export function PlanTab({ project, refreshKey, onError, onChanged }: PlanTabProp
                     event.currentTarget.blur();
                   }
                 }}
-                aria-label="Criterio de finalización"
-                placeholder="Resultado observable…"
+                aria-label={t("Completion criterion")}
+                placeholder={t("Observable result…")}
                 className="text-mist placeholder:text-ash h-8 min-w-0 flex-1 bg-transparent text-sm outline-none disabled:cursor-wait"
               />
             </div>
@@ -631,11 +635,11 @@ export function PlanTab({ project, refreshKey, onError, onChanged }: PlanTabProp
                   type="button"
                   onClick={() => setDoneCollapsed((v) => !v)}
                   aria-expanded={!doneCollapsed}
-                  aria-label={`Completadas: ${doneGoals.length}`}
+                  aria-label={t("Completed: {n}", { n: doneGoals.length })}
                   className="group text-fog hover:text-mist focus-visible:ring-accent/40 flex h-8 w-full items-center gap-2 rounded-md px-2 text-xs font-medium transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
                 >
                   <CheckCircle2 className="text-pulse-green h-3.5 w-3.5" />
-                  <span>Completadas</span>
+                  <span>{t("Completed")}</span>
                   <span className="bg-carbon text-mist rounded-full px-1.5 py-px text-[11px] tabular-nums">
                     {doneGoals.length}
                   </span>
@@ -655,7 +659,7 @@ export function PlanTab({ project, refreshKey, onError, onChanged }: PlanTabProp
                 <div className="bg-carbon text-ash mb-1 flex h-10 w-10 items-center justify-center rounded-xl">
                   <Target className="h-5 w-5" />
                 </div>
-                <h2 className="text-bone text-sm font-semibold">Sin metas</h2>
+                <h2 className="text-bone text-sm font-semibold">{t("No goals")}</h2>
               </div>
             )}
 
@@ -667,7 +671,10 @@ export function PlanTab({ project, refreshKey, onError, onChanged }: PlanTabProp
             )}
 
             {plan && plan.loose_tasks.length > 0 && (
-              <section aria-label="Tareas sin meta" className="bg-carbon/60 min-w-0 rounded-xl">
+              <section
+                aria-label={t("Tasks without a goal")}
+                className="bg-carbon/60 min-w-0 rounded-xl"
+              >
                 <button
                   type="button"
                   onClick={() => setLooseCollapsed((collapsed) => !collapsed)}
@@ -679,14 +686,16 @@ export function PlanTab({ project, refreshKey, onError, onChanged }: PlanTabProp
                   ) : (
                     <ChevronDown className="h-4 w-4 flex-shrink-0" />
                   )}
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium">Sin meta</span>
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                    {t("No goal")}
+                  </span>
                   <span className="flex-shrink-0 text-xs tabular-nums">
                     {plan.loose_tasks.length}
                   </span>
                 </button>
                 {!looseCollapsed && (
                   <ul
-                    aria-label="Lista de tareas sin meta"
+                    aria-label={t("List of tasks without a goal")}
                     className="min-w-0 space-y-0.5 px-2 pb-2"
                   >
                     {plan.loose_tasks.map((task) => (

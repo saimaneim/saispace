@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { t } from "./i18n";
 import type {
   About,
   ActivityEvent,
@@ -46,7 +47,7 @@ export function formatError(err: unknown): string {
   if (typeof err === "string") {
     return err;
   }
-  return "Error inesperado";
+  return t("Unexpected error");
 }
 
 /**
@@ -120,7 +121,7 @@ async function invokeOrFallback<T>(
   if (fallback !== undefined) {
     return fallback;
   }
-  throw new Error(`Entorno web sin Tauri: comando '${cmd}' no disponible`);
+  throw new Error(`Web environment without Tauri: command '${cmd}' is not available`);
 }
 
 export const api = {

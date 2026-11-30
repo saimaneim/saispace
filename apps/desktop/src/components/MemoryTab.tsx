@@ -34,6 +34,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog";
+import { getLocale, plural, t } from "../lib/i18n";
 
 export interface MemoryTabProps {
   project: Project | null;
@@ -46,7 +47,7 @@ export const KIND_LABELS = MEMORY_KIND_LABELS;
 
 function formatFullDate(isoString: string): string {
   try {
-    return new Intl.DateTimeFormat("es", {
+    return new Intl.DateTimeFormat(getLocale(), {
       dateStyle: "medium",
       timeStyle: "short",
     }).format(new Date(isoString));
@@ -236,7 +237,7 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
           <div className="bg-carbon text-ash flex h-10 w-10 items-center justify-center rounded-xl">
             <Brain className="h-5 w-5" />
           </div>
-          <p className="text-paper text-sm font-medium">Sin memorias</p>
+          <p className="text-paper text-sm font-medium">{t("No memories")}</p>
           <p className="text-fog max-w-xs text-xs leading-relaxed">
             <code className="text-mist font-mono">save_memory</code> /{" "}
             <code className="text-mist font-mono">sai memory save</code>
@@ -245,8 +246,8 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
             variant="secondary"
             size="icon"
             onClick={() => setAgentDialogOpen(true)}
-            title="Vista del agente"
-            aria-label="Vista del agente"
+            title={t("Agent view")}
+            aria-label={t("Agent view")}
             className="mt-1"
           >
             <Eye className="h-4 w-4" />
@@ -273,13 +274,13 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
           <div className="flex-shrink-0 space-y-2 px-3 pt-3 pb-2">
             <div className="flex h-7 items-center justify-between gap-2 px-1">
               <span className="text-fog text-xs font-medium tabular-nums">
-                {visible.length} {visible.length === 1 ? "memoria" : "memorias"}
+                {visible.length} {visible.length === 1 ? t("memory") : t("memories")}
               </span>
               <button
                 type="button"
                 onClick={() => setAgentDialogOpen(true)}
-                title="Vista del agente"
-                aria-label="Vista del agente"
+                title={t("Agent view")}
+                aria-label={t("Agent view")}
                 className="text-fog hover:text-paper hover:bg-obsidian focus-visible:ring-accent/40 flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
               >
                 <Eye className="h-4 w-4" />
@@ -292,16 +293,16 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                 <input
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
-                  placeholder="Filtrar…"
-                  aria-label="Filtrar memorias"
+                  placeholder={t("Filter…")}
+                  aria-label={t("Filter memories")}
                   className="bg-obsidian text-paper placeholder:text-fog focus-visible:ring-accent/40 h-9 w-full rounded-md pr-8 pl-8 text-sm transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
                 />
                 {filter && (
                   <button
                     type="button"
                     onClick={() => setFilter("")}
-                    aria-label="Limpiar filtro"
-                    title="Limpiar filtro"
+                    aria-label={t("Clear filter")}
+                    title={t("Clear filter")}
                     className="text-fog hover:text-paper hover:bg-elevated focus-visible:ring-accent/40 absolute top-1/2 right-1.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -322,7 +323,7 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                       : "text-fog hover:text-mist",
                   )}
                 >
-                  Todas
+                  {t("All memories")}
                 </button>
                 <button
                   type="button"
@@ -334,7 +335,7 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                       : "text-fog hover:text-mist",
                   )}
                 >
-                  Globales
+                  {t("Global")}
                 </button>
                 <button
                   type="button"
@@ -346,7 +347,7 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                       : "text-fog hover:text-mist",
                   )}
                 >
-                  Sin proyecto
+                  {t("No project")}
                 </button>
               </div>
             )}
@@ -360,7 +361,7 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                       setShowDuplicates(true);
                       setShowStale(false);
                     }}
-                    title="Posibles duplicados"
+                    title={t("Possible duplicates")}
                     className={cn(
                       "focus-visible:ring-accent/40 flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
                       showDuplicates
@@ -383,7 +384,7 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                       setShowStale(true);
                       setShowDuplicates(false);
                     }}
-                    title="Memorias para revisar"
+                    title={t("Memories to review")}
                     className={cn(
                       "focus-visible:ring-accent/40 flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
                       showStale
@@ -457,7 +458,7 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
 
               {visible.length === 0 && (
                 <li className="text-fog space-y-2 px-3 py-8 text-center text-xs">
-                  <p>Sin coincidencias</p>
+                  <p>{t("No matches")}</p>
                   {filter && (
                     <Button
                       variant="ghost"
@@ -465,7 +466,7 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                       onClick={() => setFilter("")}
                       className="h-7 text-xs"
                     >
-                      Limpiar
+                      {t("Clear")}
                     </Button>
                   )}
                 </li>
@@ -528,8 +529,8 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                       variant="ghost"
                       size="icon"
                       onClick={() => setEditingMemory(selected)}
-                      aria-label="Editar"
-                      title="Editar"
+                      aria-label={t("Edit")}
+                      title={t("Edit")}
                       className="text-fog hover:text-paper hover:bg-obsidian h-8 w-8"
                     >
                       <Pencil className="h-4 w-4" />
@@ -538,8 +539,8 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                       variant="ghost"
                       size="icon"
                       onClick={() => togglePin(selected)}
-                      aria-label={selected.pinned ? "Desfijar" : "Fijar"}
-                      title={selected.pinned ? "Desfijar" : "Fijar"}
+                      aria-label={selected.pinned ? t("Unpin") : t("Pin")}
+                      title={selected.pinned ? t("Unpin") : t("Pin")}
                       className="text-fog hover:text-paper hover:bg-obsidian h-8 w-8"
                     >
                       {selected.pinned ? (
@@ -552,8 +553,8 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                       variant="ghost"
                       size="icon"
                       onClick={() => setPendingDelete(selected)}
-                      aria-label="Eliminar"
-                      title="Eliminar"
+                      aria-label={t("Delete")}
+                      title={t("Delete")}
                       className="text-fog hover:text-coral-red hover:bg-coral-red/10 h-8 w-8"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -579,7 +580,7 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                   {selected.use_count > 0 && (
                     <span
                       className="text-fog inline-flex items-center gap-1 tabular-nums"
-                      title={`${selected.use_count} ${selected.use_count === 1 ? "consulta" : "consultas"}`}
+                      title={plural(selected.use_count, "{n} lookup", "{n} lookups")}
                     >
                       <Eye className="text-ash h-3 w-3 flex-shrink-0" />
                       <span>{selected.use_count}</span>
@@ -594,7 +595,7 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                     {selected.content.trim() ? (
                       <Markdown content={selected.content} />
                     ) : (
-                      <p className="text-ash text-xs">Sin contenido</p>
+                      <p className="text-ash text-xs">{t("No content")}</p>
                     )}
                   </div>
                   <MemoryLinks memory={selected} onOpen={openMemory} />
@@ -603,10 +604,10 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
             </section>
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-              <p className="text-fog text-sm">Sin coincidencias</p>
+              <p className="text-fog text-sm">{t("No matches")}</p>
               {filter && (
                 <Button variant="secondary" size="sm" onClick={() => setFilter("")}>
-                  Limpiar
+                  {t("Clear")}
                 </Button>
               )}
             </div>
@@ -619,17 +620,19 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
         >
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>Eliminar memoria</DialogTitle>
+              <DialogTitle>{t("Delete memory")}</DialogTitle>
               <DialogDescription>
-                Los agentes dejarán de recibir «{pendingDelete?.title}». No se puede deshacer.
+                {t("Agents will stop receiving “{title}”. This cannot be undone.", {
+                  title: pendingDelete?.title ?? "",
+                })}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
               <Button variant="secondary" onClick={() => setPendingDelete(null)}>
-                Cancelar
+                {t("Cancel")}
               </Button>
               <Button variant="destructive" onClick={confirmDelete}>
-                Eliminar
+                {t("Delete")}
               </Button>
             </DialogFooter>
           </DialogContent>

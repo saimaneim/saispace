@@ -4,6 +4,7 @@ import { api, formatError } from "../lib/api";
 import type { AgentContext } from "../lib/types";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
+import { t } from "../lib/i18n";
 
 export interface AgentContextDialogProps {
   open: boolean;
@@ -65,17 +66,17 @@ export function AgentContextDialog({ open, onOpenChange, projectId }: AgentConte
       <DialogContent className="bg-elevated max-w-2xl p-6">
         <DialogHeader>
           <DialogTitle className="text-paper text-base font-semibold">
-            Contexto del agente
+            {t("Agent context")}
           </DialogTitle>
           <DialogDescription className="sr-only">
-            Contexto de memoria serializado que recibe el agente al iniciar sesión.
+            {t("Serialized memory context the agent receives when a session starts.")}
           </DialogDescription>
         </DialogHeader>
 
         {loading && (
           <div className="text-fog flex min-h-48 items-center justify-center gap-2 py-12 text-sm">
             <Loader2 className="text-accent h-4 w-4 animate-spin motion-reduce:animate-none" />
-            <span>Cargando contexto…</span>
+            <span>{t("Loading context…")}</span>
           </div>
         )}
 
@@ -99,7 +100,7 @@ export function AgentContextDialog({ open, onOpenChange, projectId }: AgentConte
             {isNearBudget && (
               <span className="text-status-amber flex min-w-0 items-center gap-1 truncate text-xs">
                 <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" />
-                <span className="truncate">Cerca del límite</span>
+                <span className="truncate">{t("Close to the limit")}</span>
               </span>
             )}
           </div>
@@ -113,12 +114,12 @@ export function AgentContextDialog({ open, onOpenChange, projectId }: AgentConte
             {copied ? (
               <>
                 <Check className="text-pulse-green h-3.5 w-3.5" />
-                <span>Copiado</span>
+                <span>{t("Copied")}</span>
               </>
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5" />
-                <span>Copiar</span>
+                <span>{t("Copy")}</span>
               </>
             )}
           </Button>

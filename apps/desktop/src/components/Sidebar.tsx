@@ -16,6 +16,7 @@ import type { Project, ProjectStatus } from "../lib/types";
 import { cn } from "../lib/utils";
 import { ProjectIcon } from "./ProjectIcon";
 import { SettingsDialog } from "./SettingsDialog";
+import { t } from "../lib/i18n";
 
 interface SidebarProps {
   projects: Project[];
@@ -33,11 +34,11 @@ interface SidebarProps {
 type Group = "pinned" | ProjectStatus;
 const GROUPS: Group[] = ["pinned", "active", "on_hold", "completed", "archived"];
 const GROUP_LABEL: Record<Group, string> = {
-  pinned: "Fijados",
-  active: "Activos",
-  on_hold: "En pausa",
-  completed: "Completados",
-  archived: "Archivados",
+  pinned: t("Pinned"),
+  active: t("Active"),
+  on_hold: t("Paused"),
+  completed: t("Finished"),
+  archived: t("Archived"),
 };
 const groupOf = (p: Project): Group => (p.pinned ? "pinned" : p.status);
 
@@ -337,7 +338,7 @@ export function Sidebar({
             {pendingRequests > 0 && (
               <span
                 className="bg-accent text-accent-ink flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-xs font-semibold tabular-nums"
-                title="Solicitudes de acceso a claves"
+                title={t("Secret access requests")}
               >
                 {pendingRequests}
               </span>
@@ -356,14 +357,14 @@ export function Sidebar({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => e.key === "Escape" && closeSearch()}
                 onBlur={() => !searchQuery && setIsSearchOpen(false)}
-                placeholder="Buscar…"
-                aria-label="Buscar proyectos"
+                placeholder={t("Search…")}
+                aria-label={t("Search projects")}
                 className="bg-obsidian text-paper placeholder:text-fog focus-visible:ring-accent/40 h-7 w-full rounded-md pr-7 pl-7 text-xs focus:outline-none focus-visible:ring-2"
               />
               <button
                 type="button"
                 onClick={closeSearch}
-                aria-label="Cerrar búsqueda"
+                aria-label={t("Close search")}
                 className="text-fog hover:text-paper hover:bg-elevated focus-visible:ring-accent/40 absolute top-1/2 right-0.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
               >
                 <X className="h-3 w-3" />
@@ -371,13 +372,13 @@ export function Sidebar({
             </div>
           ) : (
             <>
-              <span className="text-fog flex-1 text-xs font-semibold">Proyectos</span>
+              <span className="text-fog flex-1 text-xs font-semibold">{t("Projects")}</span>
               {projects.length > 4 && (
                 <button
                   type="button"
                   onClick={() => setIsSearchOpen(true)}
-                  aria-label="Buscar proyectos"
-                  title="Buscar proyectos"
+                  aria-label={t("Search projects")}
+                  title={t("Search projects")}
                   className="text-fog hover:text-paper hover:bg-obsidian focus-visible:ring-accent/40 flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
                 >
                   <Search className="h-3.5 w-3.5" />
@@ -388,8 +389,8 @@ export function Sidebar({
           <button
             type="button"
             onClick={onOpenDirectoryPicker}
-            aria-label="Añadir carpeta"
-            title="Añadir carpeta"
+            aria-label={t("Add folder")}
+            title={t("Add folder")}
             className="text-fog hover:text-paper hover:bg-obsidian focus-visible:ring-accent/40 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
           >
             <Plus className="h-4 w-4" />
@@ -399,7 +400,7 @@ export function Sidebar({
         <nav
           ref={navRef}
           className="min-h-0 flex-1 overflow-y-auto px-3 pb-3"
-          aria-label="Proyectos"
+          aria-label={t("Projects")}
         >
           <DndContext
             sensors={sensors}
@@ -445,7 +446,7 @@ export function Sidebar({
           {filteredProjects.length === 0 && (
             <div className="text-fog space-y-1 py-8 text-center text-xs">
               <FolderOpen className="text-ash mx-auto mb-2 h-6 w-6" />
-              <p>Sin proyectos</p>
+              <p>{t("No projects")}</p>
             </div>
           )}
         </nav>
@@ -453,12 +454,12 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            aria-label="Configuración"
-            title="Configuración"
+            aria-label={t("Settings")}
+            title={t("Settings")}
             className="text-fog hover:text-paper hover:bg-obsidian focus-visible:ring-accent/40 flex h-9 w-full items-center gap-2.5 rounded-md px-3 text-sm transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
           >
             <Settings className="h-4 w-4 flex-shrink-0" />
-            <span className="truncate">Configuración</span>
+            <span className="truncate">{t("Settings")}</span>
           </button>
         </div>
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />

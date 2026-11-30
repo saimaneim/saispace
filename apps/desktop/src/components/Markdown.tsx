@@ -2,6 +2,7 @@ import { Info, Lightbulb, MapPin, MessageCircleQuestion } from "lucide-react";
 import type { ReactNode } from "react";
 import { api } from "../lib/api";
 import { cn } from "../lib/utils";
+import { t } from "../lib/i18n";
 
 export interface MarkdownProps {
   content: string;
@@ -12,9 +13,9 @@ const STRUCTURED_BOLD_RE = /^\*\*(.+?)(?:\*\*:\s*|:\*\*\s*)(.*)$/;
 const STRUCTURED_PLAIN_RE = /^(What|Why|Where|Learned):\s*(.*)$/i;
 
 const ROLE_META: Record<string, { icon: typeof Info; title: string }> = {
-  what: { icon: Info, title: "Qué (What)" },
-  why: { icon: MessageCircleQuestion, title: "Por qué (Why)" },
-  where: { icon: MapPin, title: "Dónde (Where)" },
+  what: { icon: Info, title: t("What") },
+  why: { icon: MessageCircleQuestion, title: t("Why") },
+  where: { icon: MapPin, title: t("Where") },
   learned: { icon: Lightbulb, title: "Aprendido (Learned)" },
 };
 

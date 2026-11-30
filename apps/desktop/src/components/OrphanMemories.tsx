@@ -5,6 +5,7 @@ import type { OrphanGroup, Project } from "../lib/types";
 import { formatTimeAgo } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { t } from "../lib/i18n";
 
 export interface OrphanMemoriesProps {
   onLinked?: () => void;
@@ -68,7 +69,7 @@ export function OrphanMemories({ onLinked }: OrphanMemoriesProps) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
         <FolderCheck className="text-ash h-7 w-7" />
-        <p className="text-paper text-sm font-medium">Todas las memorias tienen proyecto</p>
+        <p className="text-paper text-sm font-medium">{t("Every memory has a project")}</p>
       </div>
     );
   }
@@ -76,9 +77,11 @@ export function OrphanMemories({ onLinked }: OrphanMemoriesProps) {
   return (
     <section className="flex min-w-0 flex-1 flex-col overflow-y-auto px-7 pt-5 pb-6">
       <div className="flex items-center justify-between pb-4">
-        <h2 className="text-paper text-lg font-semibold tracking-tight">Memorias sin proyecto</h2>
+        <h2 className="text-paper text-lg font-semibold tracking-tight">
+          {t("Memories without a project")}
+        </h2>
         <span className="text-fog text-xs tabular-nums">
-          {groups.length} {groups.length === 1 ? "grupo" : "grupos"}
+          {groups.length} {groups.length === 1 ? t("group") : t("groups")}
         </span>
       </div>
 
@@ -106,7 +109,7 @@ export function OrphanMemories({ onLinked }: OrphanMemoriesProps) {
                   {group.project_name}
                 </span>
                 <span className="text-fog mt-0.5 block text-xs tabular-nums">
-                  {group.count} {group.count === 1 ? "memoria" : "memorias"} ·{" "}
+                  {group.count} {group.count === 1 ? t("memory") : t("memories")} ·{" "}
                   {formatTimeAgo(group.last_updated)}
                 </span>
               </div>
@@ -121,10 +124,10 @@ export function OrphanMemories({ onLinked }: OrphanMemoriesProps) {
                   }
                 >
                   <SelectTrigger
-                    aria-label={`Vincular ${group.project_name} a un proyecto`}
+                    aria-label={t("Link {name} to a project", { name: group.project_name })}
                     className="h-8 w-44 min-w-0 text-xs"
                   >
-                    <SelectValue placeholder="Vincular a…" />
+                    <SelectValue placeholder={t("Link to…")} />
                   </SelectTrigger>
                   <SelectContent>
                     {projects.map((p) => (
@@ -141,7 +144,7 @@ export function OrphanMemories({ onLinked }: OrphanMemoriesProps) {
                   onClick={() => handleLink(group.project_name)}
                   className="h-8 text-xs"
                 >
-                  {isLinking ? "Vinculando…" : "Vincular"}
+                  {isLinking ? t("Linking…") : t("Link")}
                 </Button>
               </div>
             </li>

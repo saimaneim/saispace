@@ -24,6 +24,7 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Menu } from "./ui/menu";
+import { t } from "../lib/i18n";
 
 interface ProjectHeaderProps {
   project: Project;
@@ -34,10 +35,10 @@ interface ProjectHeaderProps {
 }
 
 const MOVE_TO: { status: ProjectStatus; label: string; icon: typeof Pin }[] = [
-  { status: "active", label: "Mover a Activos", icon: CirclePlay },
-  { status: "on_hold", label: "Mover a En pausa", icon: CirclePause },
-  { status: "completed", label: "Mover a Completados", icon: CircleCheck },
-  { status: "archived", label: "Mover a Archivados", icon: Archive },
+  { status: "active", label: t("Move to Active"), icon: CirclePlay },
+  { status: "on_hold", label: t("Move to Paused"), icon: CirclePause },
+  { status: "completed", label: t("Move to Completed"), icon: CircleCheck },
+  { status: "archived", label: t("Move to Archived"), icon: Archive },
 ];
 
 export function ProjectHeader({
@@ -85,8 +86,8 @@ export function ProjectHeader({
         <button
           type="button"
           onClick={onToggleFeed}
-          title={isFeedOpen ? "Ocultar actividad" : "Mostrar actividad"}
-          aria-label={isFeedOpen ? "Ocultar actividad" : "Mostrar actividad"}
+          title={isFeedOpen ? t("Hide activity") : t("Show activity")}
+          aria-label={isFeedOpen ? t("Hide activity") : t("Show activity")}
           aria-pressed={isFeedOpen}
           className={cn(
             "focus-visible:ring-accent/40 flex h-8 w-8 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
@@ -101,8 +102,8 @@ export function ProjectHeader({
             <button
               type="button"
               onClick={toggle}
-              aria-label="Más opciones"
-              title="Más opciones"
+              aria-label={t("More options")}
+              title={t("More options")}
               className="text-fog hover:text-paper hover:bg-obsidian focus-visible:ring-accent/40 flex h-8 w-8 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2"
             >
               <MoreHorizontal className="h-4 w-4" />
@@ -110,7 +111,7 @@ export function ProjectHeader({
           )}
           items={[
             {
-              label: project.pinned ? "Desfijar" : "Fijar",
+              label: project.pinned ? t("Unpin") : t("Pin"),
               icon: project.pinned ? PinOff : Pin,
               onSelect: () => onMove({ pinned: !project.pinned, status: project.status }),
             },
@@ -120,12 +121,12 @@ export function ProjectHeader({
               onSelect: () => onMove({ pinned: false, status: m.status }),
             })),
             {
-              label: hasCopiedPath ? "Ruta copiada" : "Copiar ruta",
+              label: hasCopiedPath ? t("Path copied") : t("Copy path"),
               icon: hasCopiedPath ? Check : Copy,
               onSelect: () => void copyPath(),
             },
             {
-              label: "Eliminar proyecto…",
+              label: t("Delete project…"),
               icon: Trash2,
               danger: true,
               onSelect: () => setIsDeleteDialogOpen(true),
@@ -137,17 +138,19 @@ export function ProjectHeader({
       <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Eliminar proyecto</DialogTitle>
+            <DialogTitle>{t("Delete project")}</DialogTitle>
             <DialogDescription>
-              Se eliminará el proyecto y sus tareas de saispace. La carpeta en el disco no se toca.
+              {t(
+                "The project and its tasks are removed from saispace. The folder on disk is left alone.",
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="secondary" onClick={() => setIsDeleteDialogOpen(false)} autoFocus>
-              Cancelar
+              {t("Cancel")}
             </Button>
             <Button variant="destructive" onClick={handleConfirmDelete} disabled={isDeleting}>
-              {isDeleting ? "Eliminando…" : "Eliminar"}
+              {isDeleting ? t("Deleting…") : t("Delete")}
             </Button>
           </DialogFooter>
         </DialogContent>

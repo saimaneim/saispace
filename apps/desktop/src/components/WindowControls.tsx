@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { t } from "../lib/i18n";
 
 export function WindowControls() {
   const [isMaximized, setIsMaximized] = useState(false);
@@ -66,7 +67,7 @@ export function WindowControls() {
       <button
         type="button"
         onClick={handleMinimize}
-        aria-label="Minimizar ventana"
+        aria-label={t("Minimize window")}
         className={`${base} hover:text-paper hover:bg-elevated`}
       >
         <Minus className="h-4 w-4" />
@@ -74,7 +75,7 @@ export function WindowControls() {
       <button
         type="button"
         onClick={handleToggleMaximize}
-        aria-label={isMaximized ? "Restaurar ventana" : "Maximizar ventana"}
+        aria-label={isMaximized ? t("Restore window") : t("Maximize window")}
         className={`${base} hover:text-paper hover:bg-elevated`}
       >
         {isMaximized ? (
@@ -86,7 +87,7 @@ export function WindowControls() {
       <button
         type="button"
         onClick={handleClose}
-        aria-label="Cerrar ventana"
+        aria-label={t("Close window")}
         className={`${base} hover:text-paper hover:bg-coral-red`}
       >
         <X className="h-4 w-4" />
