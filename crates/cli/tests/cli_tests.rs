@@ -1746,3 +1746,65 @@ fn supersedes_archives_the_old_memory_and_keeps_it_searchable() {
     let err = String::from_utf8_lossy(&again.stderr);
     assert!(err.contains("already superseded"), "{err}");
 }
+
+#[test]
+fn a_hook_git_dir_does_not_redirect_memory_anchors() {
+    // Git exports GIT_DIR to hooks, and `sai capture git` runs from one. A
+    // `-C` in the code must win over it.
+    let sb = Sandbox::new("hook-git-dir");
+    let repo = sb.repo();
+    let decoy = sb.root.join("decoy");
+    fs::create_dir_all(&decoy).expect("decoy");
+    let git = |dir: &Path, args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@e.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@e.com")
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?} in {}", dir.display());
+    };
+    for dir in [&repo, &decoy] {
+        git(dir, &["init", "-q"]);
+    }
+    fs::create_dir_all(repo.join("src")).expect("src");
+    fs::write(repo.join("src/main.rs"), "fn main() {}\n").expect("write");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "init"]);
+
+    let saved = Command::new(env!("CARGO_BIN_EXE_sai"))
+        .args([
+            "memory",
+            "save",
+            "--title",
+            "Hook env",
+            "--content",
+            "Saved from a hook.",
+            "--file",
+            "src/main.rs",
+        ])
+        .current_dir(&repo)
+        .env("SAISPACE_DB_PATH", sb.root.join("db/saispace.db"))
+        .env("SAISPACE_AGENT_NAME", "cli-test")
+        .env("GIT_DIR", decoy.join(".git"))
+        .output()
+        .expect("run sai");
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    let id = stdout(&saved)
+        .split_whitespace()
+        .next()
+        .expect("id")
+        .to_string();
+    let view = stdout(&sb.sai(&repo, &["memory", "get", &id]));
+    assert!(view.contains("Anchors: src/main.rs (fresh)"), "{view}");
+}
