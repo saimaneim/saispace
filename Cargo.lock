@@ -4062,7 +4062,7 @@ dependencies = [
 name = "saispace-desktop"
 version = "0.1.11"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "reqwest",
  "saispace-core",
