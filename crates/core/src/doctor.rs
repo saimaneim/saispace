@@ -67,9 +67,30 @@ pub async fn run(
     home: Option<&Path>,
     deep: bool,
 ) -> CoreResult<DoctorReport> {
+    let mut checks = Vec::new();
+    // A fresh machine has no database yet: that is a healthy start, not an
+    // error, so doctor reports it and goes on with the agent checks.
+    if !db_path.exists() {
+        checks.push(check(
+            "database",
+            true,
+            "not created yet: the first save creates it (sai demo uses a throwaway one)",
+        ));
+        checks.push(vault_key_check(&vault_key_path_for(db_path)));
+        if let Some(home) = home {
+            checks.extend(integration_checks(home));
+        }
+        return Ok(DoctorReport {
+            version: version.to_string(),
+            db_path: db_path.display().to_string(),
+            db_bytes: 0,
+            wal_bytes: 0,
+            project: None,
+            checks,
+        });
+    }
     let db = Db::open_read_only(db_path).await?;
     let pool = db.pool();
-    let mut checks = Vec::new();
 
     let pragma = if deep {
         "PRAGMA integrity_check"
@@ -237,26 +258,49 @@ fn integration_checks(home: &Path) -> Vec<Check> {
             client.is_wired(home),
         )
     }));
-    agents
+    let detected: Vec<(&str, &str, PathBuf, bool)> = agents
         .into_iter()
         .filter(|(_, _, dir, _)| dir.is_dir())
-        .map(|(name, setup, dir, wired)| {
-            check(
-                name,
-                wired,
-                if wired {
-                    format!("connected in {}", dir.display())
-                } else {
-                    format!("not connected: run sai setup {setup}")
-                },
-            )
-        })
-        .collect()
+        .collect();
+    let mut checks: Vec<Check> = detected
+        .iter()
+        .filter(|(_, _, _, wired)| *wired)
+        .map(|(name, _, dir, _)| check(name, true, format!("connected in {}", dir.display())))
+        .collect();
+    // Agents whose folder exists but have no saispace entry are noise in a
+    // short report: one line says how many, without naming what is not set up.
+    let missing = detected.iter().filter(|(_, _, _, wired)| !wired).count();
+    if missing > 0 {
+        checks.push(check(
+            "agents",
+            true,
+            format!("{missing} detected without saispace: run sai setup <agent>"),
+        ));
+    } else if checks.is_empty() {
+        checks.push(check(
+            "agents",
+            true,
+            "no agent detected yet: run sai setup <agent>",
+        ));
+    }
+    checks
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_fresh_machine_has_a_healthy_report() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("nada.db");
+        let report = run(&missing, "0.0.0", dir.path(), None, false)
+            .await
+            .expect("report");
+        assert!(report.healthy(), "{report:?}");
+        assert!(report.checks.iter().any(|c| c.name == "database"));
+        assert_eq!(report.db_bytes, 0);
+    }
 
     #[tokio::test]
     async fn healthy_database_passes_and_reports_project() {

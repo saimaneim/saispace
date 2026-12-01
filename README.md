@@ -10,9 +10,14 @@ Four interfaces over the same data:
 - **`sai tui`** — read-only terminal browser for memories, links, plan, history and status (EN/ES).
 - **Desktop app** — Tauri 2 application over the same database.
 
-The database lives at `~/.local/share/saispace/saispace.db` (override with
-`SAISPACE_DB_PATH`). Anything written from one interface is visible in the
-others.
+The database lives in the platform's data folder, and anything written from
+one interface is visible in the others:
+
+- Linux: `~/.local/share/saispace/saispace.db` (or `$XDG_DATA_HOME/saispace`)
+- macOS: `~/Library/Application Support/saispace/saispace.db`
+- Windows: `%APPDATA%\saispace\saispace.db`
+
+Set `SAISPACE_DB_PATH` to use another file.
 
 ## Quickstart
 
@@ -35,6 +40,7 @@ verify saispace on their own.
 | Correction detection | F1 0.936 (holdout 0.652) |
 | Error recall by trigger | precision 1.000, coverage 1.000 |
 | Search quality (FTS5) | Recall@5 0.933, MRR 0.889 |
+| LongMemEval-S retrieval | any-hit@5 0.952, recall-all@5 0.756 (500 questions) |
 | Session index size | 2,889 bytes (~723 tokens) |
 | MCP fixed surface | ~2,663 tokens |
 | Latency, 1,000 memories | search p50 1.2 ms, save p50 4.4 ms, context p50 26 ms |

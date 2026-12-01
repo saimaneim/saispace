@@ -18,7 +18,7 @@ This installs `sai` (CLI) and `saispace-mcp` (MCP server). From a clone: `cargo 
 sai setup <agent>
 ```
 
-`<agent>` is one of: `claude`, `opencode`, `cursor`, `windsurf`, `vscode`, `codex`, `gemini-cli`, `antigravity`, `claude-desktop`, `zed`, `cline`, `roo-code`, `kilo-code`, `amp`, `qwen-code`, `crush`, `kiro`, `junie`, `copilot-cli`, `droid`, `continue`, `lm-studio`. For any other MCP client run `sai setup manual` and paste the printed config.
+`<agent>` is one of: `claude`, `opencode`, `cursor`, `windsurf`, `vscode`, `codex`, `gemini-cli`, `antigravity`, `claude-desktop`, `zed`, `cline`, `roo-code`, `kilo-code`, `amp`, `qwen-code`, `crush`, `kiro`, `junie`, `droid`, `continue`, `lm-studio`, `hermes`, `openclaw`, `deepseek-harness`, `devin`, `pi`, `manus`, `grok`. For any other MCP client run `sai setup manual` and paste the printed config.
 
 `sai setup` backs up an existing config to `.bak` before changing it. `sai setup claude` installs memory hooks, and `sai setup cursor-hooks`, `sai setup gemini-cli-hooks`, `sai setup qwen-code-hooks`, `sai setup antigravity-hooks`, `sai setup codex-hooks` and `sai setup copilot-cli-hooks` do the same for their agents; `sai setup opencode` installs the plugin. None of them registers the MCP server. Cursor keeps its hooks in a separate file, so also run `sai setup cursor`; Codex, Copilot and Gemini use their usual MCP setup. For Claude Code and OpenCode, run:
 

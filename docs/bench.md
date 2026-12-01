@@ -35,6 +35,18 @@ before scoring. It scores the top 5 with `any-hit@5` and `recall-all@5`,
 reports p50/p95 query latency, questions evaluated and skipped items, and
 never records history, compares against a baseline or touches your database.
 
+## Measured: LongMemEval-S
+
+Run on 2026-12-01 against `longmemeval_s` (500 questions, 0 skipped), one
+in-memory database per question, retrieval only (not question answering):
+
+| Metric | Value |
+|---|---|
+| any-hit@5 | 0.952 |
+| recall-all@5 | 0.756 |
+| query latency p50 | 4.83 ms |
+| query latency p95 | 6.23 ms |
+
 ## Daily KPIs
 
 `sai kpi` records daily snapshots (memories by kind, corrections, recall

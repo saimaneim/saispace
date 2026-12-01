@@ -37,10 +37,6 @@ fn json_entry(client: Client, command: &str) -> Value {
     match client.transport() {
         Transport::Implicit => {}
         Transport::Stdio => entry["type"] = json!("stdio"),
-        Transport::CopilotLocal => {
-            entry["type"] = json!("local");
-            entry["tools"] = json!(["*"]);
-        }
     }
     entry
 }
@@ -257,7 +253,6 @@ mod tests {
             (Client::Zed, "context_servers", None),
             (Client::Crush, "mcp", Some("stdio")),
             (Client::Amp, "amp.mcpServers", None),
-            (Client::CopilotCli, "mcpServers", Some("local")),
             (Client::Droid, "mcpServers", Some("stdio")),
             (Client::Kiro, "mcpServers", None),
         ];
@@ -268,8 +263,6 @@ mod tests {
             assert_eq!(entry["command"], "saispace-mcp", "{}", client.label());
             assert_eq!(entry["type"].as_str(), transport, "{}", client.label());
         }
-        let copilot = read(&dir.path().join("copilot-cli.json"));
-        assert_eq!(copilot["mcpServers"]["saispace"]["tools"][0], "*");
     }
 
     #[test]

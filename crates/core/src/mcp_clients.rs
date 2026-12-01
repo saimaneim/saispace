@@ -22,10 +22,16 @@ pub enum McpClient {
     Crush,
     Kiro,
     Junie,
-    CopilotCli,
     Droid,
     Continue,
     LmStudio,
+    Hermes,
+    Openclaw,
+    DeepseekHarness,
+    Devin,
+    Pi,
+    Manus,
+    Grok,
 }
 
 /// How a client spells the server's transport, when it asks for one.
@@ -33,8 +39,6 @@ pub enum McpClient {
 pub enum Transport {
     Implicit,
     Stdio,
-    /// GitHub Copilot CLI: `"type": "local"` plus the tools it may call.
-    CopilotLocal,
 }
 
 /// The file format the client's config uses.
@@ -46,7 +50,7 @@ pub enum ConfigFormat {
 }
 
 impl McpClient {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 26] = [
         Self::Cursor,
         Self::Windsurf,
         Self::Vscode,
@@ -63,10 +67,16 @@ impl McpClient {
         Self::Crush,
         Self::Kiro,
         Self::Junie,
-        Self::CopilotCli,
         Self::Droid,
         Self::Continue,
         Self::LmStudio,
+        Self::Hermes,
+        Self::Openclaw,
+        Self::DeepseekHarness,
+        Self::Devin,
+        Self::Pi,
+        Self::Manus,
+        Self::Grok,
     ];
 
     #[must_use]
@@ -88,10 +98,16 @@ impl McpClient {
             Self::Crush => "Crush",
             Self::Kiro => "Kiro",
             Self::Junie => "Junie",
-            Self::CopilotCli => "Copilot CLI",
             Self::Droid => "Factory Droid",
             Self::Continue => "Continue",
             Self::LmStudio => "LM Studio",
+            Self::Hermes => "Hermes",
+            Self::Openclaw => "OpenClaw",
+            Self::DeepseekHarness => "DeepSeek Harness",
+            Self::Devin => "Devin",
+            Self::Pi => "Pi",
+            Self::Manus => "Manus",
+            Self::Grok => "Grok",
         }
     }
 
@@ -116,10 +132,16 @@ impl McpClient {
             Self::Crush => "crush",
             Self::Kiro => "kiro",
             Self::Junie => "junie",
-            Self::CopilotCli => "copilot-cli",
             Self::Droid => "droid",
             Self::Continue => "continue",
             Self::LmStudio => "lm-studio",
+            Self::Hermes => "hermes",
+            Self::Openclaw => "openclaw",
+            Self::DeepseekHarness => "deepseek-harness",
+            Self::Devin => "devin",
+            Self::Pi => "pi",
+            Self::Manus => "manus",
+            Self::Grok => "grok",
         }
     }
 
@@ -148,10 +170,18 @@ impl McpClient {
             Self::Crush => xdg.join("crush/crush.json"),
             Self::Kiro => kiro_home(home).join("settings/mcp.json"),
             Self::Junie => home.join(".junie/mcp/mcp.json"),
-            Self::CopilotCli => home.join(".copilot/mcp-config.json"),
             Self::Droid => home.join(".factory/mcp.json"),
             Self::Continue => home.join(".continue/mcpServers/saispace.json"),
             Self::LmStudio => home.join(".lmstudio/mcp.json"),
+            Self::Hermes => agent_home(home, "HERMES_HOME", ".hermes").join("mcp.json"),
+            Self::Openclaw => agent_home(home, "OPENCLAW_HOME", ".openclaw").join("mcp.json"),
+            Self::DeepseekHarness => {
+                agent_home(home, "DEEPSEEK_HOME", ".deepseek").join("mcp.json")
+            }
+            Self::Devin => agent_home(home, "DEVIN_HOME", ".devin").join("mcp.json"),
+            Self::Pi => agent_home(home, "PI_HOME", ".pi").join("mcp.json"),
+            Self::Manus => agent_home(home, "MANUS_HOME", ".manus").join("mcp.json"),
+            Self::Grok => agent_home(home, "GROK_HOME", ".grok").join("mcp.json"),
         }
     }
 
@@ -193,7 +223,6 @@ impl McpClient {
     pub fn transport(self) -> Transport {
         match self {
             Self::Vscode | Self::Crush | Self::Droid => Transport::Stdio,
-            Self::CopilotCli => Transport::CopilotLocal,
             _ => Transport::Implicit,
         }
     }
@@ -236,6 +265,11 @@ fn config_home(home: &Path) -> PathBuf {
 
 fn codex_home(home: &Path) -> PathBuf {
     env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"))
+}
+
+/// Home of an agent whose config dir can be moved with its own env var.
+fn agent_home(home: &Path, var: &str, folder: &str) -> PathBuf {
+    env_dir(var).unwrap_or_else(|| home.join(folder))
 }
 
 fn kiro_home(home: &Path) -> PathBuf {
@@ -313,6 +347,37 @@ mod tests {
     fn comments_never_join_tokens() {
         let text = r#"{"tab_size":1/* note */0}"#;
         assert!(serde_json::from_str::<serde_json::Value>(&strip_jsonc(text)).is_err());
+    }
+
+    #[test]
+    fn newer_agents_write_their_own_folder_and_honor_their_env_var() {
+        let home = tempfile::tempdir().expect("tempdir");
+        for (client, folder) in [
+            (McpClient::Hermes, ".hermes"),
+            (McpClient::Openclaw, ".openclaw"),
+            (McpClient::DeepseekHarness, ".deepseek"),
+            (McpClient::Devin, ".devin"),
+            (McpClient::Pi, ".pi"),
+            (McpClient::Manus, ".manus"),
+            (McpClient::Grok, ".grok"),
+        ] {
+            let path = client.config_path(home.path());
+            assert_eq!(
+                path,
+                home.path().join(folder).join("mcp.json"),
+                "{}",
+                client.agent_name()
+            );
+            assert_eq!(client.servers_key(), "mcpServers");
+        }
+        let custom = home.path().join("elsewhere");
+        // SAFETY: single-threaded setup before any client reads the variable.
+        unsafe { std::env::set_var("GROK_HOME", &custom) };
+        assert_eq!(
+            McpClient::Grok.config_path(home.path()),
+            custom.join("mcp.json")
+        );
+        unsafe { std::env::remove_var("GROK_HOME") };
     }
 
     #[test]

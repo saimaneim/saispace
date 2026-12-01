@@ -49,27 +49,6 @@ const GEMINI_HOOKS: &[(&str, &str)] = &[
 const ANTIGRAVITY_HOOKS: &[(&str, &str)] =
     &[("SessionStart", "sai memory context 2>/dev/null || true")];
 
-/// Copilot's command hooks drop the prompt-submit output, so it gets the same
-/// events as Cursor: the index, tool recall and the stop nudge.
-const COPILOT_HOOKS: &[(&str, &str)] = &[
-    (
-        "SessionStart",
-        "SAISPACE_HOOK_DIALECT=copilot sai memory context 2>/dev/null || true",
-    ),
-    (
-        "PostToolUse",
-        "SAISPACE_HOOK_DIALECT=copilot sai memory nudge 2>/dev/null || true",
-    ),
-    (
-        "PostToolUseFailure",
-        "SAISPACE_HOOK_DIALECT=copilot sai memory nudge 2>/dev/null || true",
-    ),
-    (
-        "Stop",
-        "SAISPACE_HOOK_DIALECT=copilot sai memory nudge 2>/dev/null || true",
-    ),
-];
-
 /// The command an agent runs, telling the hook which JSON envelope to answer.
 fn hook_command(dialect: &str, command: &str) -> String {
     format!("SAISPACE_HOOK_DIALECT={dialect} {command}")
@@ -151,15 +130,6 @@ pub enum SetupCommand {
         dry_run: bool,
     },
     #[command(
-        about = "Install or remove the saispace memory hooks in Copilot CLI (~/.copilot/hooks/saispace.json)"
-    )]
-    CopilotCliHooks {
-        #[arg(help = "Remove the saispace hooks instead of installing them", long)]
-        uninstall: bool,
-        #[arg(help = DRY_RUN_HELP, long)]
-        dry_run: bool,
-    },
-    #[command(
         about = "Copy your global rules into each installed agent's own file (Claude, OpenCode, Codex, Gemini, Windsurf, Kiro) and the saispace workflow into Codex, Windsurf and Cursor (the repository's .cursor/rules)"
     )]
     Rules {
@@ -202,8 +172,20 @@ pub enum SetupCommand {
     Kiro(McpArgs),
     #[command(about = "Connect the saispace MCP to Junie (JetBrains)")]
     Junie(McpArgs),
-    #[command(about = "Connect the saispace MCP to GitHub Copilot CLI")]
-    CopilotCli(McpArgs),
+    #[command(about = "Connect the saispace MCP to Hermes (~/.hermes/mcp.json)")]
+    Hermes(McpArgs),
+    #[command(about = "Connect the saispace MCP to OpenClaw (~/.openclaw/mcp.json)")]
+    Openclaw(McpArgs),
+    #[command(about = "Connect the saispace MCP to DeepSeek Harness (~/.deepseek/mcp.json)")]
+    DeepseekHarness(McpArgs),
+    #[command(about = "Connect the saispace MCP to Devin (~/.devin/mcp.json)")]
+    Devin(McpArgs),
+    #[command(about = "Connect the saispace MCP to Pi (~/.pi/mcp.json)")]
+    Pi(McpArgs),
+    #[command(about = "Connect the saispace MCP to Manus (~/.manus/mcp.json)")]
+    Manus(McpArgs),
+    #[command(about = "Connect the saispace MCP to Grok (~/.grok/mcp.json)")]
+    Grok(McpArgs),
     #[command(about = "Connect the saispace MCP to Factory Droid")]
     Droid(McpArgs),
     #[command(about = "Connect the saispace MCP to Continue")]
@@ -233,10 +215,16 @@ fn mcp_client(cmd: &SetupCommand) -> Option<(crate::setup_mcp::Client, McpArgs)>
         SetupCommand::Crush(args) => (Client::Crush, args),
         SetupCommand::Kiro(args) => (Client::Kiro, args),
         SetupCommand::Junie(args) => (Client::Junie, args),
-        SetupCommand::CopilotCli(args) => (Client::CopilotCli, args),
         SetupCommand::Droid(args) => (Client::Droid, args),
         SetupCommand::Continue(args) => (Client::Continue, args),
         SetupCommand::LmStudio(args) => (Client::LmStudio, args),
+        SetupCommand::Hermes(args) => (Client::Hermes, args),
+        SetupCommand::Openclaw(args) => (Client::Openclaw, args),
+        SetupCommand::DeepseekHarness(args) => (Client::DeepseekHarness, args),
+        SetupCommand::Devin(args) => (Client::Devin, args),
+        SetupCommand::Pi(args) => (Client::Pi, args),
+        SetupCommand::Manus(args) => (Client::Manus, args),
+        SetupCommand::Grok(args) => (Client::Grok, args),
         _ => return None,
     })
 }
@@ -888,124 +876,6 @@ pub fn plan_uninstall_codex(config: &Path) -> CliResult<Vec<Step>> {
     plan_uninstall_grouped(&config.join("hooks.json"), &as_installed(CLAUDE_HOOKS))
 }
 
-/// Copilot reads every JSON file under `~/.copilot/hooks/`; saispace owns one,
-/// in its flat `version: 1` format.
-///
-/// # Errors
-///
-/// Returns an error if the file is invalid JSON or cannot be written.
-pub fn plan_install_copilot(config: &Path) -> CliResult<Vec<Step>> {
-    let path = config.join("saispace.json");
-    let mut root = read_settings_object(&path)?;
-    let root_obj = root
-        .as_object_mut()
-        .ok_or_else(|| CliError::Usage(format!("{} debe ser un objeto JSON", path.display())))?;
-    if root_obj.get("version").is_none_or(Value::is_null) {
-        root_obj.insert("version".to_string(), Value::from(1));
-    }
-    if root_obj.get("hooks").is_none_or(Value::is_null) {
-        root_obj.insert("hooks".to_string(), Value::Object(Map::new()));
-    }
-    let hooks_obj = root_obj
-        .get_mut("hooks")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| {
-            CliError::Usage(format!(
-                "'hooks' in {} must be a JSON object",
-                path.display()
-            ))
-        })?;
-
-    let mut added = Vec::new();
-    for &(event, command) in COPILOT_HOOKS {
-        if hooks_obj.get(event).is_none_or(Value::is_null) {
-            hooks_obj.insert(event.to_string(), Value::Array(Vec::new()));
-        }
-        let entries = hooks_obj
-            .get_mut(event)
-            .and_then(Value::as_array_mut)
-            .ok_or_else(|| {
-                CliError::Usage(format!(
-                    "'hooks.{event}' in {} must be a JSON array",
-                    path.display()
-                ))
-            })?;
-        if flat_entry_index(entries, command).is_none() {
-            entries.push(serde_json::json!({
-                "type": "command",
-                "command": command,
-            }));
-            added.push(event);
-        }
-    }
-    if added.is_empty() {
-        return Ok(Vec::new());
-    }
-    let detail = format!("adds hooks {}", added.join(", "));
-    Ok(vec![json_step(&path, &root, detail)?])
-}
-
-/// # Errors
-///
-/// Returns an error if the file is invalid or cannot be written.
-pub fn plan_uninstall_copilot(config: &Path) -> CliResult<Vec<Step>> {
-    let path = config.join("saispace.json");
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let mut root = read_settings_object(&path)?;
-    let Some(root_obj) = root.as_object_mut() else {
-        return Ok(Vec::new());
-    };
-    let Some(hooks_val) = root_obj.get_mut("hooks") else {
-        return Ok(Vec::new());
-    };
-    if hooks_val.is_null() {
-        return Ok(Vec::new());
-    }
-    let hooks_obj = hooks_val.as_object_mut().ok_or_else(|| {
-        CliError::Usage(format!(
-            "'hooks' in {} must be a JSON object",
-            path.display()
-        ))
-    })?;
-
-    let mut removed = Vec::new();
-    for &(event, command) in COPILOT_HOOKS {
-        let Some(entries_val) = hooks_obj.get_mut(event) else {
-            continue;
-        };
-        if entries_val.is_null() {
-            continue;
-        }
-        let entries = entries_val.as_array_mut().ok_or_else(|| {
-            CliError::Usage(format!(
-                "'hooks.{event}' in {} must be a JSON array",
-                path.display()
-            ))
-        })?;
-        let before = entries.len();
-        entries.retain(|entry| entry.get("command").and_then(Value::as_str) != Some(command));
-        if entries.len() < before {
-            removed.push(event);
-            if entries.is_empty() {
-                hooks_obj.remove(event);
-            }
-        }
-    }
-    if removed.is_empty() {
-        return Ok(Vec::new());
-    }
-    if hooks_obj.is_empty() {
-        root_obj.remove("hooks");
-    }
-    let detail = format!("removes hooks {}", removed.join(", "));
-    if root_obj.len() == 1 && root_obj.contains_key("version") {
-        return Ok(vec![Step::remove(path, detail)]);
-    }
-    Ok(vec![json_step(&path, &root, detail)?])
-}
-
 /// Antigravity's global hook file maps a hook name to its events, so saispace
 /// owns one named entry and leaves the rest alone.
 ///
@@ -1179,15 +1049,6 @@ pub fn run(cmd: &SetupCommand) -> CliResult<ExitCode> {
             "hooks.json",
             plan_install_codex,
             plan_uninstall_codex,
-            uninstall,
-            dry_run,
-        )?,
-        SetupCommand::CopilotCliHooks { uninstall, dry_run } => run_hook_file(
-            "GitHub Copilot CLI",
-            &home_dir()?.join(".copilot").join("hooks"),
-            "saispace.json",
-            plan_install_copilot,
-            plan_uninstall_copilot,
             uninstall,
             dry_run,
         )?,
@@ -1786,33 +1647,6 @@ mod tests {
         let steps = super::plan_uninstall_codex(config).expect("uninstall plan");
         crate::setup_plan::execute(&steps).expect("uninstall");
         assert!(!hooks.exists(), "the hooks.json sai created goes away");
-    }
-
-    #[test]
-    fn copilot_install_uses_its_flat_file_and_uninstalls() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let config = dir.path();
-        let hooks = config.join("saispace.json");
-
-        let steps = super::plan_install_copilot(config).expect("plan");
-        crate::setup_plan::execute(&steps).expect("install");
-        let installed: Value =
-            serde_json::from_str(&fs::read_to_string(&hooks).expect("read")).expect("json");
-        assert_eq!(installed["version"], 1);
-        assert_eq!(
-            installed["hooks"]["SessionStart"][0]["command"],
-            "SAISPACE_HOOK_DIALECT=copilot sai memory context 2>/dev/null || true"
-        );
-        assert_eq!(installed["hooks"]["SessionStart"][0]["type"], "command");
-        assert!(
-            super::plan_install_copilot(config)
-                .expect("idempotent")
-                .is_empty()
-        );
-
-        let steps = super::plan_uninstall_copilot(config).expect("uninstall plan");
-        crate::setup_plan::execute(&steps).expect("uninstall");
-        assert!(!hooks.exists(), "the file sai created goes away");
     }
 
     #[test]

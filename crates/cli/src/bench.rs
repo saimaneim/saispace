@@ -1317,6 +1317,19 @@ pub fn run(args: &BenchArgs) -> CliResult<ExitCode> {
         None => root.join("bench/fixtures"),
     };
     let history_path = root.join("bench/history.jsonl");
+    if !fixtures_dir.is_dir() {
+        let message = match &args.fixtures {
+            Some(_) => format!("fixtures directory not found: {}", fixtures_dir.display()),
+            None => format!(
+                "sai bench runs against the fixtures that ship in the saispace repo, \
+                 so run it from a clone, or point at a copy with `sai bench --fixtures <dir>`.\n\
+                 Looked in: {}\n\
+                 For a tour of this machine, run `sai demo`.",
+                fixtures_dir.display()
+            ),
+        };
+        return Err(CliError::Usage(message));
+    }
     execute_with_paths(args, &root, &fixtures_dir, &history_path)
 }
 

@@ -68,6 +68,8 @@ const ALIASES: Record<string, string> = {
   "next.js": "next.js",
   nextjs: "next.js",
   next: "next.js",
+  "deepseek-harness": "deepseek",
+  deepseek: "deepseek",
   oxlint: "oxc",
   "@xyflow/react": "react",
   vue: "vue",
