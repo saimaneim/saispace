@@ -267,6 +267,29 @@ async fn complete_task(db: &Db, raw: &str) -> CliResult<()> {
 
 async fn complete_goal(db: &Db, raw: &str) -> CliResult<()> {
     let id = db.resolve_goal_id(raw).await?;
+    // Completing a goal with open tasks hid them from the active plan: they
+    // stayed todo forever and nothing pointed at them.
+    let goal = db
+        .get_goal(id)
+        .await?
+        .ok_or(saispace_core::CoreError::NotFound { entity: "goal", id })?;
+    let plan = db.get_plan(goal.project_id, PlanFilter::Active).await?;
+    if let Some(entry) = plan.goals.iter().find(|g| g.goal.id == id) {
+        let open: Vec<&str> = entry
+            .tasks
+            .iter()
+            .filter(|t| t.status != TaskStatus::Done)
+            .map(|t| t.title.as_str())
+            .collect();
+        if !open.is_empty() {
+            return Err(CliError::Usage(format!(
+                "goal {} still has {} open task(s): {} — finish them with `sai plan done <id>` first",
+                short_id(id),
+                open.len(),
+                open.join(", ")
+            )));
+        }
+    }
     let goal = db
         .update_goal(
             id,

@@ -1908,3 +1908,33 @@ fn sync_import_registers_the_project_on_a_fresh_clone() {
     let again = sb.sai(&repo, &["sync", "import"]);
     assert!(stdout(&again).contains("0 new"), "{}", stdout(&again));
 }
+
+#[test]
+fn completing_a_goal_with_open_tasks_is_refused() {
+    let sb = Sandbox::new("plan-complete");
+    let repo = sb.repo();
+    let goal = stdout(&sb.sai(&repo, &["plan", "goal", "Ship 1.0"]));
+    let goal_id = goal.split_whitespace().nth(1).expect("goal id").to_string();
+    let task = stdout(&sb.sai(
+        &repo,
+        &["plan", "task", "Write the docs", "--goal", &goal_id],
+    ));
+    let task_id = task.split_whitespace().nth(1).expect("task id").to_string();
+
+    let refused = sb.sai(&repo, &["plan", "complete", &goal_id]);
+    assert!(
+        !refused.status.success(),
+        "the goal was completed with an open task"
+    );
+    let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(message.contains("Write the docs"), "{message}");
+    assert!(stdout(&sb.sai(&repo, &["plan"])).contains("Write the docs"));
+
+    assert!(sb.sai(&repo, &["plan", "done", &task_id]).status.success());
+    let completed = sb.sai(&repo, &["plan", "complete", &goal_id]);
+    assert!(
+        completed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&completed.stderr)
+    );
+}
