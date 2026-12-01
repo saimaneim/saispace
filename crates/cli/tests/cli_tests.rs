@@ -1938,3 +1938,63 @@ fn completing_a_goal_with_open_tasks_is_refused() {
         String::from_utf8_lossy(&completed.stderr)
     );
 }
+
+#[test]
+fn a_dry_run_import_does_not_register_the_project() {
+    let sb = Sandbox::new("sync-dry-run");
+    let repo = sb.repo();
+    sb.write(".saispace/memories.jsonl", "");
+    let out = sb.sai(&repo, &["sync", "import-jsonl", "--dry-run"]);
+    assert!(
+        !out.status.success(),
+        "an unregistered folder has no project to import into"
+    );
+    // Nothing was written: a second run still reports the same problem.
+    let again = sb.sai(&repo, &["sync", "import-jsonl", "--dry-run"]);
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("not a registered project"),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+}
+
+#[test]
+fn compact_context_pays_for_its_notice_out_of_the_budget() {
+    let sb = Sandbox::new("compact-budget");
+    let repo = sb.repo();
+    sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Deploy pipeline",
+            "--content",
+            &"deploy from main. ".repeat(400),
+            "--kind",
+            "decision",
+        ],
+    );
+    let out = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "context",
+            "--source",
+            "compact",
+            "--max-bytes",
+            "500",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The CLI prints a trailing newline; nothing else may exceed the cap.
+    assert!(
+        out.stdout.len() <= 501,
+        "compact output is {} bytes",
+        out.stdout.len()
+    );
+}

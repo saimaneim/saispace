@@ -53,10 +53,11 @@ fn block_on<T>(fut: impl std::future::Future<Output = CliResult<T>>) -> CliResul
         .block_on(fut)
 }
 
-async fn project(db: &Db) -> CliResult<Project> {
+async fn project(db: &Db, register: bool) -> CliResult<Project> {
     // `.saispace/sync/` is meant to be imported on a fresh clone, where the
-    // database does not know the project yet: register it on first use.
-    current_project(db, true).await?.ok_or_else(|| {
+    // database does not know the project yet: register it on first use. A dry
+    // run promises not to write, so it never registers.
+    current_project(db, register).await?.ok_or_else(|| {
         CliError::Usage("this folder is not a registered project: run `sai init`".to_string())
     })
 }
@@ -67,7 +68,8 @@ async fn project(db: &Db) -> CliResult<Project> {
 pub fn sync(cmd: &SyncCommand) -> CliResult<()> {
     block_on(async {
         let db = Db::open(&default_db_path()?).await?;
-        let project = project(&db).await?;
+        let dry_run = matches!(cmd, SyncCommand::ImportJsonl { dry_run: true, .. });
+        let project = project(&db, !dry_run).await?;
         let dir = sync_dir(&project);
         match cmd {
             SyncCommand::Export => {

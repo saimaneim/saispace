@@ -42,7 +42,9 @@ impl TuiArgs {
 pub fn run(args: &TuiArgs) -> CliResult<()> {
     // Without a terminal the raw error is "No such device or address"; say
     // what the command needs instead.
-    if !std::io::stdin().is_terminal() && !std::io::stdout().is_terminal() {
+    // It reads keys from stdin and draws on stdout: a redirected stream on
+    // either side leaves the user without an interface.
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err(CliError::Usage(
             "sai tui needs an interactive terminal: run it in a terminal, not in a pipe or CI"
                 .to_string(),

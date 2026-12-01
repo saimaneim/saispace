@@ -1168,11 +1168,15 @@ async fn context(
         }
         crate::out!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        let index = render_context_within(project.as_ref(), &context, budget);
-        let text = if is_compact {
-            format!("{}\n{}", render_compact_notice(), index.trim_end())
-        } else {
-            index.trim_end().to_string()
+        // The compact notice is printed on top, so it is paid for out of the
+        // budget instead of pushing the output past --max-bytes.
+        let notice = is_compact.then(render_compact_notice);
+        let reserve = notice.as_ref().map_or(0, |text| text.len() + 1);
+        let index =
+            render_context_within(project.as_ref(), &context, budget.saturating_sub(reserve));
+        let text = match notice {
+            Some(notice) => format!("{notice}\n{}", index.trim_end()),
+            None => index.trim_end().to_string(),
         };
         // Each agent reads the index in its own shape; Claude is plain text.
         let dialect = hook

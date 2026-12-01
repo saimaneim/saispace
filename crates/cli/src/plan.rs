@@ -278,7 +278,8 @@ async fn complete_goal(db: &Db, raw: &str) -> CliResult<()> {
         let open: Vec<&str> = entry
             .tasks
             .iter()
-            .filter(|t| t.status != TaskStatus::Done)
+            // A cancelled task is closed: it must not keep the goal open.
+            .filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled))
             .map(|t| t.title.as_str())
             .collect();
         if !open.is_empty() {
