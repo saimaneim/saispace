@@ -37,8 +37,20 @@ body,
   height: 100%;
 }
 
-body {
+/* The window is transparent so the app can round its own corners. */
+html.is-maximized #root {
+  border-radius: 0;
+}
+
+#root {
   background-color: var(--color-void);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px #ffffff14;
+}
+
+body {
+  background-color: transparent;
   color: var(--color-mist);
   font-family: var(--font-sans);
   font-size: 15px;

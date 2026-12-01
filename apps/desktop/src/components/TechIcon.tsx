@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { cn } from "../lib/utils";
+import { Logo } from "./Logo";
 
 const ALIASES: Record<string, string> = {
   "react-dom": "react",
@@ -37,9 +38,23 @@ const ALIASES: Record<string, string> = {
   "@aws-sdk/client-s3": "aws",
   "class-variance-authority": "cva",
   claude: "claude ai",
-  "claude code": "claude ai",
+  "claude code": "claude code",
+  "claude desktop": "claude ai",
   opencode: "opencode",
-  antigravity: "gemini",
+  antigravity: "google antigravity",
+  "gemini-cli": "gemini",
+  "gemini cli": "gemini",
+  vscode: "visual studio code",
+  "vs code": "visual studio code",
+  mcp: "model context protocol",
+  "model context protocol": "model context protocol",
+  workers: "cloudflare workers",
+  wrangler: "cloudflare workers",
+  "cloudflare workers": "cloudflare workers",
+  cargo: "rust",
+  junie: "jetbrains",
+  "kilo-code": "kilo code",
+  "roo-code": "roo code",
   oxlint: "oxc",
   "@xyflow/react": "react",
   vue: "vue",
@@ -236,6 +251,19 @@ export function TechIcon({ name, className }: TechIconProps) {
     };
   }, [query, name]);
 
+  // saispace has no logo upstream: draw the app icon instead of fetching.
+  if (query === "saispace") {
+    return (
+      <span
+        className={cn(
+          "bg-elevated flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md",
+          className,
+        )}
+      >
+        <Logo size={16} />
+      </span>
+    );
+  }
   if (!src) {
     return (
       <span
