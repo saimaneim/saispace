@@ -138,7 +138,7 @@ impl Db {
         }
         let mut report = JsonlReport::default();
         let mut seen: HashSet<Uuid> = HashSet::new();
-        let mut tombstones: Vec<(Uuid, Uuid)> = Vec::new();
+        let mut tombstones: Vec<(Uuid, Uuid, DateTime<Utc>)> = Vec::new();
         let mut tx = self.pool.begin().await?;
         for entry in entries {
             if !seen.insert(entry.id) {
@@ -158,7 +158,7 @@ impl Db {
                 Some((_, local)) if local >= entry.updated_at => {
                     report.skipped += 1;
                     if let Some(target) = entry.superseded_by {
-                        tombstones.push((entry.id, target));
+                        tombstones.push((entry.id, target, entry.updated_at));
                     }
                     continue;
                 }
@@ -219,17 +219,20 @@ impl Db {
                 }
             }
             if let Some(target) = entry.superseded_by {
-                tombstones.push((entry.id, target));
+                tombstones.push((entry.id, target, entry.updated_at));
             }
             report.written += 1;
         }
-        for (id, target) in tombstones {
+        for (id, target, updated_at) in tombstones {
+            // A local row newer than the file keeps its own state.
             sqlx::query(
                 "UPDATE memories SET superseded_by = ?2
-                 WHERE id = ?1 AND EXISTS (SELECT 1 FROM memories WHERE id = ?2)",
+                 WHERE id = ?1 AND updated_at <= ?3
+                   AND EXISTS (SELECT 1 FROM memories WHERE id = ?2)",
             )
             .bind(id)
             .bind(target)
+            .bind(updated_at)
             .execute(&mut *tx)
             .await?;
         }

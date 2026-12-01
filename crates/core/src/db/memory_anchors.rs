@@ -57,8 +57,16 @@ fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String>> {
         .collect();
     // Uncommitted edits matter too: the memory saw that content.
     if let Some(status) = git(root, &["status", "--porcelain", "-z"]) {
-        for entry in status.split('\0').filter(|e| e.len() > 3) {
+        let mut entries = status.split('\0').filter(|e| !e.is_empty());
+        while let Some(entry) = entries.next() {
+            if entry.len() <= 3 {
+                continue;
+            }
             paths.insert(entry[3..].to_string());
+            // A rename or copy carries the old path as the next record.
+            if entry.starts_with('R') || entry.starts_with('C') {
+                entries.next();
+            }
         }
     }
     Some(paths)
