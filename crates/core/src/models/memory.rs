@@ -94,6 +94,48 @@ pub struct UpdateMemoryInput {
     pub topic_key: Option<String>,
 }
 
+/// Whether the files a memory is anchored to moved since it was written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorState {
+    #[default]
+    Fresh,
+    /// A file changed after the recorded commit.
+    Stale,
+    /// A file no longer exists.
+    Orphaned,
+}
+
+impl AnchorState {
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "stale" => Self::Stale,
+            "orphaned" => Self::Orphaned,
+            _ => Self::Fresh,
+        }
+    }
+
+    /// The worse of two states, so one orphaned file marks the memory.
+    #[must_use]
+    pub fn worst(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Orphaned, _) | (_, Self::Orphaned) => Self::Orphaned,
+            (Self::Stale, _) | (_, Self::Stale) => Self::Stale,
+            _ => Self::Fresh,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::Stale => "stale",
+            Self::Orphaned => "orphaned",
+        }
+    }
+}
+
 /// Which memories a query may see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryScope {

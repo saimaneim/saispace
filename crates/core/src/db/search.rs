@@ -1,6 +1,6 @@
 use crate::db::Db;
 use crate::error::{CoreError, CoreResult};
-use crate::models::{MemoryScope, SearchHit, SearchKind};
+use crate::models::{AnchorState, MemoryScope, SearchHit, SearchKind};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -19,6 +19,11 @@ const DECAY_HALF_LIFE_DAYS: f64 = 90.0;
 const DECAY_FLOOR: f64 = 0.75;
 /// At most this many memories of one topic in the visible top-K.
 const MAX_PER_TOPIC: usize = 2;
+/// A memory whose files moved since it was written is demoted, not hidden:
+/// the note may still be right, it just needs a look.
+const STALE_PENALTY: f64 = 0.85;
+/// One whose files are gone is demoted further.
+const ORPHANED_PENALTY: f64 = 0.75;
 
 /// Anything the ranking needs from `memories` besides the FTS row.
 struct RankMeta {
@@ -62,6 +67,7 @@ fn decay(age_days: f64) -> f64 {
 fn rerank(
     hits: Vec<SearchHit>,
     meta: &HashMap<Uuid, RankMeta>,
+    anchors: &HashMap<Uuid, AnchorState>,
     now: DateTime<Utc>,
     limit: usize,
 ) -> Vec<SearchHit> {
@@ -77,6 +83,18 @@ fn rerank(
                 #[allow(clippy::cast_precision_loss)] // days as a float is exact enough
                 let age_days = (now - m.last_seen).num_seconds() as f64 / 86_400.0;
                 score *= decay(age_days);
+            }
+            let mut hit = hit;
+            if hit.kind == SearchKind::Memory
+                && let Some(state) = anchors.get(&hit.id)
+                && *state != AnchorState::Fresh
+            {
+                score *= if *state == AnchorState::Orphaned {
+                    ORPHANED_PENALTY
+                } else {
+                    STALE_PENALTY
+                };
+                hit.anchor = Some(state.as_str().to_string());
             }
             (score, hit)
         })
@@ -278,8 +296,14 @@ impl Db {
         .fetch_all(&self.pool)
         .await?;
         let meta = self.rank_meta(&hits).await?;
+        let memory_ids: Vec<Uuid> = hits
+            .iter()
+            .filter(|h| h.kind == SearchKind::Memory)
+            .map(|h| h.id)
+            .collect();
+        let anchors = self.anchor_states(&memory_ids).await?;
         let visible = usize::try_from(limit).unwrap_or(1);
-        Ok(rerank(hits, &meta, Utc::now(), visible))
+        Ok(rerank(hits, &meta, &anchors, Utc::now(), visible))
     }
 
     /// Metadata of the memory hits, in one query, for [`rerank`].
@@ -340,6 +364,7 @@ mod tests {
             title: "Memory".to_string(),
             snippet: String::new(),
             rank,
+            anchor: None,
         }
     }
 
@@ -366,7 +391,13 @@ mod tests {
             (fresh.id, meta(false, false, None, now)),
             (old.id, meta(false, false, None, now - Duration::days(400))),
         ]);
-        let ranked = rerank(vec![old.clone(), fresh.clone()], &map, now, 10);
+        let ranked = rerank(
+            vec![old.clone(), fresh.clone()],
+            &map,
+            &HashMap::new(),
+            now,
+            10,
+        );
         assert_eq!(ranked[0].id, fresh.id, "recency decides the tie");
         assert_eq!(ranked[1].id, old.id);
     }
@@ -386,7 +417,13 @@ mod tests {
             (preference.id, meta(false, true, None, old_at)),
             (stale.id, meta(false, false, None, old_at)),
         ]);
-        let ranked = rerank(vec![stale, pinned, preference, contender], &map, now, 10);
+        let ranked = rerank(
+            vec![stale, pinned, preference, contender],
+            &map,
+            &HashMap::new(),
+            now,
+            10,
+        );
         let order: Vec<Uuid> = ranked.iter().map(|h| h.id).collect();
         assert_eq!(order.len(), 4);
         assert_eq!(order[3], stale_id, "only the plain old memory is decayed");
@@ -406,7 +443,13 @@ mod tests {
             (third.id, meta(false, false, Some("deploy"), now)),
             (other.id, meta(false, false, Some("storage"), now)),
         ]);
-        let ranked = rerank(vec![first, second, third, other], &map, now, 10);
+        let ranked = rerank(
+            vec![first, second, third, other],
+            &map,
+            &HashMap::new(),
+            now,
+            10,
+        );
         let ids: Vec<Uuid> = ranked.iter().map(|h| h.id).collect();
         assert_eq!(ids.len(), 4, "the deferred one still appears, later");
         assert!(

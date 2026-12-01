@@ -33,6 +33,21 @@ Saving again with the same `--topic` updates the memory instead of creating a
 duplicate. Mentioning another memory's id or `topic_key` in the content creates
 a link, and only the latest 3 session summaries per project remain active.
 
+### Anchors
+
+```sh
+sai memory save --title "Entry point" --content - --file src/main.rs
+sai memory anchors                 # files that changed since the memory was written
+sai memory anchors --refresh <id>  # after checking it, anchor again at HEAD
+```
+
+A memory saved inside a Git repo records `HEAD` and the files it is about
+(the ones passed with `--file`, or the paths its text names that exist). A
+search checks only its own candidates: a changed file marks the memory
+`stale`, a missing one `orphaned`, and both are demoted in the ranking rather
+than hidden. Outside a repository nothing is anchored and the save works the
+same.
+
 ### Versioning
 
 ```sh

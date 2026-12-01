@@ -1,0 +1,386 @@
+//! Git anchors: which files a memory is about, and whether they moved on.
+//!
+//! Anchors are written when a memory is saved (explicit paths or paths found
+//! in its text) and read lazily: a search only asks `git` about the handful of
+//! commits behind its own top-K candidates, one call per commit.
+
+use crate::db::Db;
+use crate::error::CoreResult;
+use crate::models::AnchorState;
+use chrono::Utc;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use uuid::Uuid;
+
+/// Anchors evaluated per query. Past it, the rest count as fresh: a listing
+/// must stay fast even when every memory names a file.
+const MAX_EVALUATED: usize = 64;
+/// More changed paths than this and the commit is treated as "everything
+/// moved": the exact list stops being useful.
+const MAX_CHANGED_PATHS: usize = 4_000;
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct Anchor {
+    memory_id: Uuid,
+    repo_root: String,
+    file_path: String,
+    head: String,
+}
+
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `HEAD` of the repo that holds `path`, when there is one.
+#[must_use]
+pub fn head_commit(path: &Path) -> Option<String> {
+    let root = repo_root(path)?;
+    let sha = git(&root, &["rev-parse", "--verify", "HEAD"])?;
+    let sha = sha.trim();
+    (!sha.is_empty()).then(|| sha.to_string())
+}
+
+/// The repo root that holds `path`.
+#[must_use]
+pub fn repo_root(path: &Path) -> Option<PathBuf> {
+    let start = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let out = git(start, &["rev-parse", "--show-toplevel"])?;
+    let line = out.lines().next()?.trim();
+    (!line.is_empty()).then(|| PathBuf::from(line))
+}
+
+/// `file` as a POSIX path relative to `root`, when it lives inside it.
+#[must_use]
+pub fn relative_posix(root: &Path, file: &Path) -> Option<String> {
+    let canonical_root = root.canonicalize().ok()?;
+    let canonical_file = file.canonicalize().ok()?;
+    let relative = canonical_file.strip_prefix(&canonical_root).ok()?;
+    Some(
+        relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+/// Paths a memory names that exist in the repo: whole tokens with a slash and
+/// a file extension, capped so one paragraph cannot anchor everything.
+#[must_use]
+pub fn files_in_text(root: &Path, text: &str, max: usize) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for token in text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\'' | '`')
+    }) {
+        if found.len() >= max {
+            break;
+        }
+        let token = token.trim_matches(|c: char| matches!(c, '.' | ':' | '!' | '?'));
+        if token.len() < 4 || token.len() > 200 {
+            continue;
+        }
+        let looks_like_path = token.contains('/')
+            && token.rsplit_once('.').is_some_and(|(_, ext)| {
+                (1..=8).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            });
+        if !looks_like_path || token.contains("://") || token.starts_with('/') {
+            continue;
+        }
+        if root.join(token).is_file() {
+            found.insert(token.to_string());
+        }
+    }
+    found.into_iter().collect()
+}
+
+impl Db {
+    /// Records the files a memory is anchored to, and the commit it saw.
+    /// Replaces the previous anchors of that memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the anchors cannot be stored.
+    pub async fn set_memory_anchors(
+        &self,
+        memory_id: Uuid,
+        repo_root: &Path,
+        files: &[String],
+        commit: &str,
+    ) -> CoreResult<()> {
+        let now = Utc::now();
+        let root = repo_root.to_string_lossy().to_string();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM memory_anchors WHERE memory_id = ?1")
+            .bind(memory_id)
+            .execute(&mut *tx)
+            .await?;
+        for file in files {
+            let blob = git(repo_root, &["rev-parse", &format!("HEAD:{file}")])
+                .map(|sha| sha.trim().to_string());
+            sqlx::query(
+                "INSERT INTO memory_anchors
+                   (memory_id, repo_root, file_path, anchor_commit, blob_sha, staleness_state, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'fresh', ?6)
+                 ON CONFLICT(memory_id, repo_root, file_path) DO UPDATE SET
+                   anchor_commit = excluded.anchor_commit,
+                   blob_sha = excluded.blob_sha,
+                   staleness_state = 'fresh',
+                   created_at = excluded.created_at",
+            )
+            .bind(memory_id)
+            .bind(&root)
+            .bind(file)
+            .bind(commit)
+            .bind(blob)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Anchors a saved memory: the files given, or the repo paths its text
+    /// names. Outside a Git repository it does nothing, never fails the save.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the anchors cannot be stored.
+    pub async fn anchor_memory(
+        &self,
+        memory_id: Uuid,
+        root: &Path,
+        explicit: &[String],
+    ) -> CoreResult<()> {
+        if !root.is_dir() {
+            return Ok(());
+        }
+        let Some(repo) = repo_root(root) else {
+            return Ok(());
+        };
+        let Some(commit) = head_commit(&repo) else {
+            return Ok(());
+        };
+        let files: Vec<String> = if explicit.is_empty() {
+            let memory = self.get_memory(memory_id).await?;
+            let text = format!("{}\n{}", memory.title, memory.content);
+            files_in_text(&repo, &text, 8)
+        } else {
+            explicit
+                .iter()
+                .filter_map(|raw| {
+                    let candidate = repo.join(raw);
+                    relative_posix(&repo, &candidate)
+                })
+                .collect()
+        };
+        if !files.is_empty() {
+            self.set_memory_anchors(memory_id, &repo, &files, &commit)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The anchored files of one memory, for display and re-anchoring.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the anchors cannot be read.
+    pub async fn memory_anchors(&self, memory_id: Uuid) -> CoreResult<Vec<MemoryAnchor>> {
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT repo_root, file_path, anchor_commit, staleness_state
+             FROM memory_anchors WHERE memory_id = ?1 ORDER BY file_path",
+        )
+        .bind(memory_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(repo_root, file_path, anchor_commit, state)| MemoryAnchor {
+                    repo_root,
+                    file_path,
+                    anchor_commit,
+                    state: AnchorState::parse(&state),
+                },
+            )
+            .collect())
+    }
+
+    /// Fresh/stale/orphaned for the given memories, evaluated against Git.
+    /// Only the commits involved are diffed, one `git` call per commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the anchors cannot be read.
+    pub async fn anchor_states(
+        &self,
+        memory_ids: &[Uuid],
+    ) -> CoreResult<HashMap<Uuid, AnchorState>> {
+        if memory_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT memory_id, repo_root, file_path, anchor_commit AS head
+             FROM memory_anchors WHERE memory_id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in memory_ids.iter().take(MAX_EVALUATED) {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<Anchor> = query.build_query_as().fetch_all(&self.pool).await?;
+
+        // One diff per (repo, commit): a batch of hits usually shares both.
+        let mut changed: HashMap<(String, String), BTreeSet<String>> = HashMap::new();
+        for anchor in &rows {
+            changed
+                .entry((anchor.repo_root.clone(), anchor.head.clone()))
+                .or_default();
+        }
+        for ((root, commit), paths) in &mut changed {
+            if let Some(out) = git(Path::new(root), &["diff", "--name-only", commit, "--"]) {
+                for line in out.lines().take(MAX_CHANGED_PATHS) {
+                    paths.insert(line.trim().to_string());
+                }
+            }
+        }
+
+        let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
+        for anchor in rows {
+            let exists = Path::new(&anchor.repo_root)
+                .join(&anchor.file_path)
+                .exists();
+            let state = if !exists {
+                AnchorState::Orphaned
+            } else if changed
+                .get(&(anchor.repo_root.clone(), anchor.head.clone()))
+                .is_some_and(|paths| paths.contains(&anchor.file_path))
+            {
+                AnchorState::Stale
+            } else {
+                AnchorState::Fresh
+            };
+            states
+                .entry(anchor.memory_id)
+                .and_modify(|current| *current = current.worst(state))
+                .or_insert(state);
+        }
+        Ok(states)
+    }
+
+    /// Re-anchors a memory at the current `HEAD`: its files are checked to
+    /// exist and the state goes back to fresh.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the memory has no anchors or the repo is gone.
+    pub async fn reanchor_memory(&self, memory_id: Uuid) -> CoreResult<usize> {
+        let anchors = self.memory_anchors(memory_id).await?;
+        let Some(first) = anchors.first() else {
+            return Err(crate::error::CoreError::Validation(format!(
+                "memory {memory_id} has no anchored files"
+            )));
+        };
+        let root = PathBuf::from(&first.repo_root);
+        let files: Vec<String> = anchors
+            .iter()
+            .map(|a| a.file_path.clone())
+            .filter(|file| root.join(file).is_file())
+            .collect();
+        if files.is_empty() {
+            return Err(crate::error::CoreError::Validation(
+                "none of the anchored files exist any more".to_string(),
+            ));
+        }
+        let commit = head_commit(&root).ok_or_else(|| {
+            crate::error::CoreError::Validation(format!(
+                "{} is not a Git repository with a commit",
+                root.display()
+            ))
+        })?;
+        self.set_memory_anchors(memory_id, &root, &files, &commit)
+            .await?;
+        Ok(files.len())
+    }
+}
+
+/// One anchored file as shown to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryAnchor {
+    pub repo_root: String,
+    pub file_path: String,
+    pub anchor_commit: String,
+    pub state: AnchorState,
+}
+
+/// A memory whose anchored files moved or disappeared.
+#[derive(Debug, Clone)]
+pub struct StaleAnchor {
+    pub memory_id: Uuid,
+    pub title: String,
+    pub file_path: String,
+    pub state: AnchorState,
+}
+
+impl Db {
+    /// Memories whose anchored files changed since the commit, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the memories or their anchors cannot be read.
+    pub async fn stale_anchors(&self, limit: i64) -> CoreResult<Vec<StaleAnchor>> {
+        let rows: Vec<(Uuid, String, String, String, String)> = sqlx::query_as(
+            "SELECT m.id, m.title, a.repo_root, a.file_path, a.anchor_commit
+             FROM memory_anchors a JOIN memories m ON m.id = a.memory_id
+             WHERE m.superseded_by IS NULL
+             ORDER BY m.updated_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::new();
+        for (memory_id, title, root, file, commit) in rows {
+            let exists = Path::new(&root).join(&file).exists();
+            let changed = !exists
+                || git(
+                    Path::new(&root),
+                    &["diff", "--name-only", &commit, "--", &file],
+                )
+                .is_some_and(|text| !text.trim().is_empty());
+            let state = if !exists {
+                AnchorState::Orphaned
+            } else if changed {
+                AnchorState::Stale
+            } else {
+                AnchorState::Fresh
+            };
+            if state != AnchorState::Fresh {
+                out.push(StaleAnchor {
+                    memory_id,
+                    title: title.clone(),
+                    file_path: file,
+                    state,
+                });
+            }
+            if i64::try_from(out.len()).unwrap_or(0) >= limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}

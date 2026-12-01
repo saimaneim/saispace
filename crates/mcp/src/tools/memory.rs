@@ -29,13 +29,14 @@ pub struct SaveMemoryParams {
     /// 144", "permission denied (publickey)") or
     /// `env:t3code` / `env:opencode` for a host. Replaces the current list.
     pub triggers: Option<Vec<String>>,
-    /// Temporary fact: expires at this time (RFC 3339, `YYYY-MM-DD`, or `6h`/`3d`
-    /// from now), e.g. a provider out of quota until its reset time.
+    /// Expires at: RFC 3339, `YYYY-MM-DD`, or `6h`/`3d` from now.
     pub expires_at: Option<String>,
     /// Not exported by `sai sync`.
     pub personal: Option<bool>,
-    /// Id of the memory this replaces (kept for audit, leaves search).
+    /// Memory this replaces (kept, leaves search).
     pub supersedes: Option<String>,
+    /// Files it is about (staleness).
+    pub files: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -422,6 +423,15 @@ impl SaiSpaceServer {
         // Saving again on a topic without `expires_at` makes the fact durable.
         if let Err(err) = self.db.set_memory_expiry(saved.id, expires_at).await {
             return format_error(&err);
+        }
+        if let Some(files) = params.files.as_deref()
+            && let Some(project_id) = saved.project_id
+            && let Ok(Some(project)) = self.db.get_project(project_id).await
+        {
+            let root = std::path::PathBuf::from(&project.path);
+            if let Err(err) = self.db.anchor_memory(saved.id, &root, files).await {
+                return format_error(&err);
+            }
         }
         if params.personal == Some(true) {
             saved = match self

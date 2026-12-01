@@ -53,6 +53,7 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 - **Trigger-based recall:** memories saved with `--trigger "<error text>"` are injected when a tool output matches, once per session; `env:<host>` memories load only in that host.
 - **Levers, not suggestions:** repo rules in `.agents/checks/*.toml` run in `sai check` with zero prompt tokens.
 - **Secrets stay out:** credentials matching known formats or vault names are redacted before writing to SQLite; stored secrets are injected only through `sai secret run`, with per-agent approval and masked output.
+- **Anchored to the code:** a memory saved in a repo records the commit and the files it is about; a search marks `stale` when they changed and `orphaned` when they are gone.
 - **History survives:** replacing, merging or consolidating a memory keeps the old version as superseded instead of deleting it (`--supersedes`, `--include-superseded` to audit), and `sai sync` shares non-personal project memory through git.
 
 ## Docs
