@@ -106,8 +106,8 @@ top-K; the rest follow after other topics, so one subject cannot fill the list.
 The session context uses a 8,000-byte budget by default. `--max-bytes` (or
 `SAISPACE_CONTEXT_BYTES`) sets the budget, with a floor of 1,000 bytes: a
 smaller request is raised to 1,000. The output is filled up to that budget
-and may be shorter, or empty, when there is little to show. It is filled in
-order: preferences, host lessons,
+and may be shorter, or empty, when there is little to show. `--json` is not
+capped. It is filled in order: preferences, host lessons,
 temporary facts, pinned memories, active plan tasks, last session summary and
 recent titles.
 
