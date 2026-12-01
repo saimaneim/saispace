@@ -240,12 +240,12 @@ fn integration_checks(home: &Path) -> Vec<Check> {
     agents
         .into_iter()
         .filter(|(_, _, dir, _)| dir.is_dir())
-        .map(|(name, setup, _, wired)| {
+        .map(|(name, setup, dir, wired)| {
             check(
                 name,
                 wired,
                 if wired {
-                    "connected".to_string()
+                    format!("connected in {}", dir.display())
                 } else {
                     format!("not connected: run sai setup {setup}")
                 },

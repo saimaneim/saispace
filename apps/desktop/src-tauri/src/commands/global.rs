@@ -252,6 +252,10 @@ fn icon_alias(query: &str) -> Option<&'static str> {
         "workers" | "wrangler" => Some("cloudflare workers"),
         "cargo" => Some("rust"),
         "junie" => Some("jetbrains"),
+        "antigravity" | "googleantigravity" => Some("google antigravity"),
+        "aws" | "awssdk" | "amazonwebservices" => Some("amazon web services"),
+        "tailwind" | "tailwindcss" => Some("tailwind css"),
+        "nextjs" | "next" => Some("next.js"),
         _ => None,
     }
 }

@@ -55,6 +55,19 @@ const ALIASES: Record<string, string> = {
   junie: "jetbrains",
   "kilo-code": "kilo code",
   "roo-code": "roo code",
+  tailwind: "tailwind css",
+  tailwindcss: "tailwind css",
+  "tailwind css": "tailwind css",
+  aws: "amazon web services",
+  "aws-sdk": "amazon web services",
+  "aws-cdk": "amazon web services",
+  "aws-cdk-lib": "amazon web services",
+  "aws-cdk-lib/aws-s3": "amazon web services",
+  amazonwebservices: "amazon web services",
+  "amazon web services": "amazon web services",
+  "next.js": "next.js",
+  nextjs: "next.js",
+  next: "next.js",
   oxlint: "oxc",
   "@xyflow/react": "react",
   vue: "vue",
@@ -175,6 +188,18 @@ function npmPackage(name: string): string | undefined {
     : undefined;
 }
 
+/** Brands whose logo an icon library does not ship: a tinted monogram still
+ * reads as the brand instead of a grey letter. */
+const BRAND_TONES: Record<string, string> = {
+  "amazon web services": "#ff9900",
+  aws: "#ff9900",
+  docker: "#2496ed",
+  python: "#3776ab",
+  go: "#00add8",
+  ruby: "#cc342d",
+  php: "#777bb4",
+};
+
 const memo = new Map<string, Promise<string | null>>();
 
 function loadIcon(query: string, pkg?: string): Promise<string | null> {
@@ -256,19 +281,21 @@ export function TechIcon({ name, className }: TechIconProps) {
     return (
       <span
         className={cn(
-          "bg-elevated flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md",
+          "bg-elevated flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md",
           className,
         )}
       >
-        <Logo size={16} />
+        <Logo size={18} />
       </span>
     );
   }
   if (!src) {
+    const tone = BRAND_TONES[query];
     return (
       <span
+        style={tone ? { backgroundColor: tone, color: "#0b0b0c" } : undefined}
         className={cn(
-          "bg-elevated text-fog flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-xs font-semibold",
+          "bg-elevated text-fog flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-xs font-semibold",
           className,
         )}
       >
@@ -283,8 +310,10 @@ export function TechIcon({ name, className }: TechIconProps) {
       width={24}
       height={24}
       className={cn(
-        "h-6 w-6 flex-shrink-0 object-contain p-0.5",
-        dark && "bg-paper rounded-[5px] p-[3px]",
+        "h-7 w-7 flex-shrink-0 object-contain p-0.5",
+        // Near-black logos are drawn light instead of on a white tile, which
+        // broke the grid.
+        dark && "invert",
         className,
       )}
     />
