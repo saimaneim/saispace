@@ -54,7 +54,9 @@ fn block_on<T>(fut: impl std::future::Future<Output = CliResult<T>>) -> CliResul
 }
 
 async fn project(db: &Db) -> CliResult<Project> {
-    current_project(db, false).await?.ok_or_else(|| {
+    // `.saispace/sync/` is meant to be imported on a fresh clone, where the
+    // database does not know the project yet: register it on first use.
+    current_project(db, true).await?.ok_or_else(|| {
         CliError::Usage("this folder is not a registered project: run `sai init`".to_string())
     })
 }

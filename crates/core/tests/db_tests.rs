@@ -506,3 +506,33 @@ async fn test_git_worktree_resolves_to_its_main_repository() {
     assert_eq!(found.id, project.id);
     assert_eq!(db.list_projects().await.expect("list").len(), 1);
 }
+
+#[tokio::test]
+async fn several_processes_can_migrate_a_fresh_database() {
+    // Agents open the same file at the same time; the migration race must not
+    // kill the losers.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("saispace.db");
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let path = path.clone();
+        handles.push(tokio::spawn(async move { Db::open(&path).await }));
+    }
+    for handle in handles {
+        let db = handle.await.expect("join").expect("open");
+        drop(db);
+    }
+    let db = Db::open(&path).await.expect("reopen");
+    let memories = db
+        .save_memory(saispace_core::SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: saispace_core::MemoryKind::Note,
+            title: "After the race".to_string(),
+            content: "The schema is whole.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    assert_eq!(memories.title, "After the race");
+}

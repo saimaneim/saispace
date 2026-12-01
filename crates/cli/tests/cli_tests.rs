@@ -1860,3 +1860,51 @@ fn capture_reads_the_linked_worktree_not_the_main_checkout() {
         "the worktree commit was not captured: {listed}"
     );
 }
+
+#[test]
+fn sync_import_registers_the_project_on_a_fresh_clone() {
+    let sb = Sandbox::new("sync-fresh");
+    let repo = sb.repo();
+    let saved = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Shared decision",
+            "--content",
+            "Use WAL.",
+            "--kind",
+            "decision",
+            "--topic",
+            "arch/db",
+        ],
+    );
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    let exported = sb.sai(&repo, &["sync", "export"]);
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+
+    // A fresh clone has the folder but no database: the import must register
+    // the project instead of asking for `sai init`.
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(sb.root.join(format!("db/saispace.db{suffix}")));
+    }
+    let imported = sb.sai(&repo, &["sync", "import"]);
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let listed = stdout(&sb.sai(&repo, &["memory", "list"]));
+    assert!(listed.contains("Shared decision"), "{listed}");
+    let again = sb.sai(&repo, &["sync", "import"]);
+    assert!(stdout(&again).contains("0 new"), "{}", stdout(&again));
+}
