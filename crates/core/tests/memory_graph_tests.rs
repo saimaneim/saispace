@@ -191,7 +191,8 @@ async fn consolidation_merges_into_one_and_archives_the_rest() {
         .search("SameSite", Some(project), None)
         .await
         .expect("search");
-    assert_eq!(hits.len(), 1);
+    // One hop may widen the answer, but a superseded memory never comes back.
+    assert!(!hits.iter().any(|h| h.id == b.id), "{hits:?}");
     assert_eq!(hits[0].id, a.id);
 
     let links = db.memory_links(a.id).await.expect("links");

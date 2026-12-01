@@ -167,3 +167,79 @@ async fn outside_a_repository_nothing_is_anchored_and_the_save_works() {
     let anchors = db.memory_anchors(id).await.expect("anchors");
     assert_eq!(anchors.len(), 0, "{anchors:?}");
 }
+
+#[tokio::test]
+async fn memories_sharing_a_file_reach_each_other_one_hop_away() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::fs::write(repo.path().join("settings.rs"), "// settings\n").expect("write");
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+
+    let first = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Decision,
+            title: "Retries live in settings".to_string(),
+            content: "The retry budget is set in settings.rs.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("first");
+    db.anchor_memory(first.id, repo.path(), &["settings.rs".to_string()])
+        .await
+        .expect("anchor first");
+
+    // A second memory about the same file, with wording the first lacks.
+    let second = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Bugfix,
+            title: "Backoff doubles".to_string(),
+            content: "Exponential backoff caps at one minute.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("second");
+    db.anchor_memory(second.id, repo.path(), &["settings.rs".to_string()])
+        .await
+        .expect("anchor second");
+
+    let hits = db
+        .search_scoped("retry budget", MemoryScope::All, Some(5))
+        .await
+        .expect("search");
+    let ids: Vec<uuid::Uuid> = hits.iter().map(|h| h.id).collect();
+    assert_eq!(ids.first(), Some(&first.id), "{ids:?}");
+    assert!(ids.contains(&second.id), "neighbor missing: {ids:?}");
+
+    // A superseded neighbor never comes back through the hop.
+    let third = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Note,
+            title: "Old backoff note".to_string(),
+            content: "Old wording about settings.rs.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("third");
+    db.anchor_memory(third.id, repo.path(), &["settings.rs".to_string()])
+        .await
+        .expect("anchor third");
+    db.supersede_memory(third.id, second.id)
+        .await
+        .expect("supersede");
+    let hits = db
+        .search_scoped("retry budget", MemoryScope::All, Some(8))
+        .await
+        .expect("search");
+    assert!(
+        !hits.iter().any(|h| h.id == third.id),
+        "superseded neighbor came back"
+    );
+}

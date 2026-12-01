@@ -192,6 +192,47 @@ impl Db {
         if !files.is_empty() {
             self.set_memory_anchors(memory_id, &repo, &files, &commit)
                 .await?;
+            self.link_anchored_neighbors(memory_id).await?;
+        }
+        Ok(())
+    }
+
+    /// Links the memory to a few others that share an anchored file, so a
+    /// search can reach them one hop away. Deterministic, no model involved.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the links cannot be stored.
+    async fn link_anchored_neighbors(&self, memory_id: Uuid) -> CoreResult<()> {
+        let neighbors: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT DISTINCT a2.memory_id
+             FROM memory_anchors a1
+             JOIN memory_anchors a2
+               ON a2.repo_root = a1.repo_root AND a2.file_path = a1.file_path
+              AND a2.memory_id <> a1.memory_id
+             JOIN memories m ON m.id = a2.memory_id AND m.superseded_by IS NULL
+             WHERE a1.memory_id = ?1
+             ORDER BY a2.memory_id
+             LIMIT 3",
+        )
+        .bind(memory_id)
+        .fetch_all(&self.pool)
+        .await?;
+        if neighbors.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now();
+        for (neighbor,) in neighbors {
+            sqlx::query(
+                "INSERT INTO memory_links (from_id, to_id, relation, weight, created_at)
+                 VALUES (?1, ?2, 'related', 1.0, ?3)
+                 ON CONFLICT(from_id, to_id, relation) DO NOTHING",
+            )
+            .bind(memory_id)
+            .bind(neighbor)
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
         }
         Ok(())
     }
