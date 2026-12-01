@@ -76,7 +76,8 @@ export function ProjectHeader({
   return (
     <>
       <div className="pointer-events-none flex min-w-0 items-center gap-2.5">
-        <ProjectIcon projectId={project.id} name={project.name} />
+        {/* Keyed: switching projects must not keep the previous icon. */}
+        <ProjectIcon key={project.id} projectId={project.id} name={project.name} />
         <h1 className="text-paper truncate text-sm font-semibold" title={project.path}>
           {project.name}
         </h1>

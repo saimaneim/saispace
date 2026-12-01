@@ -12,6 +12,7 @@ use saispace_core::{
     GoalStatus, LinkDirection, MemoryKind, Plan, TaskStatus, TechRule, TimelineDay, TimelineItem,
     TimelineKind, short_id,
 };
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const ACCENT: Color = Color::Blue;
 
@@ -230,18 +231,29 @@ fn fit(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let mut out: String = text.chars().take(width).collect();
-    if text.chars().count() > width {
-        out.pop();
-        out.push('…');
+    // Ratatui lays text out in terminal cells, so a CJK or emoji character
+    // costs two: counting chars would push the next column out of the row.
+    if UnicodeWidthStr::width(text) <= width {
+        return text.to_string();
     }
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w >= width {
+            break;
+        }
+        used += w;
+        out.push(ch);
+    }
+    out.push('…');
     out
 }
 
-/// Fits `text` into exactly `width` characters so the next column lines up.
+/// Fits `text` into exactly `width` cells so the next column lines up.
 fn pad(text: &str, width: usize) -> String {
     let fitted = fit(text, width);
-    let used = fitted.chars().count();
+    let used = UnicodeWidthStr::width(fitted.as_str());
     format!("{fitted}{}", " ".repeat(width.saturating_sub(used)))
 }
 
@@ -632,5 +644,24 @@ fn hints(app: &App) -> &'static str {
         (Lang::Es, Mode::Normal, View::Plan | View::History | View::Status) => {
             "j/k scroll · Esc volver · 1-5 · g ámbito · p proy · L idioma · q salir"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit, pad};
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn wide_characters_take_two_cells() {
+        // 44 copies of 界 occupy 88 cells: they must not spill out of 44.
+        let text = "界".repeat(44);
+        let fitted = fit(&text, 44);
+        assert!(UnicodeWidthStr::width(fitted.as_str()) <= 44, "{fitted:?}");
+        assert!(fitted.ends_with('…'));
+        let padded = pad("界", 10);
+        assert_eq!(UnicodeWidthStr::width(padded.as_str()), 10, "{padded:?}");
+        assert_eq!(pad("abc", 5), "abc  ");
+        assert_eq!(fit("abc", 0), "");
     }
 }
