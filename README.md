@@ -36,7 +36,7 @@ verify saispace on their own.
 | Error recall by trigger | precision 1.000, coverage 1.000 |
 | Search quality (FTS5) | Recall@5 0.933, MRR 0.889 |
 | Session index size | 2,889 bytes (~723 tokens) |
-| MCP fixed surface | ~2,614 tokens |
+| MCP fixed surface | ~2,663 tokens |
 | Latency, 1,000 memories | search p50 1.2 ms, save p50 4.4 ms, context p50 26 ms |
 
 Run `sai bench` to verify on your hardware. The fixtures live in
@@ -47,7 +47,7 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 - **Trigger-based recall:** memories saved with `--trigger "<error text>"` are injected when a tool output matches, once per session; `env:<host>` memories load only in that host.
 - **Levers, not suggestions:** repo rules in `.agents/checks/*.toml` run in `sai check` with zero prompt tokens.
 - **Secrets stay out:** credentials matching known formats or vault names are redacted before writing to SQLite; stored secrets are injected only through `sai secret run`, with per-agent approval and masked output.
-- **History survives:** merging or consolidating a memory keeps the old version as superseded instead of deleting it, and `sai sync` shares non-personal project memory through git.
+- **History survives:** replacing, merging or consolidating a memory keeps the old version as superseded instead of deleting it (`--supersedes`, `--include-superseded` to audit), and `sai sync` shares non-personal project memory through git.
 
 ## Docs
 
@@ -59,6 +59,7 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 | [docs/lifecycle.md](docs/lifecycle.md) | Hooks, corrections and memory kinds |
 | [docs/bench.md](docs/bench.md) | What `sai bench` measures and how to read it |
 | [docs/build.md](docs/build.md) | Building, testing and releasing |
+| [SECURITY.md](SECURITY.md) | Supported versions and how to report a vulnerability privately |
 
 ## Workspace
 
