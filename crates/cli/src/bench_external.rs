@@ -74,7 +74,7 @@ impl LongMemEvalItem {
     fn answers(&self) -> HashSet<&str> {
         self.answer_session_ids
             .iter()
-            .map(String::as_str)
+            .map(|id| id.trim())
             .filter(|id| !id.is_empty())
             .collect()
     }

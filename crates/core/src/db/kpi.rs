@@ -860,6 +860,7 @@ impl Db {
     ) -> CoreResult<KpiComputation> {
         let mut computation = self.compute_kpis(now).await?;
         let mut remove_conversion = false;
+        let mut no_coverage: Vec<String> = Vec::new();
         if let Some(log_path) = event_log_path {
             let learning = compute_learning_kpis(log_path, now)?;
             computation
@@ -886,6 +887,9 @@ impl Db {
 
         let mut tx = self.pool.begin().await?;
         for scope_snap in std::iter::once(&computation.global).chain(computation.projects.iter()) {
+            if !scope_snap.metrics.contains_key("trigger_coverage") {
+                no_coverage.push(scope_snap.scope.clone());
+            }
             for (metric, value) in &scope_snap.metrics {
                 sqlx::query(
                     r"
@@ -901,6 +905,15 @@ impl Db {
                 .execute(&mut *tx)
                 .await?;
             }
+        }
+        for scope in &no_coverage {
+            sqlx::query(
+                "DELETE FROM kpi_snapshots WHERE day = ?1 AND scope = ?2 AND metric = 'trigger_coverage'",
+            )
+            .bind(&computation.day)
+            .bind(scope)
+            .execute(&mut *tx)
+            .await?;
         }
         if remove_conversion {
             sqlx::query(

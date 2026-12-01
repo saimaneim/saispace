@@ -14,7 +14,7 @@ every run. Read `crates/rules/README.md` for every field; this is the workflow.
 Prefer the CLI, which validates and prints how many current violations exist:
 
 ```sh
-sai rule add --id rust-no-unwrap \
+sai rule add --id no-unwrap-example \
   --description "No .unwrap() in production" \
   --files 'crates/*/src/**/*.rs' \
   --forbid '\.unwrap\(\)' --stop-at '^\s*#\[cfg\(test\)\]' \

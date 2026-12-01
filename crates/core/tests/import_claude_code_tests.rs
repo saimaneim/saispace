@@ -151,3 +151,61 @@ async fn caveats_do_not_hide_corrections_and_repeated_failures_settle_together()
         "one correction and one fixed error: {report:?}"
     );
 }
+
+fn write_session(dir: &Path, lines: &[&str]) -> PathBuf {
+    let root = dir.join("projects");
+    std::fs::create_dir_all(root.join("p")).expect("mkdir");
+    std::fs::write(root.join("p/s.jsonl"), lines.join("\n")).expect("write");
+    root
+}
+
+#[tokio::test]
+async fn a_success_on_another_resource_does_not_resolve_a_failure() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = write_session(
+        dir.path(),
+        &[
+            r#"{"type":"user","cwd":"/nonexistent/work/gamma","timestamp":"2026-11-24T10:00:00.000Z","message":{"role":"user","content":"hello there"}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/missing.txt"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"File does not exist: /missing.txt"}]}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/other.txt"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"contents"}]}}"#,
+        ],
+    );
+    let db = Db::open(&dir.path().join("s.db")).await.expect("db");
+    let report = db
+        .import_claude_code(&root, &ClaudeCodeImportOptions::default())
+        .await
+        .expect("import");
+    assert_eq!(report.imported, 0, "{report:?}");
+}
+
+#[tokio::test]
+async fn credentials_never_become_triggers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = write_session(
+        dir.path(),
+        &[
+            r#"{"type":"user","cwd":"/nonexistent/work/delta","timestamp":"2026-11-24T10:00:00.000Z","message":{"role":"user","content":"hello there"}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"login run"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"login failed API_TOKEN=hunter2secretvalue for service"}]}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"login retry"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}}"#,
+        ],
+    );
+    let db = Db::open(&dir.path().join("s.db")).await.expect("db");
+    db.import_claude_code(&root, &ClaudeCodeImportOptions::default())
+        .await
+        .expect("import");
+    let memories = db
+        .recent_memories(MemoryScope::All, 10)
+        .await
+        .expect("memories");
+    let fix = memories
+        .iter()
+        .find(|m| m.kind == MemoryKind::Bugfix)
+        .expect("bugfix");
+    assert!(!fix.content.contains("hunter2"), "{}", fix.content);
+    let triggers = db.memory_triggers(fix.id).await.expect("triggers");
+    assert_eq!(triggers.len(), 0, "{triggers:?}");
+}

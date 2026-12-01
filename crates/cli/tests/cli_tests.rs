@@ -1449,15 +1449,15 @@ fn import_claude_code_cli_is_read_only_scoped_and_idempotent() {
     let projects = sb.root.join("claude-projects");
     let session_dir = projects.join("-work-repo");
     fs::create_dir_all(&session_dir).expect("mkdir projects");
-    let cwd = repo.display();
+    let user = serde_json::json!({
+        "type": "user",
+        "timestamp": "2026-11-25T10:00:00.000Z",
+        "cwd": repo.display().to_string(),
+        "message": { "role": "user", "content": "No uses npm, siempre usa bun aqui" }
+    });
     let transcript = format!(
-        concat!(
-            r#"{{"type":"summary","summary":"Wire the importer","leafUuid":"l1"}}"#,
-            "\n",
-            r#"{{"type":"user","timestamp":"2026-11-25T10:00:00.000Z","cwd":"{cwd}","message":{{"role":"user","content":"No uses npm, siempre usa bun aqui"}}}}"#,
-            "\n"
-        ),
-        cwd = cwd
+        "{}\n{user}\n",
+        r#"{"type":"summary","summary":"Wire the importer","leafUuid":"l1"}"#
     );
     fs::write(session_dir.join("s.jsonl"), &transcript).expect("write transcript");
     let path = projects.to_str().expect("utf8 path");

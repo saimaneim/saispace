@@ -110,7 +110,7 @@ sai bench --record     # append a baseline entry to bench/history.jsonl
 sai bench --external-longmemeval <PATH> [--json]   # opt-in LongMemEval-S run
 ```
 
-`--external-longmemeval` runs the retrieval stack against a local LongMemEval-S JSON file (the dataset is not in the repo): one isolated in-memory database per question and one note per haystack session. It scores the top 5 with `any-hit@5` and `recall-all@5`, reports p50/p95 query latency, questions evaluated and skipped items, and never records history, compares against a baseline or touches your database.
+`--external-longmemeval` runs the retrieval stack against a local LongMemEval-S JSON file (the dataset is not in the repo): one isolated in-memory database per question and one note per haystack session (sessions over 15,000 characters become several notes, and hits are deduplicated by session before scoring). It scores the top 5 with `any-hit@5` and `recall-all@5`, reports p50/p95 query latency, questions evaluated and skipped items, and never records history, compares against a baseline or touches your database.
 
 ## Usage
 
@@ -148,7 +148,7 @@ $ sai memory purge <id> --yes    # irreversible, trace-free delete
 $ sai sync export | import  # share project memories through .saispace/sync/ (no personal notes, no secrets)
 $ sai import engram         # migrate memories and sessions from Engram (read-only)
 $ sai import claude-mem     # migrate observations and summaries from claude-mem (read-only)
-$ sai import claude-code [--path DIR] [--project NAME] [--dry-run]   # corrections, resolved errors and summaries from ~/.claude/projects (read-only, secrets redacted)
+$ sai import claude-code [--path DIR] [--project NAME] [--dry-run]   # corrections, resolved errors and summaries from ~/.claude/projects (read-only; known credential formats and vault names are redacted, so review imported summaries before syncing)
 $ sai demo [--json]         # search, error recall and checks on a throwaway database
 $ sai export obsidian --out ~/vault   # notes with [[wikilinks]] from the memory graph
 $ sai kpi                   # daily memory and learning KPIs

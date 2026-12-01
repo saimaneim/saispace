@@ -516,9 +516,11 @@ impl App {
                 || vec![Effect::ShowRecent],
                 |memory| vec![Effect::OpenDetail(memory.id)],
             ),
-            View::Plan => vec![Effect::LoadPlan],
-            View::History => vec![Effect::LoadHistory],
-            View::Status => vec![Effect::LoadStatus],
+            // The memory list was cleared with the scope: reload it too, so
+            // going back to Memories does not show an empty list.
+            View::Plan => vec![Effect::LoadPlan, self.query_effect()],
+            View::History => vec![Effect::LoadHistory, self.query_effect()],
+            View::Status => vec![Effect::LoadStatus, self.query_effect()],
         }
     }
 

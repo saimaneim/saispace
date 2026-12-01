@@ -56,7 +56,7 @@ pub fn default_claude_code_path(home: Option<&Path>) -> Option<PathBuf> {
 
 /// Every `*.jsonl` under `root` (or `root` itself when it is one), sorted.
 /// Symlinked directories are not followed.
-fn transcript_files(root: &Path) -> CoreResult<Vec<PathBuf>> {
+fn transcript_files(root: &Path, skipped: &mut Vec<String>) -> CoreResult<Vec<PathBuf>> {
     if root.is_file() {
         return Ok(vec![root.to_path_buf()]);
     }
@@ -69,12 +69,33 @@ fn transcript_files(root: &Path) -> CoreResult<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|err| {
-            CoreError::Validation(format!("cannot read {}: {err}", dir.display()))
-        })?;
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if dir == root => {
+                return Err(CoreError::Validation(format!(
+                    "cannot read {}: {err}",
+                    dir.display()
+                )));
+            }
+            Err(err) => {
+                skipped.push(format!("{}: {err}", dir.display()));
                 continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    skipped.push(format!("{}: {err}", dir.display()));
+                    continue;
+                }
+            };
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(err) => {
+                    skipped.push(format!("{}: {err}", entry.path().display()));
+                    continue;
+                }
             };
             let path = entry.path();
             if kind.is_dir() {
@@ -175,7 +196,7 @@ fn call_summary(name: &str, input: &Value) -> (String, String) {
         .unwrap_or_default();
     (
         snippet(&format!("{name} {target}"), 160),
-        name.to_lowercase(),
+        format!("{}:{target}", name.to_lowercase()),
     )
 }
 
@@ -419,7 +440,7 @@ impl Session {
         let title = format!("Session summary: {}", snippet(summary, 80));
         let topic = format!(
             "claude-code-summary-{}",
-            stable_hash(&format!("{}\n{summary}", self.project_key()))
+            stable_hash(&format!("{}\n{}\n{summary}", self.project_key(), self.id))
         );
         let at = self.first_at;
         self.push(MemoryKind::SessionSummary, title, content, topic, at);
@@ -534,7 +555,7 @@ impl Db {
             ..ImportReport::default()
         };
         let mut candidates = Vec::new();
-        for path in transcript_files(root)? {
+        for path in transcript_files(root, &mut report.skipped)? {
             if let Some(found) = read_session(&path, &mut report) {
                 candidates.extend(found);
             }

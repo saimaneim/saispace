@@ -10,7 +10,7 @@ curl -fsSL https://github.com/saimaneim/saispace/releases/latest/download/instal
 sai --version
 ```
 
-This installs `sai` (CLI) and `saispace-mcp` (MCP server). From a clone: `cargo install --path crates/cli --path crates/mcp`.
+This installs `sai` (CLI) and `saispace-mcp` (MCP server). From a clone: `cargo install --path crates/cli` and `cargo install --path crates/mcp`.
 
 ## 2. Connect your agent
 
@@ -20,7 +20,14 @@ sai setup <agent>
 
 `<agent>` is one of: `claude`, `opencode`, `cursor`, `windsurf`, `vscode`, `codex`, `gemini-cli`, `antigravity`, `claude-desktop`, `zed`, `cline`, `roo-code`, `kilo-code`, `amp`, `qwen-code`, `crush`, `kiro`, `junie`, `copilot-cli`, `droid`, `continue`, `lm-studio`. For any other MCP client run `sai setup manual` and paste the printed config.
 
-`sai setup` backs up an existing config to `.bak` before changing it. Restart the agent afterwards so it loads the MCP server.
+`sai setup` backs up an existing config to `.bak` before changing it. `sai setup claude` installs memory hooks and `sai setup opencode` installs the plugin; neither registers the MCP server. For those two, also run:
+
+```sh
+claude mcp add saispace -- saispace-mcp      # Claude Code
+sai setup manual                             # OpenCode: prints the MCP entry to paste into its config
+```
+
+Restart the agent afterwards so it loads the MCP server.
 
 ## 3. Verify
 

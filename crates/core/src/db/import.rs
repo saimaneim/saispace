@@ -275,6 +275,7 @@ pub(crate) async fn open_read_only(path: &Path, tool: &str) -> CoreResult<Sqlite
 
 #[derive(sqlx::FromRow)]
 struct ExistingMemory {
+    id: Uuid,
     project_id: Option<Uuid>,
     kind: String,
     title: String,
@@ -415,6 +416,37 @@ impl Db {
         Ok(spellings)
     }
 
+    /// Sets the candidate's triggers on a stored memory when they differ.
+    /// Triggers that carry a credential are dropped, and a failure is
+    /// reported instead of hidden: the next run retries.
+    async fn install_triggers(
+        &self,
+        memory_id: Uuid,
+        candidate_triggers: &[String],
+        source: &str,
+        vault_names: &[String],
+        report: &mut ImportReport,
+    ) {
+        let triggers: Vec<String> = candidate_triggers
+            .iter()
+            .filter(|t| scrub(t, vault_names).1 == 0)
+            .cloned()
+            .collect();
+        if triggers.is_empty() {
+            return;
+        }
+        let current = self.memory_triggers(memory_id).await.unwrap_or_default();
+        if current == triggers {
+            return;
+        }
+        if let Err(err) = self.set_memory_triggers(memory_id, &triggers).await {
+            report
+                .skipped
+                .push(format!("{source}: triggers not set: {err}"));
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // one linear pipeline: normalize, dedupe, compare, store
     async fn import_candidate(
         &self,
         candidate: Candidate,
@@ -454,7 +486,7 @@ impl Db {
         }
 
         let existing: Option<ExistingMemory> = sqlx::query_as(
-            "SELECT project_id, kind, title, content, updated_at FROM memories
+            "SELECT id, project_id, kind, title, content, updated_at FROM memories
              WHERE project_name = ?1 AND topic_key = ?2",
         )
         .bind(&project_name)
@@ -467,6 +499,17 @@ impl Db {
                 && existing.title == title
                 && existing.content == content
             {
+                // A previous run may have stored the memory but not its triggers.
+                if !report.dry_run {
+                    self.install_triggers(
+                        existing.id,
+                        &candidate.triggers,
+                        &candidate.source,
+                        vault_names,
+                        report,
+                    )
+                    .await;
+                }
                 report.omitted += 1;
                 return Ok(());
             }
@@ -501,11 +544,14 @@ impl Db {
                 .await
             {
                 Ok(Some(memory)) => {
-                    if !candidate.triggers.is_empty() {
-                        let _ = self
-                            .set_memory_triggers(memory.id, &candidate.triggers)
-                            .await;
-                    }
+                    self.install_triggers(
+                        memory.id,
+                        &candidate.triggers,
+                        &candidate.source,
+                        vault_names,
+                        report,
+                    )
+                    .await;
                 }
                 Ok(None) => {
                     report.skipped.push(format!(
