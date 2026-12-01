@@ -230,22 +230,38 @@ impl Db {
             }
         }
 
-        let topics = sqlx::query_as::<_, TopicRow>(
-            r"
-            SELECT id, topic_key FROM memories
-            WHERE topic_key <> '' AND superseded_by IS NULL AND id <> ?1
-              AND (project_id IS ?2 OR (project_id IS NULL AND project_name = ''))
-            ",
-        )
-        .bind(memory.id)
-        .bind(memory.project_id)
-        .fetch_all(&self.pool)
-        .await?;
+        // Only topics named in the text can match, and a topic key is a
+        // lowercase slug: look up the hyphenated tokens instead of scanning
+        // every topic in the project on each save.
         let lower = text.to_lowercase();
-        for topic in topics {
-            let key = topic.topic_key.to_lowercase();
-            if key.len() >= MIN_TOPIC_REF_LEN && key.contains('-') && contains_token(&lower, &key) {
-                targets.insert(topic.id);
+        let candidates: Vec<String> = lower
+            .split(|c: char| !(c.is_alphanumeric() || c == '-'))
+            .filter(|token| token.len() >= MIN_TOPIC_REF_LEN && token.contains('-'))
+            .take(32)
+            .map(str::to_string)
+            .collect();
+        if !candidates.is_empty() {
+            let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT id, topic_key FROM memories
+                 WHERE topic_key <> '' AND superseded_by IS NULL AND id <> ",
+            );
+            query.push_bind(memory.id);
+            query.push(" AND (project_id IS ");
+            query.push_bind(memory.project_id);
+            query.push(" OR (project_id IS NULL AND project_name = '')) AND topic_key IN (");
+            for (index, candidate) in candidates.iter().enumerate() {
+                if index > 0 {
+                    query.push(", ");
+                }
+                query.push_bind(candidate);
+            }
+            query.push(")");
+            let topics: Vec<TopicRow> = query.build_query_as().fetch_all(&self.pool).await?;
+            for topic in topics {
+                let key = topic.topic_key.to_lowercase();
+                if key.len() >= MIN_TOPIC_REF_LEN && contains_token(&lower, &key) {
+                    targets.insert(topic.id);
+                }
             }
         }
 
