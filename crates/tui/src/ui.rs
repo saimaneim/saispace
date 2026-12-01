@@ -9,8 +9,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 use saispace_core::{
-    GoalStatus, LinkDirection, MemoryKind, Plan, TaskStatus, TechRule, TimelineDay, TimelineKind,
-    short_id,
+    GoalStatus, LinkDirection, MemoryKind, Plan, TaskStatus, TechRule, TimelineDay, TimelineItem,
+    TimelineKind, short_id,
 };
 
 const ACCENT: Color = Color::Blue;
@@ -99,7 +99,34 @@ fn timeline_label(kind: TimelineKind, lang: Lang) -> &'static str {
     }
 }
 
-fn kpi_label(name: &str, lang: Lang) -> &'static str {
+fn timeline_item_label(item: &TimelineItem, lang: Lang) -> &str {
+    let Some(raw) = item.label.as_deref().filter(|s| !s.is_empty()) else {
+        return timeline_label(item.kind, lang);
+    };
+    match lang {
+        Lang::En => raw,
+        Lang::Es => match raw {
+            "New" => "nuevo",
+            "Fix" => "arreglo",
+            "Faster" => "rendimiento",
+            "Internal" => "interno",
+            "Docs" => "docs",
+            "Tests" => "tests",
+            "Style" => "estilo",
+            "Maintenance" => "tarea",
+            "Reverted" => "revertido",
+            "Security" => "seguridad",
+            "Release" => "versión",
+            "Decision" => "decisión",
+            "Architecture" => "arquitectura",
+            "Note" => "nota",
+            other => other,
+        },
+    }
+}
+
+#[must_use]
+pub fn kpi_label(name: &str, lang: Lang) -> &'static str {
     match (name, lang) {
         ("memories_active", Lang::En) => "Active memories",
         ("memories_active", Lang::Es) => "Memorias activas",
@@ -111,6 +138,10 @@ fn kpi_label(name: &str, lang: Lang) -> &'static str {
         ("duplicate_pairs", Lang::Es) => "Pares duplicados",
         ("stale_memories", Lang::En) => "Stale memories",
         ("stale_memories", Lang::Es) => "Memorias desactualizadas",
+        ("orphan_memories", Lang::En) => "Orphan memories",
+        ("orphan_memories", Lang::Es) => "Memorias huérfanas",
+        ("trigger_coverage", Lang::En) => "Trigger coverage",
+        ("trigger_coverage", Lang::Es) => "Cobertura de triggers",
         ("link_density", Lang::En) => "Link density",
         ("link_density", Lang::Es) => "Densidad de enlaces",
         ("topic_key_ratio", Lang::En) => "Topic key usage",
@@ -121,6 +152,10 @@ fn kpi_label(name: &str, lang: Lang) -> &'static str {
         ("saves_7d", Lang::Es) => "Guardadas (7d)",
         ("agents_active_7d", Lang::En) => "Active agents (7d)",
         ("agents_active_7d", Lang::Es) => "Agentes activos (7d)",
+        ("open_tasks", Lang::En) => "Open plan tasks",
+        ("open_tasks", Lang::Es) => "Tareas abiertas",
+        ("tasks_completed_7d", Lang::En) => "Tasks completed (7d)",
+        ("tasks_completed_7d", Lang::Es) => "Tareas completadas (7d)",
         ("index_bytes", Lang::En) => "Index size",
         ("index_bytes", Lang::Es) => "Tamaño del índice",
         ("corrections_7d", Lang::En) => "Corrections (7d)",
@@ -147,11 +182,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         View::Memories => draw_list(frame, body, app),
         View::Detail => draw_detail(frame, body, app),
         View::Plan => {
-            let text = plan_text(app.plan.as_ref(), app.lang);
+            let text = plan_text(app.plan.as_ref(), app.project.is_some(), app.lang);
             render_scroll(frame, body, text, &mut app.plan_scroll);
         }
         View::History => {
-            let text = history_text(app.history.as_deref(), app.lang);
+            let text = history_text(app.history.as_deref(), app.project.is_some(), app.lang);
             render_scroll(frame, body, text, &mut app.history_scroll);
         }
         View::Status => {
@@ -279,7 +314,7 @@ fn detail_text(detail: &Detail, lang: Lang) -> Text<'static> {
                 Style::new().add_modifier(Modifier::BOLD),
             ));
             for item in &day.items {
-                let label = timeline_label(item.kind, lang);
+                let label = timeline_item_label(item, lang);
                 lines.push(Line::from(vec![
                     Span::styled(format!("  {label:<12}"), dim()),
                     Span::raw(item.title.clone()),
@@ -305,7 +340,13 @@ fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App) {
     render_scroll(frame, area, text, &mut app.detail_scroll);
 }
 
-fn plan_text(plan: Option<&Plan>, lang: Lang) -> Text<'static> {
+fn plan_text(plan: Option<&Plan>, has_project: bool, lang: Lang) -> Text<'static> {
+    if !has_project {
+        return Text::from(Line::styled(
+            tr(lang, "No project selected", "Ningún proyecto seleccionado"),
+            dim(),
+        ));
+    }
     let Some(plan) = plan else {
         return Text::from(Line::styled(tr(lang, "Loading…", "Cargando…"), dim()));
     };
@@ -365,7 +406,13 @@ fn task_line(status: TaskStatus, title: &str, lang: Lang) -> Line<'static> {
     ])
 }
 
-fn history_text(history: Option<&[TimelineDay]>, lang: Lang) -> Text<'static> {
+fn history_text(history: Option<&[TimelineDay]>, has_project: bool, lang: Lang) -> Text<'static> {
+    if !has_project {
+        return Text::from(Line::styled(
+            tr(lang, "No project selected", "Ningún proyecto seleccionado"),
+            dim(),
+        ));
+    }
     let Some(history) = history else {
         return Text::from(Line::styled(tr(lang, "Loading…", "Cargando…"), dim()));
     };
@@ -379,7 +426,7 @@ fn history_text(history: Option<&[TimelineDay]>, lang: Lang) -> Text<'static> {
             accent(),
         ));
         for item in &day.items {
-            let label = timeline_label(item.kind, lang);
+            let label = timeline_item_label(item, lang);
             let mut spans = vec![
                 Span::styled(format!("  {label:<12}"), dim()),
                 Span::raw(item.title.clone()),
@@ -427,7 +474,11 @@ fn status_text(status: Option<&StatusInfo>, lang: Lang) -> Text<'static> {
     };
     lines.push(Line::raw(usage));
     lines.push(Line::raw(""));
-    lines.push(heading("KPIs"));
+    lines.push(heading(if status.kpis_all_projects {
+        tr(lang, "KPIs (all projects)", "KPIs (todos los proyectos)")
+    } else {
+        "KPIs"
+    }));
     if status.kpis.is_empty() {
         lines.push(Line::styled(tr(lang, "No KPIs", "Sin KPIs"), dim()));
     }
@@ -511,24 +562,22 @@ fn hints(app: &App) -> &'static str {
         (Lang::En, Mode::Search, _) => "Enter keep · Esc clear · ↑↓ move",
         (Lang::Es, Mode::Search, _) => "Enter mantiene · Esc limpia · ↑↓ mover",
         (Lang::En, Mode::Normal, View::Memories) => {
-            "j/k move · Enter open · / search · g scope · p project · Tab · L · q quit"
+            "j/k move · Enter open · / search · 1-5 · g scope · p proj · L lang · q quit"
         }
         (Lang::Es, Mode::Normal, View::Memories) => {
-            "j/k mover · Enter abrir · / buscar · g ámbito · p proyecto · Tab · L · q salir"
+            "j/k mover · Enter abrir · / buscar · 1-5 · g ámbito · p proy · L · q salir"
         }
         (Lang::En, Mode::Normal, View::Detail) => {
-            "j/k scroll · c copy · Esc back · p project · L lang · q quit"
+            "j/k scroll · c copy · Esc back · 1-5 · g scope · p proj · L lang · q quit"
         }
         (Lang::Es, Mode::Normal, View::Detail) => {
-            "j/k scroll · c copiar · Esc volver · p proyecto · L idioma · q salir"
+            "j/k scroll · c copiar · Esc volver · 1-5 · g ámbito · p proy · L · q salir"
         }
-        (Lang::En, Mode::Normal, View::Plan | View::History) => {
-            "j/k scroll · Esc back · p project · L lang · q quit"
+        (Lang::En, Mode::Normal, View::Plan | View::History | View::Status) => {
+            "j/k scroll · Esc back · 1-5 · g scope · p proj · L lang · q quit"
         }
-        (Lang::Es, Mode::Normal, View::Plan | View::History) => {
-            "j/k scroll · Esc volver · p proyecto · L idioma · q salir"
+        (Lang::Es, Mode::Normal, View::Plan | View::History | View::Status) => {
+            "j/k scroll · Esc volver · 1-5 · g ámbito · p proy · L idioma · q salir"
         }
-        (Lang::En, Mode::Normal, View::Status) => "j/k scroll · Esc back · L lang · q quit",
-        (Lang::Es, Mode::Normal, View::Status) => "j/k scroll · Esc volver · L idioma · q salir",
     }
 }

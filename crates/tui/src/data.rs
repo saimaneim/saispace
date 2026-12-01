@@ -204,12 +204,18 @@ impl Loader {
             };
             let stats = self.db.memory_usage_stats().await?;
             let conflicts = pending_conflicts(&self.db, scope).await?;
-            let kpis = self
-                .db
-                .compute_kpis(chrono::Utc::now())
-                .await?
-                .global
-                .metrics
+            let report = self.db.compute_kpis(chrono::Utc::now()).await?;
+            let (metrics, kpis_all_projects) = match scope {
+                MemoryScope::Project(pid) => {
+                    let key = pid.to_string();
+                    match report.projects.into_iter().find(|p| p.scope == key) {
+                        Some(project_snap) => (project_snap.metrics, false),
+                        None => (report.global.metrics, true),
+                    }
+                }
+                MemoryScope::All | MemoryScope::GlobalOnly => (report.global.metrics, true),
+            };
+            let kpis = metrics
                 .into_iter()
                 .map(|(name, value)| KpiValue { name, value })
                 .collect();
@@ -220,6 +226,7 @@ impl Loader {
                 never_used: stats.never_used,
                 conflicts,
                 kpis,
+                kpis_all_projects,
                 tech_rules,
             })
         })

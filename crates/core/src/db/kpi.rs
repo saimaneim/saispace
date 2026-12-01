@@ -275,10 +275,6 @@ impl ScopeAccumulator {
             ("duplicate_pairs".to_string(), self.duplicates as f64),
             ("stale_memories".to_string(), self.stale as f64),
             ("orphan_memories".to_string(), self.orphan_memories as f64),
-            (
-                "trigger_coverage".to_string(),
-                ratio(self.lesson_memories_with_triggers, self.lesson_memories),
-            ),
             ("link_density".to_string(), ratio(self.links, self.active)),
             (
                 "topic_key_ratio".to_string(),
@@ -296,6 +292,12 @@ impl ScopeAccumulator {
                 self.tasks_completed_7d as f64,
             ),
         ]);
+        if self.lesson_memories > 0 {
+            map.insert(
+                "trigger_coverage".to_string(),
+                ratio(self.lesson_memories_with_triggers, self.lesson_memories),
+            );
+        }
         if let Some(bytes) = self.index_bytes {
             #[allow(clippy::cast_precision_loss)]
             map.insert("index_bytes".to_string(), bytes as f64);
@@ -584,7 +586,12 @@ impl Db {
                 m.project_id,
                 m.kind,
                 (SELECT COUNT(*) FROM memory_links ml
-                 WHERE ml.from_id = m.id OR ml.to_id = m.id) AS link_count,
+                 JOIN memories peer ON peer.id = CASE
+                     WHEN ml.from_id = m.id THEN ml.to_id
+                     ELSE ml.from_id
+                 END
+                 WHERE (ml.from_id = m.id OR ml.to_id = m.id)
+                   AND peer.superseded_by IS NULL) AS link_count,
                 (SELECT COUNT(*) FROM memory_triggers t
                  WHERE t.memory_id = m.id) AS trigger_count
             FROM memories m
@@ -628,7 +635,12 @@ impl Db {
     ) -> CoreResult<()> {
         let cutoff_7d = now - Duration::days(7);
         let rows = sqlx::query_as::<_, TaskMetricRow>(
-            "SELECT project_id, status, completed_at FROM tasks",
+            r"
+            SELECT t.project_id, t.status, t.completed_at
+            FROM tasks t
+            LEFT JOIN goals g ON g.id = t.goal_id
+            WHERE g.id IS NULL OR g.status != 'archived'
+            ",
         )
         .fetch_all(&self.pool)
         .await?;

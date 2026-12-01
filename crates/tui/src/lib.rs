@@ -127,7 +127,7 @@ fn apply(app: &mut App, loader: &mut Loader, effect: Effect, clipboard: &mut imp
     }
 }
 
-/// Moves to the next project from `list_projects` and returns the effects
+/// Moves to the next project from `list_projects` and applies the effects
 /// that reload the active view.
 fn next_project(app: &mut App, loader: &mut Loader, clipboard: &mut impl Write) -> CoreResult<()> {
     let projects = loader.projects()?;

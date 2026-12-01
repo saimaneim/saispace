@@ -5,9 +5,9 @@ use ratatui::backend::TestBackend;
 use ratatui::style::Color;
 use saispace_core::{
     CreateProjectInput, CreateTaskInput, Db, Memory, MemoryKind, MemoryRelation, MemoryScope,
-    SaveMemoryInput, TaskStatus, UpdateTaskInput, UpsertTechRuleInput, Visibility,
+    SaveMemoryInput, TaskStatus, UpdateTaskInput, UpsertTechRuleInput, Visibility, kpi_catalog,
 };
-use saispace_tui::app::{App, Detail, Effect, Lang, Mode, View};
+use saispace_tui::app::{App, Detail, Effect, Lang, Mode, StatusInfo, View};
 use saispace_tui::data::Loader;
 use saispace_tui::{event_loop, osc52, ui};
 use std::io;
@@ -599,4 +599,115 @@ fn tiny_terminals_and_long_text_do_not_panic() {
     terminal
         .draw(|frame| ui::draw(frame, &mut app))
         .expect("draw");
+}
+
+#[test]
+fn every_catalog_kpi_has_bilingual_labels() {
+    for def in kpi_catalog() {
+        for lang in [Lang::En, Lang::Es] {
+            let label = ui::kpi_label(def.name, lang);
+            assert!(
+                !label.is_empty(),
+                "missing TUI label for KPI '{}' in {lang:?}",
+                def.name
+            );
+        }
+    }
+}
+
+#[test]
+fn g_invalidates_cached_detail_and_status_views() {
+    let project = saispace_core::Project {
+        id: Uuid::new_v4(),
+        name: "demo".into(),
+        path: "/tmp/demo".into(),
+        status: saispace_core::ProjectStatus::Active,
+        pinned: false,
+        sort_order: 0,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    let mut app = App::new(Some(project), vec![memory("a", "content")]);
+    app.set_detail(Detail {
+        memory: app.memories[0].clone(),
+        links: vec![],
+        timeline: vec![],
+    });
+    app.set_status(StatusInfo::default());
+
+    assert_eq!(app.handle_key(ch('g')), vec![Effect::ShowRecent]);
+    assert!(app.global);
+    assert!(app.detail.is_none());
+    assert!(app.status.is_none());
+    assert_eq!(app.handle_key(ch('5')), vec![Effect::LoadStatus]);
+}
+
+#[test]
+fn plan_and_history_show_missing_project_message_instead_of_loading() {
+    let mut app = App::new(None, vec![]);
+    let mut terminal = Terminal::new(TestBackend::new(60, 8)).expect("terminal");
+    for (view, key_char) in [(View::Plan, '3'), (View::History, '4')] {
+        app.handle_key(ch(key_char));
+        assert_eq!(app.view, view);
+        terminal
+            .draw(|frame| ui::draw(frame, &mut app))
+            .expect("draw");
+        let text = screen(&terminal);
+        assert!(text.contains("No project selected"), "{text}");
+    }
+}
+
+#[test]
+fn status_marks_all_projects_kpis_when_global_and_history_keeps_item_label() {
+    let mut f = fixture();
+    let mut app = new_app(&f);
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).expect("terminal");
+    run_keys(
+        &mut terminal,
+        &mut app,
+        &mut f.loader,
+        vec![ch('g'), ch('5'), ch('q')],
+    );
+    terminal
+        .draw(|frame| ui::draw(frame, &mut app))
+        .expect("draw");
+    let text = screen(&terminal);
+    assert!(text.contains("KPIs (all projects)"), "{text}");
+
+    app.should_quit = false;
+    run_keys(
+        &mut terminal,
+        &mut app,
+        &mut f.loader,
+        vec![ch('4'), ch('L'), ch('q')],
+    );
+    terminal
+        .draw(|frame| ui::draw(frame, &mut app))
+        .expect("draw");
+    let text_es = screen(&terminal);
+    assert!(text_es.contains("decisión"), "{text_es}");
+}
+
+#[test]
+fn spanish_and_english_hints_fit_in_80_columns() {
+    let mut app = App::new(None, vec![]);
+    for lang in [Lang::En, Lang::Es] {
+        app.lang = lang;
+        for view in View::ALL {
+            app.view = view;
+            let mut terminal = Terminal::new(TestBackend::new(80, 6)).expect("terminal");
+            terminal
+                .draw(|frame| ui::draw(frame, &mut app))
+                .expect("draw");
+            let text = screen(&terminal);
+            let quit_word = match lang {
+                Lang::En => "q quit",
+                Lang::Es => "q salir",
+            };
+            assert!(
+                text.contains(quit_word),
+                "footer truncated on {lang:?}/{view:?}:\n{text}"
+            );
+        }
+    }
 }

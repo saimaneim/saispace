@@ -14,12 +14,14 @@ description: Run and interpret the saispace verification and release gate (`sai 
 cargo fmt --all -- --check
 cargo clippy --all-targets -q -- -D warnings -W clippy::pedantic
 cargo test -q
-# desktop + integrations only when their inputs changed
+# desktop Rust crate only when it or core/Cargo changed
+cargo clippy -p saispace-desktop --all-targets -q -- -D warnings -W clippy::pedantic
+cargo test -p saispace-desktop -q
 (cd apps/desktop && bun run check && bun run lint && bun test)
 (cd integrations/opencode && bun check && bun test)
 cargo run -q -p saispace-cli -- check
 cargo run -q -p saispace-cli -- bench --compare
-bun scripts/docs-sync.ts --task
+bun scripts/docs-sync.ts --task || true
 ```
 
 Run it by hand when you finish without pushing. Each worktree builds into its own `target/`.

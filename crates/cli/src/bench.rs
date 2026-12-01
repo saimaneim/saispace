@@ -17,6 +17,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 use uuid::Uuid;
 
+#[path = "bench_external.rs"]
+mod bench_external;
+
 const BENCH_VERSION: u32 = 1;
 const CONTEXT_LIMIT: i64 = 12;
 const SCALE_MEMORIES: usize = 1_000;
@@ -50,6 +53,12 @@ pub struct BenchArgs {
     pub compare: bool,
     #[arg(long, value_name = "DIR", help = "Fixtures directory to use")]
     pub fixtures: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Evaluate retrieval on a local LongMemEval-S JSON file instead of the fixtures"
+    )]
+    pub external_longmemeval: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1222,6 +1231,14 @@ fn execute_with_paths(
 
 pub fn run(args: &BenchArgs) -> CliResult<ExitCode> {
     let cwd = std::env::current_dir()?;
+    if let Some(external) = &args.external_longmemeval {
+        let path = if external.is_absolute() {
+            external.clone()
+        } else {
+            cwd.join(external)
+        };
+        return bench_external::run(&path, args.json);
+    }
     let root = find_root(&cwd);
     let fixtures_dir = match &args.fixtures {
         Some(dir) if dir.is_absolute() => dir.clone(),
@@ -1432,6 +1449,7 @@ mod tests {
             record: false,
             compare: true,
             fixtures: None,
+            external_longmemeval: None,
         };
         assert_eq!(
             apply_history_and_compare(&no_hist, &report, &history).expect("no hist"),
@@ -1443,6 +1461,7 @@ mod tests {
             record: true,
             compare: false,
             fixtures: None,
+            external_longmemeval: None,
         };
         assert_eq!(
             apply_history_and_compare(&record, &report, &history).expect("record"),

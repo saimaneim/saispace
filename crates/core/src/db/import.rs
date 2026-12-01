@@ -71,6 +71,8 @@ pub(crate) struct Candidate {
     /// `None` when the source has no usable date: such a row never replaces one
     /// already in saispace.
     pub(crate) updated_at: Option<DateTime<Utc>>,
+    /// Recall triggers set after the memory is stored (error signatures).
+    pub(crate) triggers: Vec<String>,
 }
 
 pub(crate) fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
@@ -218,6 +220,7 @@ fn observation_candidate(row: Observation) -> Candidate {
         topic_key,
         created_at: parse_optional_time(row.created_at.as_deref()),
         updated_at,
+        triggers: Vec::new(),
     }
 }
 
@@ -240,6 +243,7 @@ fn session_candidate(row: Session) -> Candidate {
         topic_key: format!("engram-session-{}", row.id),
         created_at: started,
         updated_at,
+        triggers: Vec::new(),
     }
 }
 
@@ -496,7 +500,13 @@ impl Db {
                 .save_memory_if_newer(input, candidate.updated_at, candidate.created_at)
                 .await
             {
-                Ok(Some(_)) => {}
+                Ok(Some(memory)) => {
+                    if !candidate.triggers.is_empty() {
+                        let _ = self
+                            .set_memory_triggers(memory.id, &candidate.triggers)
+                            .await;
+                    }
+                }
                 Ok(None) => {
                     report.skipped.push(format!(
                         "{}: edited later in saispace, kept",

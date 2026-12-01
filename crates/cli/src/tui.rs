@@ -16,17 +16,21 @@ pub struct TuiArgs {
 }
 
 impl TuiArgs {
-    fn language(&self) -> CliResult<Lang> {
-        let raw = self
-            .lang
-            .clone()
-            .or_else(|| std::env::var("SAISPACE_LANG").ok());
-        match raw.as_deref() {
-            None => Ok(Lang::En),
-            Some(value) => Lang::parse(value).ok_or_else(|| {
+    fn language_with_env(&self, env_lang: Option<&str>) -> CliResult<Lang> {
+        if let Some(value) = self.lang.as_deref() {
+            return Lang::parse(value).ok_or_else(|| {
                 CliError::Usage(format!("unknown language {value:?}; use en or es"))
-            }),
+            });
         }
+        Ok(env_lang
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .and_then(Lang::parse)
+            .unwrap_or(Lang::En))
+    }
+
+    fn language(&self) -> CliResult<Lang> {
+        self.language_with_env(std::env::var("SAISPACE_LANG").ok().as_deref())
     }
 }
 
@@ -48,4 +52,31 @@ pub fn run(args: &TuiArgs) -> CliResult<()> {
         lang,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_lang_errors_when_unknown_while_env_falls_back() {
+        let ok_flag = TuiArgs {
+            lang: Some("es".into()),
+        };
+        assert_eq!(ok_flag.language_with_env(Some("fr")).unwrap(), Lang::Es);
+
+        let bad_flag = TuiArgs {
+            lang: Some("fr".into()),
+        };
+        assert!(bad_flag.language_with_env(None).is_err());
+
+        let none = TuiArgs { lang: None };
+        assert_eq!(none.language_with_env(None).unwrap(), Lang::En);
+        assert_eq!(none.language_with_env(Some("")).unwrap(), Lang::En);
+        assert_eq!(
+            none.language_with_env(Some("es_ES.UTF-8")).unwrap(),
+            Lang::Es
+        );
+        assert_eq!(none.language_with_env(Some("unknown")).unwrap(), Lang::En);
+    }
 }

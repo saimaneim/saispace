@@ -11,6 +11,7 @@ macro_rules! out {
 }
 
 mod bench;
+mod demo;
 mod doctor;
 mod init;
 mod kpi;
@@ -109,6 +110,8 @@ enum Command {
     Setup(setup::SetupCommand),
     #[command(about = "Measure memory quality and efficiency on deterministic fixtures")]
     Bench(bench::BenchArgs),
+    #[command(about = "Try saispace on a throwaway database: search, error recall and checks")]
+    Demo(demo::DemoArgs),
     #[command(about = "Show the daily memory and learning KPIs")]
     Kpi(kpi::KpiArgs),
     #[command(
@@ -130,6 +133,10 @@ enum ImportCommand {
         about = "Import claude-mem observations and session summaries (same as `sai memory import-claude-mem`)"
     )]
     ClaudeMem(memory::ClaudeMemImportArgs),
+    #[command(
+        about = "Import corrections, resolved errors and summaries from Claude Code transcripts (same as `sai memory import-claude-code`)"
+    )]
+    ClaudeCode(memory::ClaudeCodeImportArgs),
 }
 
 #[derive(Subcommand)]
@@ -158,11 +165,15 @@ fn main() -> ExitCode {
         Command::Import(ImportCommand::ClaudeMem(args)) => {
             memory::run(memory::MemoryCommand::ImportClaudeMem(args)).map(|()| ExitCode::SUCCESS)
         }
+        Command::Import(ImportCommand::ClaudeCode(args)) => {
+            memory::run(memory::MemoryCommand::ImportClaudeCode(args)).map(|()| ExitCode::SUCCESS)
+        }
         Command::Plan { command } => plan::run(command.as_ref()).map(|()| ExitCode::SUCCESS),
         Command::Secret(cmd) => secret::run(cmd),
         Command::Skills(SkillsCommand::Sync(args)) => skills::run(&args),
         Command::Setup(cmd) => setup::run(&cmd),
         Command::Bench(args) => bench::run(&args),
+        Command::Demo(args) => demo::run(&args).map(|()| ExitCode::SUCCESS),
         Command::Kpi(args) => kpi::run(&args).map(|()| ExitCode::SUCCESS),
         Command::Tui(args) => tui::run(&args).map(|()| ExitCode::SUCCESS),
     };

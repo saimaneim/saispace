@@ -15,13 +15,19 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// Parses `en` or `es` (case-insensitive, with a few common aliases).
+    /// Parses `en` or `es` (case-insensitive, including locale prefixes like `es_ES.UTF-8`).
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_lowercase().as_str() {
+        let normalized = value.trim().to_lowercase();
+        let primary = normalized.split(['_', '-', '.']).next().unwrap_or("");
+        match normalized.as_str() {
             "en" | "english" | "eng" => Some(Self::En),
             "es" | "spanish" | "espanol" | "español" => Some(Self::Es),
-            _ => None,
+            _ => match primary {
+                "en" => Some(Self::En),
+                "es" => Some(Self::Es),
+                _ => None,
+            },
         }
     }
 
@@ -164,6 +170,7 @@ pub struct StatusInfo {
     pub never_used: i64,
     pub conflicts: Vec<PendingConflict>,
     pub kpis: Vec<KpiValue>,
+    pub kpis_all_projects: bool,
     pub tech_rules: Vec<saispace_core::TechRule>,
 }
 
@@ -271,23 +278,28 @@ impl App {
         self.projects = projects;
     }
 
-    /// Switches project and clears everything that belonged to the old one.
-    pub fn set_project(&mut self, project: Option<Project>) {
-        self.project = project;
+    /// Clears views that depend on the active project or global scope.
+    fn clear_scope_views(&mut self) {
         self.memories.clear();
         self.selected = 0;
         self.list_offset = 0;
         self.detail = None;
         self.detail_scroll = 0;
-        self.plan = None;
-        self.plan_scroll = 0;
-        self.history = None;
-        self.history_scroll = 0;
         self.status = None;
         self.status_scroll = 0;
         if self.view == View::Detail {
             self.view = View::Memories;
         }
+    }
+
+    /// Switches project and clears everything that belonged to the old one.
+    pub fn set_project(&mut self, project: Option<Project>) {
+        self.project = project;
+        self.clear_scope_views();
+        self.plan = None;
+        self.plan_scroll = 0;
+        self.history = None;
+        self.history_scroll = 0;
     }
 
     pub fn notify(&mut self, notice: Notice) {
@@ -412,6 +424,7 @@ impl App {
             }
             KeyCode::Char('g') => {
                 self.global = !self.global;
+                self.clear_scope_views();
                 return self.refresh_effects();
             }
             KeyCode::Char('p') => return vec![Effect::NextProject],

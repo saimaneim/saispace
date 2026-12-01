@@ -244,6 +244,15 @@ async fn context_auto_snapshots_and_kpi_reports_deltas() {
         .expect("lesson_conversion_7d");
     assert_eq!(conv_row["value"], 0.0);
 
+    let trig_row = metrics
+        .iter()
+        .find(|m| m["name"] == "trigger_coverage")
+        .expect("trigger_coverage");
+    assert!(
+        trig_row["value"].is_null(),
+        "empty lesson denominator stays null instead of false 0: {trig_row}"
+    );
+
     let text_out = sb.sai(&repo, &["kpi", "--global"], None);
     assert!(text_out.status.success());
     let text = String::from_utf8_lossy(&text_out.stdout);
@@ -317,6 +326,46 @@ async fn kpi_reports_preferences_orphans_trigger_coverage_and_plan_tasks() {
     )
     .await
     .expect("orphan decision");
+    let archived_target = save(
+        saispace_core::models::MemoryKind::Decision,
+        "Archived target",
+    )
+    .await
+    .expect("archived target");
+    let linked_only_to_archived = save(
+        saispace_core::models::MemoryKind::Decision,
+        "Orphan linked to archived",
+    )
+    .await
+    .expect("linked to archived");
+    db.link_memories(
+        linked_only_to_archived.id,
+        archived_target.id,
+        saispace_core::models::MemoryRelation::Related,
+    )
+    .await
+    .expect("link to archived");
+    sqlx::query("UPDATE memories SET superseded_by = ?1 WHERE id = ?2")
+        .bind(linked_only_to_archived.id)
+        .bind(archived_target.id)
+        .execute(db.pool())
+        .await
+        .expect("archive target");
+
+    let archived_goal = db
+        .create_goal_with_tasks(
+            project.id,
+            "Archived goal".into(),
+            None,
+            &["Ignored archived goal task".to_string()],
+        )
+        .await
+        .expect("archived goal");
+    sqlx::query("UPDATE goals SET status = 'archived' WHERE id = ?1")
+        .bind(archived_goal.goal.id)
+        .execute(db.pool())
+        .await
+        .expect("archive goal");
 
     let open = db
         .create_task(saispace_core::models::CreateTaskInput {
@@ -393,7 +442,7 @@ async fn kpi_reports_preferences_orphans_trigger_coverage_and_plan_tasks() {
         "Active preferences"
     );
     assert_eq!(value("preferences_active"), 1.0);
-    assert_eq!(value("orphan_memories"), 1.0);
+    assert_eq!(value("orphan_memories"), 2.0);
     assert!((value("trigger_coverage") - 0.5).abs() < 1e-9);
     assert_eq!(value("open_tasks"), 1.0);
     assert_eq!(value("tasks_completed_7d"), 1.0);
