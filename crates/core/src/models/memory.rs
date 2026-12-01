@@ -62,6 +62,8 @@ pub struct Memory {
     pub use_count: i64,
     /// Set when the memory was consolidated into another one.
     pub superseded_by: Option<Uuid>,
+    /// When [`Self::superseded_by`] was applied; kept for audit.
+    pub superseded_at: Option<DateTime<Utc>>,
     #[serde(default)]
     #[sqlx(default)]
     pub scope: Visibility,

@@ -9,7 +9,7 @@ use crate::models::{
     ConsolidateInput, LinkDirection, Memory, MemoryKind, MemoryLink, MemoryRelation, Visibility,
 };
 use crate::topic_key::normalize_topic_key;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -314,14 +314,40 @@ impl Db {
             if id == newest.id {
                 continue;
             }
-            archived += sqlx::query("UPDATE memories SET superseded_by = ?1 WHERE id = ?2")
-                .bind(newest.id)
-                .bind(id)
-                .execute(&self.pool)
-                .await?
-                .rows_affected();
+            archived += sqlx::query(
+                "UPDATE memories SET superseded_by = ?1, superseded_at = ?3 \
+                 WHERE id = ?2 AND superseded_by IS NULL",
+            )
+            .bind(newest.id)
+            .bind(id)
+            .bind(Utc::now())
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         }
         Ok(archived)
+    }
+
+    /// Points `others` at `target` inside an open transaction, freeing their
+    /// topic keys so the survivor can take one over.
+    async fn archive_into(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        target: Uuid,
+        others: &[&Memory],
+        now: DateTime<Utc>,
+    ) -> CoreResult<()> {
+        for other in others {
+            sqlx::query(
+                "UPDATE memories SET superseded_by = ?1, superseded_at = ?2, topic_key = '' \
+             WHERE id = ?3",
+            )
+            .bind(target)
+            .bind(now)
+            .bind(other.id)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
     }
 
     /// Merges several memories into one. The survivor (the one with a
@@ -402,14 +428,7 @@ impl Db {
         let now = Utc::now();
 
         let mut tx = self.pool.begin().await?;
-        for other in &others {
-            // Free the topic key first: the survivor may take it over.
-            sqlx::query("UPDATE memories SET superseded_by = ?1, topic_key = '' WHERE id = ?2")
-                .bind(target.id)
-                .bind(other.id)
-                .execute(&mut *tx)
-                .await?;
-        }
+        Self::archive_into(&mut tx, target.id, &others, now).await?;
         sqlx::query(
             r"
             UPDATE memories

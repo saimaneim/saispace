@@ -13,6 +13,7 @@ import {
   type LucideIcon,
   Pencil,
   Save,
+  Settings2,
   Scale,
   Search,
   ShieldCheck,
@@ -128,6 +129,7 @@ interface CategorizedContext {
   skills: SkillSubgroup[];
   rules: ContextFile[];
   checks: ContextFile[];
+  config: ContextFile[];
   others: ContextFile[];
 }
 
@@ -135,6 +137,7 @@ function categorizeContextFiles(files: ContextFile[]): CategorizedContext {
   const guidelines: ContextFile[] = [];
   const rules: ContextFile[] = [];
   const checks: ContextFile[] = [];
+  const config: ContextFile[] = [];
   const others: ContextFile[] = [];
   const skillsMap = new Map<string, SkillSubgroup>();
 
@@ -177,6 +180,13 @@ function categorizeContextFiles(files: ContextFile[]): CategorizedContext {
       continue;
     }
 
+    // saispace's own configuration (.agents/docs-map.toml, skills-lock.json…)
+    // is not context the agent reads, so it gets its own group.
+    if (parts.includes(".agents") && parts.length > 1) {
+      config.push(file);
+      continue;
+    }
+
     others.push(file);
   }
 
@@ -203,7 +213,7 @@ function categorizeContextFiles(files: ContextFile[]): CategorizedContext {
   checks.sort((a, b) => a.path.localeCompare(b.path));
   others.sort((a, b) => a.path.localeCompare(b.path));
 
-  return { guidelines, skills, rules, checks, others };
+  return { guidelines, skills, rules, checks, config, others };
 }
 
 const minimalAgentsTemplate = () =>
@@ -411,6 +421,7 @@ export function ContextTab({ project }: ContextTabProps) {
     const guidelines = rawCategorized.guidelines.filter(filterFile);
     const rules = rawCategorized.rules.filter(filterFile);
     const checks = rawCategorized.checks.filter(filterFile);
+    const config = rawCategorized.config.filter(filterFile);
     const others = rawCategorized.others.filter(filterFile);
 
     const skills: SkillSubgroup[] = [];
@@ -427,7 +438,7 @@ export function ContextTab({ project }: ContextTabProps) {
       }
     }
 
-    return { guidelines, skills, rules, checks, others };
+    return { guidelines, skills, rules, checks, config, others };
   }, [rawCategorized, query]);
 
   const toggleCategory = (key: string) => {
@@ -610,6 +621,20 @@ export function ContextTab({ project }: ContextTabProps) {
             >
               <div className="mt-0.5 space-y-0.5 pl-3">
                 {categorized.checks.map((f) => renderFileButton(f, FileText))}
+              </div>
+            </CategorySection>
+          )}
+
+          {categorized.config.length > 0 && (
+            <CategorySection
+              icon={Settings2}
+              label={t("Config")}
+              count={categorized.config.length}
+              open={isCategoryOpen("config")}
+              onToggle={() => toggleCategory("config")}
+            >
+              <div className="mt-0.5 space-y-0.5 pl-3">
+                {categorized.config.map((f) => renderFileButton(f, FileText))}
               </div>
             </CategorySection>
           )}

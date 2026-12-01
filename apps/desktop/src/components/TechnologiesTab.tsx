@@ -17,6 +17,7 @@ const ECOSYSTEM_LABELS: Record<Technology["ecosystem"], string> = {
   npm: t("JavaScript and TypeScript"),
   pypi: "Python",
   go: "Go",
+  tool: t("Tools"),
 };
 
 const SCOPE_FAMILY: Record<string, string> = {
@@ -58,12 +59,20 @@ const FAMILY_LABELS: Record<string, string> = {
   hugeicons: "Hugeicons",
   tanstack: "TanStack",
   postgres: "PostgreSQL",
+  "@aws-sdk": "AWS SDK",
   "@types": t("Types"),
   typescript: "TypeScript",
   fonts: t("Fonts"),
 };
 
-const ECOSYSTEM_ORDER: Technology["ecosystem"][] = ["runtime", "npm", "cargo", "pypi", "go"];
+const ECOSYSTEM_ORDER: Technology["ecosystem"][] = [
+  "runtime",
+  "npm",
+  "cargo",
+  "pypi",
+  "go",
+  "tool",
+];
 
 interface Family {
   key: string;
@@ -120,20 +129,30 @@ function TechRow({
   nested?: boolean;
   onError: (message: string) => void;
 }) {
+  const linked = tech.docs_url.length > 0;
+  const Row = linked ? "button" : "div";
   return (
-    <button
-      type="button"
-      onClick={() => api.openUrl(tech.docs_url).catch((e) => onError(formatError(e)))}
-      title={t("Open the documentation of {name} {version}", {
-        name: tech.name,
-        version: tech.version,
-      })}
+    <Row
+      {...(linked ? { type: "button" as const } : {})}
+      onClick={
+        linked ? () => api.openUrl(tech.docs_url).catch((e) => onError(formatError(e))) : undefined
+      }
+      title={
+        linked
+          ? t("Open the documentation of {name} {version}", {
+              name: tech.name,
+              version: tech.version,
+            })
+          : tech.source
+      }
       className={cn(
-        "group hover:bg-obsidian focus-visible:ring-accent/40 flex w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
+        "group flex w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left transition-colors duration-[120ms]",
+        linked &&
+          "hover:bg-obsidian focus-visible:ring-accent/40 focus:outline-none focus-visible:ring-2",
         nested ? "h-8 pl-3.5" : "h-10",
       )}
     >
-      {!nested && <TechIcon name={tech.name} className="h-5 w-5" />}
+      {!nested && <TechIcon name={tech.name} className="h-6 w-6" />}
       <span
         className={cn(
           "min-w-0 flex-1 truncate",
@@ -143,10 +162,14 @@ function TechRow({
         {tech.name}
       </span>
       <span className="flex flex-shrink-0 items-center gap-1.5">
-        <span className="text-fog font-mono text-xs tabular-nums">{tech.version}</span>
-        <ExternalLink className="text-fog h-3.5 w-3.5 opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 group-focus-visible:opacity-100" />
+        {tech.version && (
+          <span className="text-fog font-mono text-xs tabular-nums">{tech.version}</span>
+        )}
+        {linked && (
+          <ExternalLink className="text-fog h-3.5 w-3.5 opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 group-focus-visible:opacity-100" />
+        )}
       </span>
-    </button>
+    </Row>
   );
 }
 
@@ -270,7 +293,7 @@ export function TechnologiesTab({ project }: TechnologiesTabProps) {
                 ) : (
                   <li key={family.key} className="break-inside-avoid pb-1">
                     <div className="flex h-10 min-w-0 items-center gap-2.5 px-2.5">
-                      <TechIcon name={family.icon} className="h-5 w-5" />
+                      <TechIcon name={family.icon} className="h-6 w-6" />
                       <span className="text-paper flex-1 truncate text-sm">{family.label}</span>
                       <span className="text-fog text-xs tabular-nums">{family.members.length}</span>
                     </div>
@@ -289,7 +312,7 @@ export function TechnologiesTab({ project }: TechnologiesTabProps) {
         ))}
 
         {isLoaded && syncCount > 0 && grouped.length === 0 && !query && (
-          <div className="text-fog py-16 text-center text-sm">{t("No dependencies detected")}</div>
+          <div className="text-fog py-16 text-center text-sm">{t("Nothing detected here")}</div>
         )}
 
         {query && grouped.length === 0 && (

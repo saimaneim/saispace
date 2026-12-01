@@ -132,7 +132,7 @@ export interface Technology {
   project_id: string;
   name: string;
   version: string;
-  ecosystem: "runtime" | "npm" | "cargo" | "pypi" | "go";
+  ecosystem: "runtime" | "npm" | "cargo" | "pypi" | "go" | "tool";
   source: string;
   docs_url: string;
   detected_at: string;

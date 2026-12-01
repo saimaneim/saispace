@@ -246,13 +246,22 @@ function ItemRow({ item }: { item: TimelineItem }) {
       <span title={item.title} className="text-bone min-w-0 flex-1 truncate text-sm">
         {item.title}
       </span>
+      {/* Commit titles already start with their type; these do not. */}
+      {(item.kind === "memory" || item.kind === "task_completed") && (
+        <span
+          className="bg-obsidian text-fog flex h-5 flex-shrink-0 items-center rounded px-1.5 text-[11px]"
+          title={label}
+        >
+          {label}
+        </span>
+      )}
       {item.goal && <GoalChip title={item.goal} />}
       {item.pr !== null && (
         <span className="text-ash flex-shrink-0 font-mono text-xs tabular-nums">#{item.pr}</span>
       )}
       <time
         dateTime={item.at}
-        className="text-ash w-10 flex-shrink-0 text-right text-xs tabular-nums"
+        className="text-ash w-12 flex-shrink-0 text-right text-xs tabular-nums"
       >
         {timeOf(item.at)}
       </time>
@@ -342,11 +351,12 @@ export function HistoryTab({ project, refreshKey, onError }: HistoryTabProps) {
               aria-pressed={filter === id}
               onClick={() => setFilter(id)}
               className={cn(
-                "focus-visible:ring-accent/40 flex h-7 w-8 items-center justify-center rounded-md transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
+                "focus-visible:ring-accent/40 flex h-7 items-center gap-1.5 rounded-md px-2.5 transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
                 filter === id ? "bg-elevated text-paper" : "text-fog hover:text-mist",
               )}
             >
-              <Icon className="h-4 w-4" />
+              <Icon className="h-3.5 w-3.5" />
+              <span className="text-xs">{label}</span>
             </button>
           ))}
         </fieldset>
@@ -375,9 +385,13 @@ export function HistoryTab({ project, refreshKey, onError }: HistoryTabProps) {
             const label = dayLabel(day.date, today);
             return (
               <section key={day.date} aria-label={label} className="min-w-0">
-                <h3 className="bg-void text-fog sticky top-0 z-20 flex h-8 items-center gap-2 text-xs font-semibold">
-                  <time dateTime={day.date}>{label}</time>
-                  <span className="text-ash font-normal tabular-nums">{day.items.length}</span>
+                <h3 className="bg-void/95 sticky top-0 z-20 flex h-9 items-center gap-2 backdrop-blur">
+                  <time dateTime={day.date} className="text-paper text-xs font-semibold">
+                    {label}
+                  </time>
+                  <span className="bg-carbon text-fog flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-normal tabular-nums">
+                    {day.items.length}
+                  </span>
                 </h3>
                 <ol className="before:bg-obsidian relative min-w-0 before:absolute before:top-3 before:bottom-3 before:left-[13px] before:w-0.5 before:rounded-full">
                   {day.items.map((item, index) =>

@@ -154,7 +154,7 @@ impl Db {
         let sql = format!(
             "SELECT {MEMORY_COLUMNS} FROM memories WHERE id IN ({placeholders}) ORDER BY updated_at DESC"
         );
-        let mut query = sqlx::query_as::<_, Memory>(&sql);
+        let mut query = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()));
         for id in &ids {
             query = query.bind(*id);
         }

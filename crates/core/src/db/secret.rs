@@ -151,7 +151,7 @@ impl Db {
         let sql = format!(
             "SELECT {GRANT_COLUMNS} FROM secret_grants g JOIN secrets s ON s.id = g.secret_id WHERE g.secret_id = ?1 AND g.agent = ?2"
         );
-        let grant = sqlx::query_as::<_, SecretGrant>(&sql)
+        let grant = sqlx::query_as::<_, SecretGrant>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(secret_id)
             .bind(agent)
             .fetch_one(&self.pool)
@@ -166,7 +166,7 @@ impl Db {
         let sql = format!(
             "SELECT {GRANT_COLUMNS} FROM secret_grants g JOIN secrets s ON s.id = g.secret_id ORDER BY g.status = 'pending' DESC, g.created_at DESC"
         );
-        let items = sqlx::query_as::<_, SecretGrant>(&sql)
+        let items = sqlx::query_as::<_, SecretGrant>(sqlx::AssertSqlSafe(sql.as_str()))
             .fetch_all(&self.pool)
             .await?;
         Ok(items)

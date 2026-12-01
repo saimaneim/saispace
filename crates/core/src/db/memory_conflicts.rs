@@ -517,13 +517,14 @@ impl Db {
         // pair in opposite directions must not archive both.
         let archived = sqlx::query(
             r"
-            UPDATE memories SET superseded_by = ?1, topic_key = ''
+            UPDATE memories SET superseded_by = ?1, superseded_at = ?3, topic_key = ''
             WHERE id = ?2 AND superseded_by IS NULL
               AND EXISTS (SELECT 1 FROM memories k WHERE k.id = ?1 AND k.superseded_by IS NULL)
             ",
         )
         .bind(keep)
         .bind(drop)
+        .bind(Utc::now())
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -578,6 +579,7 @@ mod tests {
             last_used_at: None,
             use_count: 0,
             superseded_by: None,
+            superseded_at: None,
             scope: Visibility::default(),
         }
     }

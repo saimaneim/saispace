@@ -66,7 +66,9 @@ impl Vault {
                 key_path.display()
             )));
         }
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&bytes));
+        let key = Key::try_from(bytes.as_slice())
+            .map_err(|_| CoreError::Vault(format!("key must be {KEY_LEN} bytes")))?;
+        let cipher = ChaCha20Poly1305::new(&key);
         Ok(Self { cipher })
     }
 
@@ -74,18 +76,20 @@ impl Vault {
     ///
     /// Returns an error if random bytes cannot be generated or encryption fails.
     pub fn seal(&self, name: &str, plaintext: &[u8]) -> CoreResult<(Vec<u8>, Vec<u8>)> {
-        let nonce = random_bytes::<NONCE_LEN>()?;
+        let raw = random_bytes::<NONCE_LEN>()?;
+        let nonce = Nonce::try_from(raw.as_slice())
+            .map_err(|_| CoreError::Vault("corrupt nonce".to_string()))?;
         let ciphertext = self
             .cipher
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &nonce,
                 Payload {
                     msg: plaintext,
                     aad: name.as_bytes(),
                 },
             )
             .map_err(|e| vault_error("encrypt", e))?;
-        Ok((nonce.to_vec(), ciphertext))
+        Ok((raw.to_vec(), ciphertext))
     }
 
     /// # Errors
@@ -95,9 +99,11 @@ impl Vault {
         if nonce.len() != NONCE_LEN {
             return Err(CoreError::Vault("corrupt nonce".to_string()));
         }
+        let nonce =
+            Nonce::try_from(nonce).map_err(|_| CoreError::Vault("corrupt nonce".to_string()))?;
         self.cipher
             .decrypt(
-                Nonce::from_slice(nonce),
+                &nonce,
                 Payload {
                     msg: ciphertext,
                     aad: name.as_bytes(),

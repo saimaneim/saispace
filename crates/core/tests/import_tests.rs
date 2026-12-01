@@ -212,7 +212,10 @@ async fn engram_exec(engram: &Path, sql: &str) {
         .connect_with(SqliteConnectOptions::new().filename(engram))
         .await
         .unwrap();
-    sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+        .execute(&pool)
+        .await
+        .unwrap();
     pool.close().await;
 }
 

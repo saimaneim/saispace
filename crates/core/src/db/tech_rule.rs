@@ -35,7 +35,7 @@ impl Db {
             RETURNING {RULE_COLUMNS}
             "
         );
-        let saved = sqlx::query_as::<_, TechRule>(&sql)
+        let saved = sqlx::query_as::<_, TechRule>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::now_v7())
             .bind(technology)
             .bind(version_req)
@@ -59,7 +59,7 @@ impl Db {
             ORDER BY technology, version_req
             "
         );
-        let rules = sqlx::query_as::<_, TechRule>(&sql)
+        let rules = sqlx::query_as::<_, TechRule>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(filter)
             .fetch_all(&self.pool)
             .await?;

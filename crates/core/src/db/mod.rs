@@ -159,7 +159,7 @@ impl Db {
         }
         // The table name is a code literal, never user input.
         let sql = format!("SELECT id FROM {table} WHERE lower(hex(id)) LIKE '%' || ?1 LIMIT 3");
-        let ids: Vec<Uuid> = sqlx::query_scalar(&sql)
+        let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(hex.to_ascii_lowercase())
             .fetch_all(&self.pool)
             .await?;

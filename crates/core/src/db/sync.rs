@@ -198,11 +198,13 @@ impl Db {
                AND id NOT IN (SELECT memory_id FROM memory_expiry WHERE expires_at <= ?2)
              ORDER BY id"
         );
-        Ok(sqlx::query_as::<_, Memory>(&sql)
-            .bind(project_id)
-            .bind(Utc::now())
-            .fetch_all(self.pool())
-            .await?)
+        Ok(
+            sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(project_id)
+                .bind(Utc::now())
+                .fetch_all(self.pool())
+                .await?,
+        )
     }
 
     /// Writes the project's shareable knowledge under `dir`.
@@ -303,10 +305,12 @@ impl Db {
                 m.superseded_by.and_then(|s| local_ids.get(&s)),
             ) {
                 sqlx::query(
-                    "UPDATE memories SET superseded_by = ?2 WHERE id = ?1 AND superseded_by IS NULL",
+                    "UPDATE memories SET superseded_by = ?2, superseded_at = ?3 \
+                     WHERE id = ?1 AND superseded_by IS NULL",
                 )
                 .bind(id)
                 .bind(target)
+                .bind(m.updated_at)
                 .execute(self.pool())
                 .await?;
             }

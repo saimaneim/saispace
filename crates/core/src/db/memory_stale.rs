@@ -79,7 +79,7 @@ impl Db {
             ORDER BY MAX(updated_at, COALESCE(last_used_at, '')) ASC, id ASC
             "
         );
-        let items = sqlx::query_as::<_, Memory>(&sql)
+        let items = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(mode)
             .bind(project_id)
             .bind(cutoff)
@@ -115,7 +115,7 @@ impl Db {
             ORDER BY updated_at DESC, created_at DESC, id DESC
             "
         );
-        let summaries = sqlx::query_as::<_, Memory>(&sql)
+        let summaries = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(mode)
             .bind(project_id)
             .fetch_all(&self.pool)

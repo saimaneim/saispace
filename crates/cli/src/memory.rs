@@ -46,6 +46,11 @@ pub enum MemoryCommand {
         until: Option<String>,
         #[arg(help = "Personal note: never shared by `sai sync export`", long)]
         personal: bool,
+        #[arg(
+            help = "Memory this one replaces: it stays for audit but leaves search and context",
+            long
+        )]
+        supersedes: Option<String>,
     },
     #[command(about = "List recent project and global memories")]
     List {
@@ -58,6 +63,8 @@ pub enum MemoryCommand {
         all: bool,
         #[arg(help = "Maximum memories to show", long, default_value_t = 50)]
         limit: i64,
+        #[arg(help = "Include memories replaced by a newer one", long)]
+        include_superseded: bool,
         #[arg(help = "JSON output", long)]
         json: bool,
     },
@@ -108,6 +115,8 @@ pub enum MemoryCommand {
         all: bool,
         #[arg(help = "Maximum results", long, default_value_t = 10)]
         limit: i64,
+        #[arg(help = "Include memories replaced by a newer one", long)]
+        include_superseded: bool,
         #[arg(help = "JSON output", long)]
         json: bool,
     },
@@ -340,11 +349,13 @@ const STDIN_MAX_BYTES: u64 = 64 * 1024;
 struct HookInput {
     source: Option<String>,
     cwd: Option<PathBuf>,
+    /// Each agent reads the index in its own shape (plain text, JSON envelope).
+    dialect: crate::nudge::Dialect,
 }
 
-/// Reads the Claude Code hook JSON from stdin. Claude Code runs
-/// `sai memory context` on `SessionStart` (including after compaction) and
-/// always closes stdin once the hook payload is written, so reading never
+/// Reads the agent hook JSON from stdin. Claude Code and Cursor run
+/// `sai memory context` on session start (including after compaction) and
+/// always close stdin once the hook payload is written, so reading never
 /// blocks. When stdin is a TTY (an interactive shell) we skip it entirely, so
 /// the command never hangs waiting for input that won't come. A missing,
 /// empty or non-JSON payload is ignored silently.
@@ -367,22 +378,48 @@ fn read_hook_input() -> Option<HookInput> {
         .get("source")
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
+    // Cursor names the project with its first workspace folder, Antigravity
+    // with `workspacePaths`.
     let cwd = value
         .get("cwd")
         .and_then(serde_json::Value::as_str)
+        .or_else(|| first_path(&value, "workspace_roots"))
+        .or_else(|| first_path(&value, "workspacePaths"))
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
-    Some(HookInput { source, cwd })
+    let dialect = crate::nudge::dialect_from_env().unwrap_or_else(|| {
+        if value.get("cursor_version").is_some() || value.get("conversation_id").is_some() {
+            crate::nudge::Dialect::Cursor
+        } else if value.get("conversationId").is_some() {
+            crate::nudge::Dialect::Antigravity
+        } else {
+            crate::nudge::Dialect::Claude
+        }
+    });
+    Some(HookInput {
+        source,
+        cwd,
+        dialect,
+    })
+}
+
+fn first_path<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .and_then(|paths| paths.first())
+        .and_then(serde_json::Value::as_str)
 }
 
 fn print_memory_line(m: &Memory) {
     let scope = m.project_name.as_deref().unwrap_or("global");
     crate::out!(
-        "{}  {}  [{:?}] {}  ({scope})",
-        short_id(m.id),
-        m.updated_at.format("%Y-%m-%d"),
-        m.kind,
-        m.title
+        "{}  {}  {} {}  {}",
+        crate::style::cyan(short_id(m.id)),
+        crate::style::dim(m.updated_at.format("%Y-%m-%d")),
+        crate::style::dim(format!("[{:?}]", m.kind)),
+        crate::style::bold(&m.title),
+        crate::style::dim(format!("({scope})"))
     );
 }
 
@@ -402,18 +439,29 @@ pub fn run(cmd: MemoryCommand) -> CliResult<()> {
     runtime()?.block_on(run_async(cmd))
 }
 
-async fn save(
-    db: &Db,
+struct SaveRequest {
     title: String,
     content: String,
-    kind: &str,
+    kind: String,
     topic: Option<String>,
     global: bool,
-    triggers: &[String],
-) -> CliResult<Uuid> {
+    triggers: Vec<String>,
+    supersedes: Option<Uuid>,
+}
+
+async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
+    let SaveRequest {
+        title,
+        content,
+        kind,
+        topic,
+        global,
+        triggers,
+        supersedes,
+    } = request;
     // Validate before saving, so a bad trigger never leaves a half-saved memory.
-    saispace_core::recall::normalize_triggers(triggers).map_err(CliError::Usage)?;
-    let kind = MemoryKind::parse(kind)
+    saispace_core::recall::normalize_triggers(&triggers).map_err(CliError::Usage)?;
+    let kind = MemoryKind::parse(&kind)
         .ok_or_else(|| CliError::Usage(format!("unknown memory kind '{kind}'")))?;
     let content = if content == "-" {
         std::io::read_to_string(std::io::stdin())?
@@ -456,8 +504,15 @@ async fn save(
     })
     .await?;
     print_memory_line(&saved);
+    // Replacing a topic updates that row, so only a different id is archived.
+    if let Some(old) = supersedes
+        && old != saved.id
+    {
+        db.supersede_memory(old, saved.id).await?;
+        crate::out!("replaced {} (kept for audit)", short_id(old));
+    }
     if !triggers.is_empty() {
-        let set = db.set_memory_triggers(saved.id, triggers).await?;
+        let set = db.set_memory_triggers(saved.id, &triggers).await?;
         crate::out!("triggers: {}", set.join(" · "));
     }
     let linked: Vec<String> = db
@@ -493,7 +548,14 @@ async fn save(
     Ok(saved.id)
 }
 
-async fn list(db: &Db, kind: Option<String>, all: bool, limit: i64, json: bool) -> CliResult<()> {
+async fn list(
+    db: &Db,
+    kind: Option<String>,
+    all: bool,
+    limit: i64,
+    include_superseded: bool,
+    json: bool,
+) -> CliResult<()> {
     let target_kind = match kind.as_deref() {
         Some(raw) => Some(
             MemoryKind::parse(raw)
@@ -508,7 +570,9 @@ async fn list(db: &Db, kind: Option<String>, all: bool, limit: i64, json: bool) 
         MemoryScope::for_project(project.as_ref().map(|p| p.id))
     };
     let fetch_limit = if target_kind.is_some() { 200 } else { limit };
-    let mut memories = db.recent_memories(scope, fetch_limit).await?;
+    let mut memories = db
+        .recent_memories_with(scope, fetch_limit, include_superseded)
+        .await?;
     if let Some(target) = target_kind {
         memories.retain(|m| m.kind == target);
         let max = usize::try_from(limit.max(0)).unwrap_or(0);
@@ -519,7 +583,7 @@ async fn list(db: &Db, kind: Option<String>, all: bool, limit: i64, json: bool) 
         return Ok(());
     }
     if memories.is_empty() {
-        crate::out!("No memories.");
+        crate::out!("{}", crate::style::dim("No memories."));
         return Ok(());
     }
     let header = if all {
@@ -553,13 +617,22 @@ async fn touch_memories_or_warn(db: &Db, ids: &[Uuid]) {
     }
 }
 
-async fn search(db: &Db, query: &str, all: bool, limit: i64, json: bool) -> CliResult<()> {
+async fn search(
+    db: &Db,
+    query: &str,
+    all: bool,
+    limit: i64,
+    include_superseded: bool,
+    json: bool,
+) -> CliResult<()> {
     let scope = if all {
         MemoryScope::All
     } else {
         MemoryScope::for_project(current_project(db, false).await?.map(|p| p.id))
     };
-    let hits = db.search_scoped(query, scope, Some(limit)).await?;
+    let hits = db
+        .search_scoped_with(query, scope, Some(limit), include_superseded)
+        .await?;
     let memory_ids: Vec<Uuid> = hits
         .iter()
         .filter(|h| h.kind == SearchKind::Memory)
@@ -578,15 +651,15 @@ async fn search(db: &Db, query: &str, all: bool, limit: i64, json: bool) -> CliR
                 h.id.to_string()
             };
             crate::out!(
-                "{:?}  {}  {}\n    {}",
-                h.kind,
-                id,
-                h.title,
-                excerpt(&h.snippet, 200)
+                "{}  {}  {}\n    {}",
+                crate::style::dim(format!("[{:?}]", h.kind)),
+                crate::style::cyan(id),
+                crate::style::bold(&h.title),
+                crate::style::dim(excerpt(&h.snippet, 200))
             );
         }
         if hits.is_empty() {
-            crate::out!("no results");
+            crate::out!("{}", crate::style::dim("no results"));
         }
     }
     Ok(())
@@ -1053,17 +1126,18 @@ async fn context(
             );
         }
         crate::out!("{}", serde_json::to_string_pretty(&value)?);
-    } else if is_compact {
-        crate::out!(
-            "{}\n{}",
-            render_compact_notice(),
-            render_context_within(project.as_ref(), &context, budget).trim_end()
-        );
     } else {
-        crate::out!(
-            "{}",
-            render_context_within(project.as_ref(), &context, budget).trim_end()
-        );
+        let index = render_context_within(project.as_ref(), &context, budget);
+        let text = if is_compact {
+            format!("{}\n{}", render_compact_notice(), index.trim_end())
+        } else {
+            index.trim_end().to_string()
+        };
+        // Each agent reads the index in its own shape; Claude is plain text.
+        let dialect = hook
+            .as_ref()
+            .map_or(crate::nudge::Dialect::Claude, |h| h.dialect);
+        crate::out!("{}", crate::nudge::context_response(dialect, &text));
     }
     let _ = std::io::stdout().flush();
 
@@ -1241,12 +1315,29 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             triggers,
             until,
             personal,
+            supersedes,
         } => {
             // Parse first so a bad date never leaves a half-saved memory.
             if let Some(raw) = &until {
                 saispace_core::db::memory_expiry::parse_until(raw, chrono::Utc::now())?;
             }
-            let id = save(&db, title, content, &kind, topic, global, &triggers).await?;
+            let supersedes = match supersedes {
+                Some(raw) => Some(db.resolve_memory_id(&raw).await?),
+                None => None,
+            };
+            let id = save(
+                &db,
+                SaveRequest {
+                    title,
+                    content,
+                    kind,
+                    topic,
+                    global,
+                    triggers,
+                    supersedes,
+                },
+            )
+            .await?;
             // Saving again on a topic without --until makes the fact durable.
             set_until(&db, id, until.as_deref()).await?;
             if personal {
@@ -1257,8 +1348,9 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             kind,
             all,
             limit,
+            include_superseded,
             json,
-        } => list(&db, kind, all, limit, json).await?,
+        } => list(&db, kind, all, limit, include_superseded, json).await?,
         MemoryCommand::Edit {
             id,
             title,
@@ -1310,8 +1402,9 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             query,
             all,
             limit,
+            include_superseded,
             json,
-        } => search(&db, &query, all, limit, json).await?,
+        } => search(&db, &query, all, limit, include_superseded, json).await?,
         MemoryCommand::Context {
             limit,
             json,

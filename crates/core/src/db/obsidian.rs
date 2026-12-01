@@ -98,7 +98,7 @@ impl Db {
                AND (?1 = 0 OR project_id IS NULL OR (?1 = 2 AND project_id = ?2))
              ORDER BY id"
         );
-        let memories: Vec<Memory> = sqlx::query_as(&sql)
+        let memories: Vec<Memory> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(mode)
             .bind(project_id)
             .fetch_all(self.pool())

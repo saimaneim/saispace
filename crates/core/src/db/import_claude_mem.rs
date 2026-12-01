@@ -126,7 +126,9 @@ async fn read_observations(
     let Some(sql) = select_all(source, "observations", &fields, skipped).await? else {
         return Ok(Vec::new());
     };
-    Ok(sqlx::query_as(&sql).fetch_all(source).await?)
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .fetch_all(source)
+        .await?)
 }
 
 async fn read_summaries(
@@ -150,7 +152,9 @@ async fn read_summaries(
     let Some(sql) = select_all(source, "session_summaries", &fields, skipped).await? else {
         return Ok(Vec::new());
     };
-    Ok(sqlx::query_as(&sql).fetch_all(source).await?)
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .fetch_all(source)
+        .await?)
 }
 
 /// A JSON array of strings as a list; any other text as itself.

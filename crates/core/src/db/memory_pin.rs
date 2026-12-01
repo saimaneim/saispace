@@ -11,7 +11,7 @@ impl Db {
     pub async fn set_memory_pinned(&self, id: Uuid, pinned: bool) -> CoreResult<Memory> {
         let sql =
             format!("UPDATE memories SET pinned = ?1 WHERE id = ?2 RETURNING {MEMORY_COLUMNS}");
-        let memory = sqlx::query_as::<_, Memory>(&sql)
+        let memory = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(pinned)
             .bind(id)
             .fetch_optional(&self.pool)
