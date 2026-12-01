@@ -631,14 +631,18 @@ impl Db {
         limit: i64,
     ) -> CoreResult<(Vec<Memory>, Vec<Memory>)> {
         // Each category gets its own bound: one shared limit let newer pinned
-        // memories push out every preference, or vice versa.
+        // memories push out every preference, or vice versa. One read
+        // transaction so the sections come from the same snapshot and a
+        // memory cannot land in two of them or in none.
         let bound = i64::try_from(CONTEXT_SPECIAL_ROWS).unwrap_or(40);
+        let mut tx = self.pool.begin().await?;
         let mut special = self
-            .scoped_context_rows(scope, "kind = 'preference'", bound)
+            .scoped_context_rows_on(&mut tx, scope, "kind = 'preference'", bound)
             .await?;
         // A preference is reported as a preference even when pinned.
         special.extend(
-            self.scoped_context_rows(
+            self.scoped_context_rows_on(
+                &mut tx,
                 scope,
                 "pinned = 1 AND kind <> 'preference' AND kind <> 'session_summary'",
                 bound,
@@ -647,16 +651,18 @@ impl Db {
         );
         // Only the newest summary is shown.
         special.extend(
-            self.scoped_context_rows(scope, "kind = 'session_summary'", 1)
+            self.scoped_context_rows_on(&mut tx, scope, "kind = 'session_summary'", 1)
                 .await?,
         );
         let recent = self
-            .scoped_context_rows(
+            .scoped_context_rows_on(
+                &mut tx,
                 scope,
                 "kind <> 'preference' AND kind <> 'session_summary' AND pinned = 0",
                 limit.clamp(1, 100) * 2,
             )
             .await?;
+        tx.rollback().await?;
         Ok((special, recent))
     }
 
@@ -664,8 +670,9 @@ impl Db {
     /// own rows and the global ones: asking for both in one OR made SQLite
     /// sort every active memory in a temp b-tree, so each half is a plain
     /// equality that uses the active-memories index and they merge here.
-    async fn scoped_context_rows(
+    async fn scoped_context_rows_on(
         &self,
+        connection: &mut sqlx::SqliteConnection,
         scope: MemoryScope,
         filter: &str,
         limit: i64,
@@ -691,7 +698,7 @@ impl Db {
             if let Some(id) = project_id {
                 query = query.bind(id);
             }
-            rows.extend(query.bind(limit).fetch_all(&self.pool).await?);
+            rows.extend(query.bind(limit).fetch_all(&mut *connection).await?);
         }
         rows.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
         rows.truncate(usize::try_from(limit).unwrap_or(0));
