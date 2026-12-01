@@ -455,16 +455,28 @@ fn sai_with_stdin(sb: &Sandbox, args: &[&str], input: &str) -> Output {
 }
 
 fn sai_with_stdin_in(sb: &Sandbox, cwd: &Path, args: &[&str], input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sai"))
-        .args(args)
+    sai_with_stdin_env(sb, cwd, args, input, &[])
+}
+
+fn sai_with_stdin_env(
+    sb: &Sandbox,
+    cwd: &Path,
+    args: &[&str],
+    input: &str,
+    env: &[(&str, &str)],
+) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sai"));
+    cmd.args(args)
         .current_dir(cwd)
         .env("SAISPACE_DB_PATH", sb.root.join("db/saispace.db"))
         .env("SAISPACE_AGENT_NAME", "cli-test")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn sai");
+        .stderr(std::process::Stdio::piped());
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let mut child = cmd.spawn().expect("spawn sai");
     std::io::Write::write_all(&mut child.stdin.take().expect("stdin"), input.as_bytes())
         .expect("write stdin");
     child.wait_with_output().expect("wait sai")
@@ -1035,6 +1047,114 @@ fn memory_context_cwd_from_json_selects_project() {
     assert!(!txt.contains("# Global memory"), "{txt}");
 }
 
+#[test]
+fn memory_context_answers_cursor_with_additional_context() {
+    let sb = Sandbox::new("ctx-cursor");
+    let repo = sb.repo();
+    let saved = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Titulo cursor",
+            "--content",
+            "Contenido",
+            "--kind",
+            "note",
+        ],
+    );
+    assert!(saved.status.success());
+
+    let input = format!(
+        r#"{{"hook_event_name":"sessionStart","conversation_id":"conv-1","cursor_version":"2.4.1","workspace_roots":["{}"]}}"#,
+        repo.display()
+    );
+    let out = sai_with_stdin_in(&sb, &repo, &["memory", "context"], &input);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).expect("cursor json");
+    let text = value["additional_context"]
+        .as_str()
+        .expect("additional_context");
+    assert!(text.contains("Titulo cursor"), "{text}");
+}
+
+#[test]
+fn memory_context_speaks_gemini_and_antigravity() {
+    let sb = Sandbox::new("ctx-dialects");
+    let repo = sb.repo();
+    let saved = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Titulo dialectos",
+            "--content",
+            "Contenido",
+            "--kind",
+            "note",
+        ],
+    );
+    assert!(saved.status.success());
+
+    let gemini_input = format!(
+        r#"{{"hook_event_name":"SessionStart","session_id":"g-1","cwd":"{}"}}"#,
+        repo.display()
+    );
+    let gemini = sai_with_stdin_env(
+        &sb,
+        &repo,
+        &["memory", "context"],
+        &gemini_input,
+        &[("SAISPACE_HOOK_DIALECT", "gemini")],
+    );
+    let value: serde_json::Value = serde_json::from_slice(&gemini.stdout).expect("gemini json");
+    assert!(
+        value["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .expect("additionalContext")
+            .contains("Titulo dialectos")
+    );
+
+    let antigravity_input = format!(
+        r#"{{"hookEventName":"SessionStart","conversationId":"ag-1","workspacePaths":["{}"]}}"#,
+        repo.display()
+    );
+    let antigravity = sai_with_stdin_in(&sb, &repo, &["memory", "context"], &antigravity_input);
+    let value: serde_json::Value =
+        serde_json::from_slice(&antigravity.stdout).expect("antigravity json");
+    assert!(
+        value["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .expect("systemMessage")
+            .contains("Titulo dialectos")
+    );
+
+    let copilot_input = format!(
+        r#"{{"hook_event_name":"SessionStart","session_id":"cp-1","cwd":"{}"}}"#,
+        repo.display()
+    );
+    let copilot = sai_with_stdin_env(
+        &sb,
+        &repo,
+        &["memory", "context"],
+        &copilot_input,
+        &[("SAISPACE_HOOK_DIALECT", "copilot")],
+    );
+    let value: serde_json::Value = serde_json::from_slice(&copilot.stdout).expect("copilot json");
+    assert!(
+        value["additionalContext"]
+            .as_str()
+            .expect("additionalContext")
+            .contains("Titulo dialectos")
+    );
+}
+
 fn seed_stale_memories(sb: &Sandbox, repo: &Path) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1524,9 +1644,10 @@ fn demo_runs_on_a_throwaway_database() {
     );
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("demo json");
     assert_eq!(report["memories_seeded"], 3);
+    assert_eq!(report["secrets_seeded"], 1);
     let steps = report["steps"].as_array().expect("steps");
     let names: Vec<&str> = steps.iter().filter_map(|s| s["name"].as_str()).collect();
-    assert_eq!(names, ["search", "trigger recall", "check"]);
+    assert_eq!(names, ["search", "trigger recall", "check", "secret"]);
     assert!(
         steps
             .iter()
@@ -1537,4 +1658,91 @@ fn demo_runs_on_a_throwaway_database() {
         !sb.root.join("db/saispace.db").exists(),
         "the demo must not create or touch the real database"
     );
+}
+
+#[test]
+fn supersedes_archives_the_old_memory_and_keeps_it_searchable() {
+    let sb = Sandbox::new("supersedes");
+    let repo = sb.repo();
+    let first = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Deploy pipeline v1",
+            "--content",
+            "Deploy from the main branch.",
+            "--kind",
+            "decision",
+            "--topic",
+            "deploy/pipeline",
+        ],
+    );
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let old = short(stdout(&first).split_whitespace().next().expect("id"));
+
+    let second = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Deploy pipeline v2",
+            "--content",
+            "Deploy from the staging branch.",
+            "--kind",
+            "decision",
+            "--topic",
+            "deploy/staging",
+            "--supersedes",
+            &old,
+        ],
+    );
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+
+    let visible = stdout(&sb.sai(&repo, &["memory", "search", "deploy"]));
+    assert!(visible.contains("Deploy pipeline v2"), "{visible}");
+    assert!(!visible.contains("Deploy pipeline v1"), "{visible}");
+
+    let audit = stdout(&sb.sai(
+        &repo,
+        &["memory", "search", "deploy", "--include-superseded"],
+    ));
+    assert!(audit.contains("Deploy pipeline v1"), "{audit}");
+    assert!(audit.contains("Deploy pipeline v2"), "{audit}");
+
+    let old_view = stdout(&sb.sai(&repo, &["memory", "get", &old]));
+    assert!(old_view.contains("archived: replaced by"), "{old_view}");
+
+    let again = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Deploy pipeline v3",
+            "--content",
+            "Deploy from the release branch.",
+            "--topic",
+            "deploy/release",
+            "--supersedes",
+            &old,
+        ],
+    );
+    assert_eq!(
+        again.status.code(),
+        Some(2),
+        "twice superseded is a usage error"
+    );
+    let err = String::from_utf8_lossy(&again.stderr);
+    assert!(err.contains("already superseded"), "{err}");
 }

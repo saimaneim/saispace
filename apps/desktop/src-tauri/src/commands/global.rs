@@ -241,12 +241,32 @@ async fn from_npm_homepage(
     get_bytes(client, &icon_url).await
 }
 
+/// Names used for agents, MCP servers and stack entries that have no logo
+/// under that name: point them at the entry that does.
+fn icon_alias(query: &str) -> Option<&'static str> {
+    match normalize(query).as_str() {
+        "vscode" | "vscodeinsiders" => Some("visual studio code"),
+        "geminicli" => Some("gemini"),
+        "claudedesktop" => Some("claude ai"),
+        "mcp" => Some("model context protocol"),
+        "workers" | "wrangler" => Some("cloudflare workers"),
+        "cargo" => Some("rust"),
+        "junie" => Some("jetbrains"),
+        "antigravity" | "googleantigravity" => Some("google antigravity"),
+        "aws" | "awssdk" | "amazonwebservices" => Some("amazon web services"),
+        "tailwind" | "tailwindcss" => Some("tailwind css"),
+        "nextjs" | "next" => Some("next.js"),
+        _ => None,
+    }
+}
+
 enum Icon {
     Svg(String),
     Png(Vec<u8>),
 }
 
 async fn fetch_icon(query: &str, package: Option<&str>) -> CommandResult<Option<Icon>> {
+    let query = icon_alias(query).unwrap_or(query);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .user_agent("saispace")
@@ -326,7 +346,7 @@ pub async fn tech_icon(name: String, package: Option<String>) -> CommandResult<O
 
 #[cfg(test)]
 mod tests {
-    use super::{is_compact, readable_on_dark, simple_icons_slug};
+    use super::{icon_alias, is_compact, readable_on_dark, simple_icons_slug};
 
     #[test]
     fn rejects_wordmarks() {
@@ -335,6 +355,15 @@ mod tests {
         assert!(is_compact(r#"<svg width="24px" height="20px"></svg>"#));
         assert!(!is_compact(r#"<svg width="300" height="100"></svg>"#));
         assert!(is_compact("<svg></svg>"));
+    }
+
+    #[test]
+    fn aliases_point_at_the_entry_with_a_logo() {
+        assert_eq!(icon_alias("vscode"), Some("visual studio code"));
+        assert_eq!(icon_alias("gemini-cli"), Some("gemini"));
+        assert_eq!(icon_alias("MCP"), Some("model context protocol"));
+        assert_eq!(icon_alias("wrangler"), Some("cloudflare workers"));
+        assert_eq!(icon_alias("react"), None);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::db::memory_orphans::OrphanGroup;
 use crate::error::CoreResult;
 use crate::models::{ConsolidateInput, Memory, MemoryScope, Project};
 use crate::paths::project_key;
+use chrono::Utc;
 use serde::Serialize;
 
 /// Pairs considered per pass: enough to make progress, small enough to review.
@@ -137,7 +138,7 @@ impl Db {
         for m in &plan.surplus_sessions {
             result.archived_sessions += sqlx::query(
                 r"
-                UPDATE memories SET superseded_by = (
+                UPDATE memories SET superseded_at = ?4, superseded_by = (
                     SELECT id FROM memories n
                     WHERE n.kind = 'session_summary' AND n.superseded_by IS NULL AND n.id <> ?1
                       AND ((?2 IS NOT NULL AND n.project_id = ?2)
@@ -149,6 +150,7 @@ impl Db {
             .bind(m.id)
             .bind(m.project_id)
             .bind(m.project_name.clone().unwrap_or_default())
+            .bind(Utc::now())
             .execute(self.pool())
             .await?
             .rows_affected();

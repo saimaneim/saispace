@@ -30,6 +30,27 @@ impl NudgeSandbox {
     }
 
     fn run_sai(&self, args: &[&str], stdin: Option<&str>, extra_env: &[(&str, &Path)]) -> Output {
+        let env: Vec<(&str, &std::ffi::OsStr)> = extra_env
+            .iter()
+            .map(|(key, value)| (*key, value.as_os_str()))
+            .collect();
+        self.run_os(args, stdin, &env)
+    }
+
+    fn run_env(&self, args: &[&str], stdin: Option<&str>, extra_env: &[(&str, &str)]) -> Output {
+        let env: Vec<(&str, &std::ffi::OsStr)> = extra_env
+            .iter()
+            .map(|(key, value)| (*key, std::ffi::OsStr::new(value)))
+            .collect();
+        self.run_os(args, stdin, &env)
+    }
+
+    fn run_os(
+        &self,
+        args: &[&str],
+        stdin: Option<&str>,
+        extra_env: &[(&str, &std::ffi::OsStr)],
+    ) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_sai"));
         cmd.args(args)
             .current_dir(&self.root)
@@ -93,6 +114,119 @@ fn nudge_user_prompt_submit_and_opencode_shape() {
     assert!(malformed.status.success());
     assert_eq!(stdout_str(&malformed), "");
     assert_eq!(malformed.stderr, b"");
+}
+
+#[test]
+fn nudge_cursor_payloads_use_its_fields_and_schema() {
+    let sb = NudgeSandbox::new("cursor");
+
+    // `beforeSubmitPrompt` cannot carry context, so it only allows the prompt.
+    let correction = sb.run_sai(
+        &["memory", "nudge"],
+        Some(
+            r#"{"hook_event_name":"beforeSubmitPrompt","conversation_id":"conv-1","cursor_version":"2.4.1","workspace_roots":["/tmp"],"prompt":"No hagas eso, usa bun"}"#,
+        ),
+        &[],
+    );
+    assert!(correction.status.success());
+    let allowed: serde_json::Value =
+        serde_json::from_slice(&correction.stdout).expect("cursor allow json");
+    assert_eq!(allowed["continue"], true);
+
+    let transcript = sb.root.join("conversation-1.jsonl");
+    fs::write(
+        &transcript,
+        [
+            r#"{"type":"user","message":{"content":"Te dije que uses pnpm"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{}}]}}"#,
+        ]
+        .join("\n"),
+    )
+    .expect("write transcript");
+
+    let stop = serde_json::json!({
+        "hook_event_name": "stop",
+        "conversation_id": "conv-1",
+        "cursor_version": "2.4.1",
+        "workspace_roots": [sb.root],
+        "transcript_path": transcript,
+        "loop_count": 0,
+    })
+    .to_string();
+    let first = sb.run_sai(&["memory", "nudge"], Some(&stop), &[]);
+    assert!(first.status.success());
+    let followup: serde_json::Value =
+        serde_json::from_slice(&first.stdout).expect("cursor follow-up json");
+    assert_eq!(followup["followup_message"], STOP_REMINDER);
+    assert!(sb.root.join("data/nudged/conv-1").is_file());
+    assert!(!sb.db_path().exists(), "stop nudge must not touch the DB");
+
+    let again = sb.run_sai(&["memory", "nudge"], Some(&stop), &[]);
+    assert!(again.status.success());
+    assert_eq!(stdout_str(&again), "");
+
+    // Cursor's own loop count already followed up: stay quiet.
+    let looped = serde_json::json!({
+        "hook_event_name": "stop",
+        "conversation_id": "conv-2",
+        "cursor_version": "2.4.1",
+        "transcript_path": transcript,
+        "loop_count": 1,
+    })
+    .to_string();
+    let looped_out = sb.run_sai(&["memory", "nudge"], Some(&looped), &[]);
+    assert!(looped_out.status.success());
+    assert_eq!(stdout_str(&looped_out), "");
+    assert!(!sb.root.join("data/nudged/conv-2").exists());
+}
+
+#[test]
+fn gemini_and_antigravity_reminders_follow_their_envelopes() {
+    let sb = NudgeSandbox::new("dialects");
+
+    // Gemini's BeforeAgent adds context as JSON, never plain text.
+    let gemini = sb.run_env(
+        &["memory", "nudge"],
+        Some(
+            r#"{"hook_event_name":"BeforeAgent","session_id":"g1","cwd":"/tmp","prompt":"No hagas eso, usa pnpm"}"#,
+        ),
+        &[("SAISPACE_HOOK_DIALECT", "gemini")],
+    );
+    assert!(gemini.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&gemini.stdout).expect("gemini json");
+    assert_eq!(
+        value["hookSpecificOutput"]["additionalContext"],
+        CORRECTION_REMINDER
+    );
+
+    // Antigravity names the session and the prompt in camelCase.
+    let antigravity = sb.run_env(
+        &["memory", "nudge"],
+        Some(
+            r#"{"hookEventName":"BeforeAgent","conversationId":"ag-1","workspacePaths":["/tmp"],"lastUserInput":"No hagas eso, usa pnpm"}"#,
+        ),
+        &[("SAISPACE_HOOK_DIALECT", "antigravity")],
+    );
+    assert!(antigravity.status.success());
+    let value: serde_json::Value =
+        serde_json::from_slice(&antigravity.stdout).expect("antigravity json");
+    assert_eq!(
+        value["injectSteps"][0]["systemMessage"]["systemMessage"],
+        CORRECTION_REMINDER
+    );
+
+    // Copilot drops command output on prompt submission, so it just lets the
+    // prompt through while the correction is counted.
+    let copilot = sb.run_env(
+        &["memory", "nudge"],
+        Some(
+            r#"{"hook_event_name":"UserPromptSubmit","session_id":"cp-1","cwd":"/tmp","prompt":"No hagas eso, usa pnpm"}"#,
+        ),
+        &[("SAISPACE_HOOK_DIALECT", "copilot")],
+    );
+    assert!(copilot.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&copilot.stdout).expect("copilot json");
+    assert_eq!(value, serde_json::json!({}));
 }
 
 #[test]
@@ -355,6 +489,34 @@ fn setup_claude_respects_claude_config_dir_and_uninstalls() {
         !custom_dir.join("settings.json").exists(),
         "the settings.json sai created goes away once empty"
     );
+}
+
+#[test]
+fn setup_cursor_hooks_writes_the_user_hooks_file_and_uninstalls() {
+    let sb = NudgeSandbox::new("setup-cursor");
+    let hooks = sb.root.join(".cursor/hooks.json");
+
+    let install = sb.run_sai(&["setup", "cursor-hooks"], None, &[]);
+    assert!(install.status.success(), "{}", stdout_str(&install));
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hooks).expect("hooks.json")).expect("json");
+    assert_eq!(value["version"], 1);
+    assert_eq!(
+        value["hooks"]["sessionStart"][0]["command"],
+        "sai memory context 2>/dev/null || true"
+    );
+    assert_eq!(
+        value["hooks"]["postToolUseFailure"][0]["command"],
+        "sai memory nudge 2>/dev/null || true"
+    );
+
+    let again = sb.run_sai(&["setup", "cursor-hooks"], None, &[]);
+    assert!(again.status.success());
+    assert!(stdout_str(&again).contains("already set up"));
+
+    let uninstall = sb.run_sai(&["setup", "cursor-hooks", "--uninstall"], None, &[]);
+    assert!(uninstall.status.success());
+    assert!(!hooks.exists(), "the hooks.json sai created goes away");
 }
 
 #[test]

@@ -89,6 +89,12 @@ impl Sandbox {
         assert!(out.status.success());
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
+
+    fn hook_env(&self, payload: &serde_json::Value, env: &[(&str, &str)]) -> String {
+        let out = self.sai(&["memory", "nudge"], Some(&payload.to_string()), env);
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
 }
 
 impl Drop for Sandbox {
@@ -106,6 +112,162 @@ fn failure(session: &str, cwd: &str, command: &str, error: &str) -> serde_json::
         "tool_input": { "command": command },
         "error": error,
     })
+}
+
+fn cursor_failure(session: &str, root: &str, command: &str, message: &str) -> serde_json::Value {
+    serde_json::json!({
+        "hook_event_name": "postToolUseFailure",
+        "conversation_id": session,
+        "cursor_version": "2.4.1",
+        "workspace_roots": [root],
+        "tool_name": "Shell",
+        "tool_input": { "command": command },
+        "error_message": message,
+    })
+}
+
+#[test]
+fn cursor_tool_events_get_additional_context_and_use_workspace_roots() {
+    let sb = Sandbox::new("cursor");
+    let cwd = sb.project().display().to_string();
+    let saved = sb.ok(
+        &[
+            "memory",
+            "save",
+            "--global",
+            "--kind",
+            "bugfix",
+            "--title",
+            "pkill -f se mata a sí mismo",
+            "--content",
+            "What: exit 144.\nLearned: usa pkill -f \"[p]atrón\" o el PID.",
+            "--trigger",
+            "Exit code 144",
+        ],
+        &[],
+    );
+    assert!(saved.contains("triggers: exit code 144"), "{saved}");
+
+    let first = sb.hook(&cursor_failure(
+        "conv-1",
+        &cwd,
+        "pkill -f server",
+        "Exit code 144",
+    ));
+    let value: serde_json::Value = serde_json::from_str(first.trim()).expect("cursor hook json");
+    assert!(
+        value.get("hookSpecificOutput").is_none(),
+        "Cursor reads additional_context, not Claude's nested output"
+    );
+    let context = value["additional_context"].as_str().expect("context");
+    assert!(context.contains("pkill -f se mata a sí mismo"), "{context}");
+
+    // Once per conversation; another conversation gets it again.
+    assert_eq!(
+        sb.hook(&cursor_failure(
+            "conv-1",
+            &cwd,
+            "pkill -f x",
+            "Exit code 144"
+        ))
+        .trim(),
+        ""
+    );
+    assert!(
+        sb.hook(&cursor_failure(
+            "conv-2",
+            &cwd,
+            "pkill -f x",
+            "Exit code 144"
+        ))
+        .contains("additional_context")
+    );
+
+    // `postToolUse` sends its result as a JSON string in `tool_output`.
+    let success = serde_json::json!({
+        "hook_event_name": "postToolUse",
+        "conversation_id": "conv-3",
+        "cursor_version": "2.4.1",
+        "workspace_roots": [cwd],
+        "tool_name": "Shell",
+        "tool_input": { "command": "make" },
+        "tool_output": "{\"exitCode\":1,\"stderr\":\"Exit code 144\"}",
+    });
+    assert!(sb.hook(&success).contains("additional_context"));
+}
+
+#[test]
+fn gemini_after_tool_recalls_and_antigravity_stays_quiet() {
+    let sb = Sandbox::new("gemini-recall");
+    let cwd = sb.project().display().to_string();
+    sb.ok(
+        &[
+            "memory",
+            "save",
+            "--global",
+            "--kind",
+            "bugfix",
+            "--title",
+            "pkill -f se mata a sí mismo",
+            "--content",
+            "What: exit 144.\nLearned: usa pkill -f \"[p]atrón\" o el PID.",
+            "--trigger",
+            "Exit code 144",
+        ],
+        &[],
+    );
+
+    let gemini = serde_json::json!({
+        "hook_event_name": "AfterTool",
+        "session_id": "g-1",
+        "cwd": cwd,
+        "tool_name": "run_shell_command",
+        "tool_input": { "command": "pkill -f server" },
+        "tool_response": {
+            "llmContent": "Exit code 144",
+            "returnDisplay": "Exit code 144",
+            "error": "Exit code 144",
+        },
+    });
+    let out = sb.hook_env(&gemini, &[("SAISPACE_HOOK_DIALECT", "gemini")]);
+    let value: serde_json::Value = serde_json::from_str(out.trim()).expect("gemini json");
+    assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+    let context = value["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext");
+    assert!(context.contains("pkill -f se mata a sí mismo"), "{context}");
+
+    // Antigravity's tool hook only accepts `{}`: saispace stays silent.
+    let antigravity = serde_json::json!({
+        "hookEventName": "PostToolUse",
+        "conversationId": "ag-1",
+        "workspacePaths": [cwd],
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "pkill -f x" } },
+        "error": "Exit code 144",
+    });
+    assert_eq!(
+        sb.hook_env(&antigravity, &[("SAISPACE_HOOK_DIALECT", "antigravity")])
+            .trim(),
+        ""
+    );
+
+    // Copilot reads `additionalContext` for tool events.
+    let copilot = serde_json::json!({
+        "hook_event_name": "PostToolUseFailure",
+        "session_id": "cp-2",
+        "cwd": cwd,
+        "tool_name": "Bash",
+        "tool_input": { "command": "pkill -f x" },
+        "error": "Exit code 144",
+    });
+    let out = sb.hook_env(&copilot, &[("SAISPACE_HOOK_DIALECT", "copilot")]);
+    let value: serde_json::Value = serde_json::from_str(out.trim()).expect("copilot json");
+    assert!(
+        value["additionalContext"]
+            .as_str()
+            .expect("additionalContext")
+            .contains("pkill -f se mata a sí mismo")
+    );
 }
 
 #[test]

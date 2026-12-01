@@ -303,10 +303,12 @@ impl Db {
                 m.superseded_by.and_then(|s| local_ids.get(&s)),
             ) {
                 sqlx::query(
-                    "UPDATE memories SET superseded_by = ?2 WHERE id = ?1 AND superseded_by IS NULL",
+                    "UPDATE memories SET superseded_by = ?2, superseded_at = ?3 \
+                     WHERE id = ?1 AND superseded_by IS NULL",
                 )
                 .bind(id)
                 .bind(target)
+                .bind(m.updated_at)
                 .execute(self.pool())
                 .await?;
             }

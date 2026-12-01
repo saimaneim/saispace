@@ -17,7 +17,7 @@ pub const MAX_MEMORY_CONTENT_CHARS: usize = 20_000;
 /// few enough not to cost much.
 pub(crate) const MAX_CONSOLIDATE_HINTS: usize = 3;
 
-pub(crate) const MEMORY_COLUMNS: &str = "id, project_id, NULLIF(project_name, '') AS project_name, kind, title, content, NULLIF(topic_key, '') AS topic_key, pinned, created_at, updated_at, last_used_at, use_count, superseded_by, scope";
+pub(crate) const MEMORY_COLUMNS: &str = "id, project_id, NULLIF(project_name, '') AS project_name, kind, title, content, NULLIF(topic_key, '') AS topic_key, pinned, created_at, updated_at, last_used_at, use_count, superseded_by, superseded_at, scope";
 
 /// Share of meaningful title words two memories must have in common (Jaccard)
 /// to count as possible duplicates. One shared word such as a client name
@@ -311,6 +311,103 @@ impl Db {
             .ok_or_else(|| CoreError::Validation("memory not stored".to_string()))
     }
 
+    /// Saves `input` and marks `supersedes` as replaced by it. The old row
+    /// keeps its content and history with `superseded_by` and `superseded_at`
+    /// set, so it leaves search and context but stays auditable. Triggers move
+    /// to the new memory when it has none, so recall keeps firing.
+    ///
+    /// Saving over the same topic updates that very row, and then there is
+    /// nothing to supersede.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error when the id is unknown, is already
+    /// superseded, or belongs to another project or visibility.
+    pub async fn save_memory_superseding(
+        &self,
+        input: SaveMemoryInput,
+        supersedes: Uuid,
+    ) -> CoreResult<Memory> {
+        let memory = self.save_memory(input).await?;
+        if memory.id != supersedes {
+            self.supersede_memory(supersedes, memory.id).await?;
+        }
+        Ok(memory)
+    }
+
+    /// Marks `old` as replaced by `new`, in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error when either id is unknown, when both are
+    /// the same memory, when `old` was already superseded, or when they do
+    /// not share project and visibility.
+    pub async fn supersede_memory(&self, old: Uuid, new: Uuid) -> CoreResult<()> {
+        if old == new {
+            return Err(CoreError::Validation(
+                "a memory cannot supersede itself".to_string(),
+            ));
+        }
+        let previous = self.get_memory(old).await?;
+        let replacement = self.get_memory(new).await?;
+        if previous.superseded_by.is_some() {
+            return Err(CoreError::Validation(format!(
+                "memory {old} was already superseded"
+            )));
+        }
+        if previous.project_id != replacement.project_id || previous.scope != replacement.scope {
+            return Err(CoreError::Validation(
+                "superseded and replacement must share project and visibility".to_string(),
+            ));
+        }
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+        // Clearing the topic frees it, so the replacement can own it.
+        let archived = sqlx::query(
+            "UPDATE memories SET superseded_by = ?1, superseded_at = ?2, topic_key = '' \
+             WHERE id = ?3 AND superseded_by IS NULL",
+        )
+        .bind(new)
+        .bind(now)
+        .bind(old)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if archived == 0 {
+            return Err(CoreError::Validation(format!(
+                "memory {old} was already superseded"
+            )));
+        }
+        let inherited: Vec<(String,)> = sqlx::query_as(
+            "SELECT pattern FROM memory_triggers WHERE memory_id = ?1 ORDER BY created_at, pattern",
+        )
+        .bind(old)
+        .fetch_all(&mut *tx)
+        .await?;
+        if !inherited.is_empty() {
+            let (own,): (i64,) =
+                sqlx::query_as("SELECT COUNT(*) FROM memory_triggers WHERE memory_id = ?1")
+                    .bind(new)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if own == 0 {
+                for (pattern,) in &inherited {
+                    sqlx::query(
+                        "INSERT INTO memory_triggers (memory_id, pattern, created_at) \
+                         VALUES (?1, ?2, ?3)",
+                    )
+                    .bind(new)
+                    .bind(pattern)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Like [`Self::save_memory_at`], but leaves a stored row with the same
     /// topic alone (returning `None`) when it was updated after `updated_at`,
     /// or always when `updated_at` is unknown (the row is then only inserted,
@@ -414,6 +511,21 @@ impl Db {
     ///
     /// Returns an error if the memories cannot be loaded.
     pub async fn recent_memories(&self, scope: MemoryScope, limit: i64) -> CoreResult<Vec<Memory>> {
+        self.recent_memories_with(scope, limit, false).await
+    }
+
+    /// Like [`Self::recent_memories`], optionally listing superseded memories
+    /// too (audit and history views).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the memories cannot be loaded.
+    pub async fn recent_memories_with(
+        &self,
+        scope: MemoryScope,
+        limit: i64,
+        include_superseded: bool,
+    ) -> CoreResult<Vec<Memory>> {
         let (mode, project_id) = match scope {
             MemoryScope::All => (0, None),
             MemoryScope::GlobalOnly => (1, None),
@@ -423,7 +535,7 @@ impl Db {
             r"
             SELECT {MEMORY_COLUMNS}
             FROM memories
-            WHERE superseded_by IS NULL
+            WHERE (?4 = 1 OR superseded_by IS NULL)
               AND (?1 = 0
                    OR (project_id IS NULL AND project_name = '')
                    OR (?1 = 2 AND project_id = ?2))
@@ -435,6 +547,7 @@ impl Db {
             .bind(mode)
             .bind(project_id)
             .bind(limit.clamp(1, 200))
+            .bind(include_superseded)
             .fetch_all(&self.pool)
             .await?;
         Ok(items)

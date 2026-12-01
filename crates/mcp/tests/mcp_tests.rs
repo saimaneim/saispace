@@ -351,7 +351,16 @@ async fn test_stack_detection_rules_and_search_flow() {
     )
     .await;
     let context_json = text_json(&context);
-    assert_eq!(context_json["stack"].as_array().expect("stack").len(), 3);
+    // The manifests name tauri, sqlx and react; Cargo.toml itself marks Rust.
+    let stack_names: Vec<&str> = context_json["stack"]
+        .as_array()
+        .expect("stack")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for expected in ["tauri", "sqlx", "react", "rust"] {
+        assert!(stack_names.contains(&expected), "{stack_names:?}");
+    }
     let rules = context_json["tech_rules"].as_array().expect("rules");
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0]["rule"], "Permissions live in capabilities files.");

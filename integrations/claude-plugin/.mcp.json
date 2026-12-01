@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "saispace": {
+      "command": "saispace-mcp",
+      "args": []
+    }
+  }
+}

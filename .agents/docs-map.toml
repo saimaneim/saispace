@@ -6,27 +6,27 @@
 [[couple]]
 name = "CLI commands and agents"
 when = ["crates/cli/src/**", "crates/core/src/mcp_clients.rs"]
-update = ["README.md"]
+update = ["docs/cli.md"]
 
 [[couple]]
 name = "MCP tools"
 when = ["crates/mcp/src/**"]
-update = ["README.md"]
+update = ["docs/mcp.md"]
 
 [[couple]]
 name = "Memory behavior"
 when = ["crates/core/src/memory_render.rs", "crates/core/src/learning.rs", "crates/core/src/recall.rs"]
-update = ["README.md"]
+update = ["docs/lifecycle.md", "docs/cli.md"]
 
 [[couple]]
 name = "Rule engine"
 when = ["crates/rules/src/**"]
-update = ["README.md"]
+update = ["README.md", "docs/checks.md"]
 
 [[couple]]
 name = "Terminal UI"
 when = ["crates/tui/src/**"]
-update = ["README.md"]
+update = ["docs/cli.md"]
 
 [[couple]]
 name = "Install and release"
@@ -37,7 +37,7 @@ when = [
   "scripts/homebrew-formula.sh",
   "Formula/**",
 ]
-update = ["README.md"]
+update = ["docs/build.md", "README.md"]
 
 [[couple]]
 name = "Desktop design tokens"

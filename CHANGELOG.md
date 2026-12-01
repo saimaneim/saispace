@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.11](https://github.com/saimaneim/saispace/compare/v0.1.10...v0.1.11) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* claude-code import, sai demo, external bench and TUI improvements ([#28](https://github.com/saimaneim/saispace/issues/28))
+
+### Features
+
+* agent hooks, memory versioning and desktop polish ([#40](https://github.com/saimaneim/saispace/issues/40)) ([3a8db1e](https://github.com/saimaneim/saispace/commit/3a8db1e40df675c26cd2f206900c99c1b853c4e9))
+* claude-code import, sai demo, external bench and TUI improvements ([#28](https://github.com/saimaneim/saispace/issues/28)) ([aa7bfd7](https://github.com/saimaneim/saispace/commit/aa7bfd7195f82df7c00be525f2a773f5c1ffef88))
+* **cli:** rename update to upgrade, factual READMEs, and bun check + TS 7 ([#26](https://github.com/saimaneim/saispace/issues/26)) ([e51a0d5](https://github.com/saimaneim/saispace/commit/e51a0d546e2abafb1471fea7fcfbd8a0822cef08))
+
+
+### Miscellaneous Chores
+
+* pin the next release to 0.1.11 ([d4709a7](https://github.com/saimaneim/saispace/commit/d4709a7e16de7cf627c663865e165f3a0a359732))
+
 ## [0.1.10](https://github.com/saimaneim/saispace/compare/v0.1.9...v0.1.10) (2026-11-30)
 
 

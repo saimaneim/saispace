@@ -1,0 +1,14 @@
+{
+  "name": "saispace",
+  "description": "Project memory, checks and a plan for coding agents.",
+  "owner": {
+    "name": "saimaneim"
+  },
+  "plugins": [
+    {
+      "name": "saispace",
+      "source": "./integrations/claude-plugin",
+      "description": "Memory index at session start, lessons after errors and a nudge to save what was learned."
+    }
+  ]
+}
