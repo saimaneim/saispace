@@ -226,3 +226,7 @@ Inspired by [Engram](https://github.com/Gentleman-Programming/engram). `sai impo
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## Security
+
+Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
