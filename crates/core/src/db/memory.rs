@@ -16,8 +16,9 @@ pub const MAX_MEMORY_CONTENT_CHARS: usize = 20_000;
 /// Duplicate pairs listed at session start: enough to prompt a merge,
 /// few enough not to cost much.
 pub(crate) const MAX_CONSOLIDATE_HINTS: usize = 3;
-/// Contexte the session context looks at when hinting duplicates.
-const CONTEXT_DUPE_ROWS: usize = 200;
+/// Preferences, pinned memories and session summaries per context: past
+/// this the budget cuts them anyway.
+const CONTEXT_SPECIAL_ROWS: usize = 40;
 
 pub(crate) const MEMORY_COLUMNS: &str = "id, project_id, NULLIF(project_name, '') AS project_name, kind, title, content, NULLIF(topic_key, '') AS topic_key, pinned, created_at, updated_at, last_used_at, use_count, superseded_by, superseded_at, scope";
 
@@ -590,13 +591,11 @@ impl Db {
         scope: MemoryScope,
         limit: i64,
     ) -> CoreResult<MemoryContext> {
-        // The context loads the newest memories anyway: the look-alike hint
-        // comes from that same batch instead of a second scan of the history.
-        let recent = self
-            .recent_memories(scope, i64::try_from(CONTEXT_DUPE_ROWS).unwrap_or(200))
-            .await?;
-        let dupes = self.duplicate_hints(&recent, MAX_CONSOLIDATE_HINTS);
-        Ok(self.memory_context_with_memories(scope, limit, &dupes, recent))
+        let (special, recent) = self.context_lists(scope, limit).await?;
+        let mut shown = special.clone();
+        shown.extend(recent.iter().cloned());
+        let dupes = self.duplicate_hints(&shown, MAX_CONSOLIDATE_HINTS);
+        Ok(Self::build_context(limit, &dupes, special, recent))
     }
 
     /// # Errors
@@ -608,39 +607,82 @@ impl Db {
         limit: i64,
         dupes: &[crate::db::DuplicatePair],
     ) -> CoreResult<MemoryContext> {
-        let recent = self.recent_memories(scope, 200).await?;
-        Ok(self.memory_context_with_memories(scope, limit, dupes, recent))
+        let (special, recent) = self.context_lists(scope, limit).await?;
+        Ok(Self::build_context(limit, dupes, special, recent))
     }
 
-    /// The context from memories already loaded, so a caller that has them
-    /// (the CLI, the MCP server) does not query the same rows twice.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the memories cannot be loaded.
-    #[must_use]
-    pub fn memory_context_with_memories(
+    /// The rows a session context shows: every preference, pinned memory and
+    /// the newest session summary, plus the newest ordinary memories. Two
+    /// small queries instead of decoding the whole recent history.
+    async fn context_lists(
         &self,
-        _scope: MemoryScope,
+        scope: MemoryScope,
+        limit: i64,
+    ) -> CoreResult<(Vec<Memory>, Vec<Memory>)> {
+        // A simple equality per scope: a bound flag in an OR stops SQLite
+        // from using the active-memories index.
+        let (scope_sql, project_id) = match scope {
+            MemoryScope::All => ("1 = 1", None),
+            MemoryScope::GlobalOnly => ("project_id IS NULL AND project_name = ''", None),
+            // A project sees its own rows and the global ones.
+            MemoryScope::Project(id) => (
+                "(project_id = ? OR (project_id IS NULL AND project_name = ''))",
+                Some(id),
+            ),
+        };
+        let special_sql = format!(
+            "SELECT {MEMORY_COLUMNS} FROM memories
+             WHERE superseded_by IS NULL AND {scope_sql}
+               AND (kind = 'preference' OR pinned = 1 OR kind = 'session_summary')
+             ORDER BY updated_at DESC LIMIT ?"
+        );
+        let mut special_query = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(special_sql));
+        if let Some(id) = project_id {
+            special_query = special_query.bind(id);
+        }
+        let special: Vec<Memory> = special_query
+            .bind(i64::try_from(CONTEXT_SPECIAL_ROWS).unwrap_or(40))
+            .fetch_all(&self.pool)
+            .await?;
+        let recent_sql = format!(
+            "SELECT {MEMORY_COLUMNS} FROM memories
+             WHERE superseded_by IS NULL AND {scope_sql}
+               AND kind <> 'preference' AND kind <> 'session_summary' AND pinned = 0
+             ORDER BY updated_at DESC LIMIT ?"
+        );
+        let mut recent_query = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(recent_sql));
+        if let Some(id) = project_id {
+            recent_query = recent_query.bind(id);
+        }
+        let recent: Vec<Memory> = recent_query
+            .bind(limit.clamp(1, 100) * 2)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok((special, recent))
+    }
+
+    /// Groups the loaded rows into the context sections.
+    #[must_use]
+    fn build_context(
         limit: i64,
         dupes: &[crate::db::DuplicatePair],
+        special: Vec<Memory>,
         recent: Vec<Memory>,
     ) -> MemoryContext {
         let limit = usize::try_from(limit.clamp(1, 100)).unwrap_or(1);
         let mut context = MemoryContext::default();
-        for memory in recent {
+        for memory in special {
             match memory.kind {
                 MemoryKind::Preference => context.preferences.push(memory),
-                _ if memory.pinned => context.pinned.push(memory),
                 MemoryKind::SessionSummary => {
                     if context.last_session.is_none() {
                         context.last_session = Some(memory);
                     }
                 }
-                _ if context.memories.len() < limit => context.memories.push(memory),
-                _ => {}
+                _ => context.pinned.push(memory),
             }
         }
+        context.memories = recent.into_iter().take(limit).collect();
         context.consolidate = dupes
             .iter()
             .take(MAX_CONSOLIDATE_HINTS)
