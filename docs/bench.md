@@ -117,7 +117,8 @@ sessions. The ten-question sample at the head of the file scores 1.000 on
 both, which is why a slice of a few questions is not representative.
 
 `--limit N` runs the first N questions of whatever file it is given, which
-is the practical way to try a subset without splitting the file.
+is the practical way to try a subset without splitting the file. The whole
+file is still parsed, so the limit saves evaluation time, not memory.
 
 ## Measured: LoCoMo
 
