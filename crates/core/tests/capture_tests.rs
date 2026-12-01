@@ -30,6 +30,11 @@ fn repo() -> tempfile::TempDir {
         Command::new("git")
             .args(["init", "-q"])
             .current_dir(dir.path())
+            // Git exports these to hooks; inheriting them would init and
+            // commit into the repository running the tests.
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .status()
             .expect("git")
             .success()

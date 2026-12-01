@@ -25,6 +25,9 @@ fn init_repo(dir: &std::path::Path) -> String {
     let out = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .output()
         .expect("rev-parse");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
