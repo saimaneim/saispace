@@ -529,30 +529,40 @@ impl Db {
         limit: i64,
         include_superseded: bool,
     ) -> CoreResult<Vec<Memory>> {
-        let (mode, project_id) = match scope {
-            MemoryScope::All => (0, None),
-            MemoryScope::GlobalOnly => (1, None),
-            MemoryScope::Project(id) => (2, Some(id)),
+        let limit = limit.clamp(1, 200);
+        // Bound flags in the WHERE made SQLite scan and sort every memory; a
+        // scope per query keeps the active-memories index in play.
+        let hidden = if include_superseded {
+            ""
+        } else {
+            "superseded_by IS NULL AND "
         };
-        let sql = format!(
-            r"
-            SELECT {MEMORY_COLUMNS}
-            FROM memories
-            WHERE (?4 = 1 OR superseded_by IS NULL)
-              AND (?1 = 0
-                   OR (project_id IS NULL AND project_name = '')
-                   OR (?1 = 2 AND project_id = ?2))
-            ORDER BY updated_at DESC
-            LIMIT ?3
-            "
-        );
-        let items = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(mode)
-            .bind(project_id)
-            .bind(limit.clamp(1, 200))
-            .bind(include_superseded)
-            .fetch_all(&self.pool)
-            .await?;
+        let arms: Vec<(Option<Uuid>, &str)> = match scope {
+            MemoryScope::All => vec![(None, "")],
+            MemoryScope::GlobalOnly => {
+                vec![(None, " AND project_id IS NULL AND project_name = ''")]
+            }
+            // A project lists its own rows and the global ones.
+            MemoryScope::Project(id) => vec![
+                (Some(id), " AND project_id = ?"),
+                (None, " AND project_id IS NULL AND project_name = ''"),
+            ],
+        };
+        let mut items = Vec::new();
+        for (project_id, arm) in arms {
+            let sql = format!(
+                "SELECT {MEMORY_COLUMNS} FROM memories
+                 WHERE {hidden}1 = 1{arm}
+                 ORDER BY updated_at DESC LIMIT ?"
+            );
+            let mut query = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql));
+            if let Some(id) = project_id {
+                query = query.bind(id);
+            }
+            items.extend(query.bind(limit).fetch_all(&self.pool).await?);
+        }
+        items.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
+        items.truncate(usize::try_from(limit).unwrap_or(0));
         Ok(items)
     }
 
@@ -619,46 +629,59 @@ impl Db {
         scope: MemoryScope,
         limit: i64,
     ) -> CoreResult<(Vec<Memory>, Vec<Memory>)> {
-        // A simple equality per scope: a bound flag in an OR stops SQLite
-        // from using the active-memories index.
-        let (scope_sql, project_id) = match scope {
-            MemoryScope::All => ("1 = 1", None),
-            MemoryScope::GlobalOnly => ("project_id IS NULL AND project_name = ''", None),
-            // A project sees its own rows and the global ones.
-            MemoryScope::Project(id) => (
-                "(project_id = ? OR (project_id IS NULL AND project_name = ''))",
-                Some(id),
-            ),
-        };
-        let special_sql = format!(
-            "SELECT {MEMORY_COLUMNS} FROM memories
-             WHERE superseded_by IS NULL AND {scope_sql}
-               AND (kind = 'preference' OR pinned = 1 OR kind = 'session_summary')
-             ORDER BY updated_at DESC LIMIT ?"
-        );
-        let mut special_query = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(special_sql));
-        if let Some(id) = project_id {
-            special_query = special_query.bind(id);
-        }
-        let special: Vec<Memory> = special_query
-            .bind(i64::try_from(CONTEXT_SPECIAL_ROWS).unwrap_or(40))
-            .fetch_all(&self.pool)
+        let special = self
+            .scoped_context_rows(
+                scope,
+                "kind = 'preference' OR pinned = 1 OR kind = 'session_summary'",
+                i64::try_from(CONTEXT_SPECIAL_ROWS).unwrap_or(40),
+            )
             .await?;
-        let recent_sql = format!(
-            "SELECT {MEMORY_COLUMNS} FROM memories
-             WHERE superseded_by IS NULL AND {scope_sql}
-               AND kind <> 'preference' AND kind <> 'session_summary' AND pinned = 0
-             ORDER BY updated_at DESC LIMIT ?"
-        );
-        let mut recent_query = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(recent_sql));
-        if let Some(id) = project_id {
-            recent_query = recent_query.bind(id);
-        }
-        let recent: Vec<Memory> = recent_query
-            .bind(limit.clamp(1, 100) * 2)
-            .fetch_all(&self.pool)
+        let recent = self
+            .scoped_context_rows(
+                scope,
+                "kind <> 'preference' AND kind <> 'session_summary' AND pinned = 0",
+                limit.clamp(1, 100) * 2,
+            )
             .await?;
         Ok((special, recent))
+    }
+
+    /// Context rows for one scope and filter, newest first. A project sees its
+    /// own rows and the global ones: asking for both in one OR made SQLite
+    /// sort every active memory in a temp b-tree, so each half is a plain
+    /// equality that uses the active-memories index and they merge here.
+    async fn scoped_context_rows(
+        &self,
+        scope: MemoryScope,
+        filter: &str,
+        limit: i64,
+    ) -> CoreResult<Vec<Memory>> {
+        let arms: Vec<(Option<Uuid>, &str)> = match scope {
+            MemoryScope::All => vec![(None, "")],
+            MemoryScope::GlobalOnly => {
+                vec![(None, " AND project_id IS NULL AND project_name = ''")]
+            }
+            MemoryScope::Project(id) => vec![
+                (Some(id), " AND project_id = ?"),
+                (None, " AND project_id IS NULL AND project_name = ''"),
+            ],
+        };
+        let mut rows = Vec::new();
+        for (project_id, arm) in arms {
+            let sql = format!(
+                "SELECT {MEMORY_COLUMNS} FROM memories
+                 WHERE superseded_by IS NULL AND ({filter}){arm}
+                 ORDER BY updated_at DESC LIMIT ?"
+            );
+            let mut query = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql));
+            if let Some(id) = project_id {
+                query = query.bind(id);
+            }
+            rows.extend(query.bind(limit).fetch_all(&self.pool).await?);
+        }
+        rows.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
+        rows.truncate(usize::try_from(limit).unwrap_or(0));
+        Ok(rows)
     }
 
     /// Groups the loaded rows into the context sections.
