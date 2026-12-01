@@ -119,3 +119,137 @@ fn cli_bench_json_record_and_compare_without_touching_real_db() {
     assert!(sb.root.join("bench/history.jsonl").is_file());
     assert!(!sb.root.join("never-created").exists());
 }
+
+const LOCOMO_FIXTURE: &str = r#"[
+  {
+    "sample_id": "conv-1",
+    "conversation": {
+      "session_1": {
+        "1": {"speaker": "Ana", "dia_id": "D1:1", "text": "I booked the flight to Lisbon in May."},
+        "2": {"speaker": "Beto", "dia_id": "D1:2", "text": "The hotel is near the river."}
+      }
+    },
+    "qa": [
+      {"question": "I booked the flight to Lisbon", "evidence": ["D1:1"], "category": 4},
+      {"question": "What is the capital of Portugal?", "evidence": [], "category": 3},
+      {"question": "What did Ana say about the car?", "evidence": ["D9:1"], "category": 5}
+    ]
+  }
+]"#;
+
+const LONGMEMEVAL_M_FIXTURE: &str = r#"[
+  {
+    "question": "Where is the deploy configuration kept?",
+    "answer_session_ids": ["s2"],
+    "haystack_session_ids": ["s1", "s2"],
+    "haystack_sessions": [
+      [{"role": "user", "content": "The garden needs water."}],
+      [{"role": "user", "content": "The deploy configuration lives in the ops repository."}]
+    ]
+  }
+]"#;
+
+#[test]
+fn locomo_reports_any_hit_and_splits_categories() {
+    let sb = BenchSandbox::new("locomo");
+    let fixture = sb.root.join("locomo.json");
+    fs::write(&fixture, LOCOMO_FIXTURE).expect("write");
+    let out = sb.sai(&[
+        "bench",
+        "--dataset",
+        "locomo",
+        "--input",
+        fixture.to_str().expect("path"),
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["dataset"], "locomo");
+    assert_eq!(report["questions"], 1);
+    assert_eq!(report["skipped"], 1, "the question without evidence");
+    assert_eq!(report["any_hit_at_5"].as_f64().expect("any-hit"), 1.0);
+    let categories = report["categories"].as_array().expect("categories");
+    assert_eq!(categories.len(), 1);
+    assert_eq!(categories[0]["category"], "single-hop");
+    assert_eq!(categories[0]["questions"], 1);
+    assert_eq!(report["adversarial"]["questions"], 1);
+}
+
+#[test]
+fn locomo_prints_a_table_without_json() {
+    let sb = BenchSandbox::new("locomo-table");
+    let fixture = sb.root.join("locomo.json");
+    fs::write(&fixture, LOCOMO_FIXTURE).expect("write");
+    let out = sb.sai(&[
+        "bench",
+        "--dataset",
+        "locomo",
+        "--input",
+        fixture.to_str().expect("path"),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("LoCoMo retrieval"), "{text}");
+    assert!(text.contains("single-hop"), "{text}");
+    assert!(text.contains("adversarial"), "{text}");
+}
+
+#[test]
+fn longmemeval_m_reports_mean_latency_and_database_size() {
+    let sb = BenchSandbox::new("longmemeval-m");
+    let fixture = sb.root.join("longmemeval_m.json");
+    fs::write(&fixture, LONGMEMEVAL_M_FIXTURE).expect("write");
+    let out = sb.sai(&[
+        "bench",
+        "--dataset",
+        "longmemeval-m",
+        "--input",
+        fixture.to_str().expect("path"),
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["dataset"], "longmemeval-m");
+    assert_eq!(report["questions"], 1);
+    assert_eq!(report["any_hit_at_5"].as_f64().expect("any-hit"), 1.0);
+    assert!(report["latency_ms_mean"].as_f64().expect("mean") >= 0.0);
+    assert!(
+        report["database_bytes"].as_u64().expect("bytes") > 0,
+        "the indexed haystack has a size"
+    );
+}
+
+#[test]
+fn dataset_and_input_must_come_together() {
+    let sb = BenchSandbox::new("dataset-flags");
+    let missing_input = sb.sai(&["bench", "--dataset", "locomo"]);
+    assert!(!missing_input.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_input.stderr).contains("--input"),
+        "{}",
+        String::from_utf8_lossy(&missing_input.stderr)
+    );
+    let missing_dataset = sb.sai(&["bench", "--input", "locomo.json"]);
+    assert!(!missing_dataset.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_dataset.stderr).contains("--dataset"),
+        "{}",
+        String::from_utf8_lossy(&missing_dataset.stderr)
+    );
+    let unknown = sb.sai(&["bench", "--dataset", "squad", "--input", "x.json"]);
+    assert!(!unknown.status.success());
+    let message = String::from_utf8_lossy(&unknown.stderr).into_owned();
+    assert!(message.contains("longmemeval-m"), "{message}");
+}

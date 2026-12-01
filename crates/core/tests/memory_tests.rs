@@ -738,3 +738,35 @@ async fn temporary_facts_show_once_while_valid_and_vanish_after() {
         "expired lessons stop firing"
     );
 }
+
+#[tokio::test]
+async fn a_batch_is_searchable_and_keeps_its_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Db::open(&dir.path().join("batch.db")).await.expect("open");
+    let project = db
+        .create_project(saispace_core::CreateProjectInput {
+            name: "batch".to_string(),
+            path: "/tmp/batch".to_string(),
+        })
+        .await
+        .expect("project");
+    let rows = (0..25)
+        .map(|i| saispace_core::SaveMemoryInput {
+            project_id: Some(project.id),
+            project_name: None,
+            kind: saispace_core::MemoryKind::Note,
+            title: format!("Turn {i}"),
+            content: format!("the deploy pipeline needs approval {i}"),
+            topic_key: None,
+        })
+        .collect();
+    let saved = db.save_memories_batch(rows).await.expect("batch");
+    assert_eq!(saved.len(), 25);
+    assert_eq!(saved[0].title, "Turn 0");
+    assert_eq!(saved[24].title, "Turn 24");
+    let hits = db
+        .search("deploy approval", Some(project.id), Some(50))
+        .await
+        .expect("search");
+    assert_eq!(hits.len(), 25, "every batched row is indexed");
+}
