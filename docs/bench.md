@@ -97,25 +97,27 @@ in-memory database per question, retrieval only (not question answering):
 | query latency p50 | 4.83 ms |
 | query latency p95 | 6.23 ms |
 
-## Measured: LongMemEval-M (first 10 questions)
+## Measured: LongMemEval-M
 
-The full file is 2.7 GB and one question indexes about 1.5M tokens, so this
-run was taken from the first ten questions extracted from the published
-`longmemeval_m` file:
+The published `longmemeval_m` file is 2.7 GB and one question indexes about
+1.5M tokens, so the runner was given it in five slices of 100 questions
+(each slice a JSON array extracted from the file). All 500 questions ran:
 
 | Metric | Value |
 |---|---|
-| any-hit@5 | 1.000 |
-| recall-all@5 | 1.000 |
-| query latency p50 | 46.5 ms |
-| query latency p95 | 67.1 ms |
-| indexing p50 per question | 937 ms |
-| database after the last haystack | 29.2 MB |
+| any-hit@5 | 0.832 |
+| recall-all@5 | 0.582 |
+| query latency p50 per slice | 35.8 - 39.6 ms |
+| query latency p95 per slice | 43.5 - 56.7 ms |
+| indexing p50 per question | ~1.0 s |
+| database after a 100-question slice | 34 - 55 MB |
 
-The ten questions are the easiest part of the file, so treat the quality as
-an upper bound until the whole set runs. Latency is honest: each question
-indexes ~5,000 turns, and search pays for ranking and snippet work over the
-matches (see "Where the time goes").
+Recall-all trails any-hit because many questions name several answer
+sessions. The ten-question sample at the head of the file scores 1.000 on
+both, which is why a slice of a few questions is not representative.
+
+`--limit N` runs the first N questions of whatever file it is given, which
+is the practical way to try a subset without splitting the file.
 
 ## Measured: LoCoMo
 
