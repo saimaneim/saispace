@@ -162,9 +162,11 @@ async fn read_observations(
     let sql = format!(
         "SELECT id, type AS kind, title, content, {optional} FROM observations {live} ORDER BY id"
     );
-    Ok(sqlx::query_as::<_, Observation>(&sql)
-        .fetch_all(source)
-        .await?)
+    Ok(
+        sqlx::query_as::<_, Observation>(sqlx::AssertSqlSafe(sql.as_str()))
+            .fetch_all(source)
+            .await?,
+    )
 }
 
 async fn read_sessions(source: &SqlitePool) -> CoreResult<Vec<Session>> {
@@ -179,7 +181,11 @@ async fn read_sessions(source: &SqlitePool) -> CoreResult<Vec<Session>> {
         "SELECT CAST(id AS TEXT) AS id, summary, {optional} FROM sessions
          WHERE summary IS NOT NULL AND trim(summary) <> '' ORDER BY id"
     );
-    Ok(sqlx::query_as::<_, Session>(&sql).fetch_all(source).await?)
+    Ok(
+        sqlx::query_as::<_, Session>(sqlx::AssertSqlSafe(sql.as_str()))
+            .fetch_all(source)
+            .await?,
+    )
 }
 
 /// Sessions whose summary engram also saved as a `session_summary`

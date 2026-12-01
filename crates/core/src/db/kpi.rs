@@ -1458,7 +1458,10 @@ mod tests {
                 break;
             }
             let sql = std::fs::read_to_string(path).expect("read mig");
-            sqlx::raw_sql(&sql).execute(db.pool()).await.expect("apply");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str()))
+                .execute(db.pool())
+                .await
+                .expect("apply");
         }
 
         let unique = db
@@ -1500,7 +1503,7 @@ mod tests {
         let migration_sql =
             std::fs::read_to_string(mig_dir.join("20261202000000_kpi_scope_project_id.sql"))
                 .expect("read new mig");
-        sqlx::raw_sql(&migration_sql)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(migration_sql.as_str()))
             .execute(db.pool())
             .await
             .expect("apply new mig");

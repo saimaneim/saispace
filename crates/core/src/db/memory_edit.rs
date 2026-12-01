@@ -72,7 +72,7 @@ impl Db {
             "
         );
 
-        let query_result = sqlx::query_as::<_, Memory>(&sql)
+        let query_result = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(title)
             .bind(content)
             .bind(input.kind)

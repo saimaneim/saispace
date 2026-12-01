@@ -251,7 +251,7 @@ impl Db {
                      created_at ASC, id ASC
             "
         );
-        let tasks = sqlx::query_as::<_, Task>(&tasks_sql)
+        let tasks = sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(tasks_sql.as_str()))
             .bind(project_id)
             .fetch_all(&self.pool)
             .await?;
@@ -303,14 +303,14 @@ impl Db {
             ORDER BY position ASC, created_at ASC
             "
         );
-        let goals = sqlx::query_as::<_, Goal>(&goals_sql)
+        let goals = sqlx::query_as::<_, Goal>(sqlx::AssertSqlSafe(goals_sql.as_str()))
             .bind(project_id)
             .fetch_all(&self.pool)
             .await?;
 
         let (by_goal, progress) = self.goal_tasks_and_progress(project_id).await?;
 
-        let loose_tasks = sqlx::query_as::<_, Task>(&format!(
+        let loose_tasks = sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
             r"
             SELECT {TASK_COLUMNS}
             FROM tasks
@@ -319,7 +319,7 @@ impl Db {
               AND status IN ('todo', 'in_progress', 'blocked')
             ORDER BY created_at ASC, id ASC
             "
-        ))
+        )))
         .bind(project_id)
         .fetch_all(&self.pool)
         .await?;
