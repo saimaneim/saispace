@@ -584,7 +584,11 @@ mod tests {
 
     #[test]
     fn short_credential_assignments_never_become_triggers() {
-        let short = vec!["login failed password=hunter2".to_string()];
+        let short = vec![
+            "login failed password=hunter2".to_string(),
+            r#""password":"hunter2""#.to_string(),
+            "password='hunter2'".to_string(),
+        ];
         let kept = importable_triggers(&short, &[]);
         assert_eq!(kept.len(), 0, "{kept:?}");
         let benign = vec!["Permission denied (publickey)".to_string()];
