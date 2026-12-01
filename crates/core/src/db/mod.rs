@@ -56,13 +56,44 @@ fn file_options(options: SqliteConnectOptions) -> SqliteConnectOptions {
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5))
-        .pragma("journal_size_limit", "67108864")
+        // Every short-lived process (a hook, `sai`, an agent) rebuilds the
+        // WAL index on open by scanning the whole file: a 64 MiB WAL made
+        // every command pay tens of milliseconds. Keep it near 1 MiB.
+        .pragma("journal_size_limit", "1048576")
+        .pragma("wal_autocheckpoint", "256")
         // WAL with NORMAL is crash-safe for this use (a lost last transaction
         // on power loss, never a corrupt file) and drops an fsync per write.
         .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
         // 16 MiB of page cache: the index and the hottest rows stay in memory
         // instead of going through a syscall per page.
         .pragma("cache_size", "-16000")
+}
+
+/// Truncates the write-ahead log of a database file.
+///
+/// Every `sai` run, hook or agent is a short-lived process, and opening the
+/// database rebuilds the WAL index by scanning the whole file. Left alone the
+/// log grows to tens of megabytes and every command pays for it, so a one-shot
+/// command calls this once it is done. Errors are ignored: the log is an
+/// optimisation, not data.
+pub async fn truncate_wal(path: &std::path::Path) {
+    use sqlx::Connection as _;
+    let options = file_options(SqliteConnectOptions::new().filename(path));
+    let Ok(mut connection) = sqlx::SqliteConnection::connect_with(&options).await else {
+        return;
+    };
+    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut connection)
+        .await;
+    let _ = connection.close().await;
+}
+
+/// Size in bytes of the write-ahead log next to a database file.
+#[must_use]
+pub fn wal_size(path: &std::path::Path) -> u64 {
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    std::fs::metadata(wal).map_or(0, |meta| meta.len())
 }
 
 #[derive(Debug, Clone)]

@@ -185,6 +185,14 @@ fn main() -> ExitCode {
         Command::Kpi(args) => kpi::run(&args).map(|()| ExitCode::SUCCESS),
         Command::Tui(args) => tui::run(&args).map(|()| ExitCode::SUCCESS),
     };
+    // A hook or an agent runs `sai` many times a day, and every start rebuilds
+    // the WAL index by scanning the file: keep it small after the command.
+    if let Ok(path) = saispace_core::default_db_path()
+        && saispace_core::db::wal_size(&path) > 1_000_000
+        && let Ok(runtime) = tokio::runtime::Builder::new_current_thread().build()
+    {
+        runtime.block_on(saispace_core::db::truncate_wal(&path));
+    }
     match result {
         Ok(code) => code,
         Err(err) => {
