@@ -455,16 +455,28 @@ fn sai_with_stdin(sb: &Sandbox, args: &[&str], input: &str) -> Output {
 }
 
 fn sai_with_stdin_in(sb: &Sandbox, cwd: &Path, args: &[&str], input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sai"))
-        .args(args)
+    sai_with_stdin_env(sb, cwd, args, input, &[])
+}
+
+fn sai_with_stdin_env(
+    sb: &Sandbox,
+    cwd: &Path,
+    args: &[&str],
+    input: &str,
+    env: &[(&str, &str)],
+) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sai"));
+    cmd.args(args)
         .current_dir(cwd)
         .env("SAISPACE_DB_PATH", sb.root.join("db/saispace.db"))
         .env("SAISPACE_AGENT_NAME", "cli-test")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn sai");
+        .stderr(std::process::Stdio::piped());
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let mut child = cmd.spawn().expect("spawn sai");
     std::io::Write::write_all(&mut child.stdin.take().expect("stdin"), input.as_bytes())
         .expect("write stdin");
     child.wait_with_output().expect("wait sai")
@@ -1069,6 +1081,59 @@ fn memory_context_answers_cursor_with_additional_context() {
         .as_str()
         .expect("additional_context");
     assert!(text.contains("Titulo cursor"), "{text}");
+}
+
+#[test]
+fn memory_context_speaks_gemini_and_antigravity() {
+    let sb = Sandbox::new("ctx-dialects");
+    let repo = sb.repo();
+    let saved = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Titulo dialectos",
+            "--content",
+            "Contenido",
+            "--kind",
+            "note",
+        ],
+    );
+    assert!(saved.status.success());
+
+    let gemini_input = format!(
+        r#"{{"hook_event_name":"SessionStart","session_id":"g-1","cwd":"{}"}}"#,
+        repo.display()
+    );
+    let gemini = sai_with_stdin_env(
+        &sb,
+        &repo,
+        &["memory", "context"],
+        &gemini_input,
+        &[("SAISPACE_HOOK_DIALECT", "gemini")],
+    );
+    let value: serde_json::Value = serde_json::from_slice(&gemini.stdout).expect("gemini json");
+    assert!(
+        value["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .expect("additionalContext")
+            .contains("Titulo dialectos")
+    );
+
+    let antigravity_input = format!(
+        r#"{{"hookEventName":"SessionStart","conversationId":"ag-1","workspacePaths":["{}"]}}"#,
+        repo.display()
+    );
+    let antigravity = sai_with_stdin_in(&sb, &repo, &["memory", "context"], &antigravity_input);
+    let value: serde_json::Value =
+        serde_json::from_slice(&antigravity.stdout).expect("antigravity json");
+    assert!(
+        value["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .expect("systemMessage")
+            .contains("Titulo dialectos")
+    );
 }
 
 fn seed_stale_memories(sb: &Sandbox, repo: &Path) {

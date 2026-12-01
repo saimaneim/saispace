@@ -30,6 +30,27 @@ impl NudgeSandbox {
     }
 
     fn run_sai(&self, args: &[&str], stdin: Option<&str>, extra_env: &[(&str, &Path)]) -> Output {
+        let env: Vec<(&str, &std::ffi::OsStr)> = extra_env
+            .iter()
+            .map(|(key, value)| (*key, value.as_os_str()))
+            .collect();
+        self.run_os(args, stdin, &env)
+    }
+
+    fn run_env(&self, args: &[&str], stdin: Option<&str>, extra_env: &[(&str, &str)]) -> Output {
+        let env: Vec<(&str, &std::ffi::OsStr)> = extra_env
+            .iter()
+            .map(|(key, value)| (*key, std::ffi::OsStr::new(value)))
+            .collect();
+        self.run_os(args, stdin, &env)
+    }
+
+    fn run_os(
+        &self,
+        args: &[&str],
+        stdin: Option<&str>,
+        extra_env: &[(&str, &std::ffi::OsStr)],
+    ) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_sai"));
         cmd.args(args)
             .current_dir(&self.root)
@@ -157,6 +178,42 @@ fn nudge_cursor_payloads_use_its_fields_and_schema() {
     assert!(looped_out.status.success());
     assert_eq!(stdout_str(&looped_out), "");
     assert!(!sb.root.join("data/nudged/conv-2").exists());
+}
+
+#[test]
+fn gemini_and_antigravity_reminders_follow_their_envelopes() {
+    let sb = NudgeSandbox::new("dialects");
+
+    // Gemini's BeforeAgent adds context as JSON, never plain text.
+    let gemini = sb.run_env(
+        &["memory", "nudge"],
+        Some(
+            r#"{"hook_event_name":"BeforeAgent","session_id":"g1","cwd":"/tmp","prompt":"No hagas eso, usa pnpm"}"#,
+        ),
+        &[("SAISPACE_HOOK_DIALECT", "gemini")],
+    );
+    assert!(gemini.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&gemini.stdout).expect("gemini json");
+    assert_eq!(
+        value["hookSpecificOutput"]["additionalContext"],
+        CORRECTION_REMINDER
+    );
+
+    // Antigravity names the session and the prompt in camelCase.
+    let antigravity = sb.run_env(
+        &["memory", "nudge"],
+        Some(
+            r#"{"hookEventName":"BeforeAgent","conversationId":"ag-1","workspacePaths":["/tmp"],"lastUserInput":"No hagas eso, usa pnpm"}"#,
+        ),
+        &[("SAISPACE_HOOK_DIALECT", "antigravity")],
+    );
+    assert!(antigravity.status.success());
+    let value: serde_json::Value =
+        serde_json::from_slice(&antigravity.stdout).expect("antigravity json");
+    assert_eq!(
+        value["injectSteps"][0]["systemMessage"]["systemMessage"],
+        CORRECTION_REMINDER
+    );
 }
 
 #[test]

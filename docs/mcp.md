@@ -28,6 +28,20 @@ Or in a JSON client config:
 any client listed in `sai setup --help`; `sai setup manual` prints the JSON
 entry for anything else. Restart the agent afterwards.
 
+## Claude Code plugin
+
+The repository is also a Claude Code marketplace, so Claude can install the
+hooks and the MCP server as one versioned unit:
+
+```sh
+claude plugin marketplace add saimaneim/saispace
+claude plugin install saispace@saispace
+```
+
+`sai` and `saispace-mcp` must still be on the PATH. Do not also run
+`sai setup claude` while the plugin is enabled: both would inject the index at
+session start. To go back to the plain setup, uninstall the plugin first.
+
 ## Tools
 
 `doctor`, `save_memory`, `search_memory`, `memory_context`, `get_memory`,
@@ -35,6 +49,10 @@ entry for anything else. Restart the agent afterwards.
 `get_project_context` (re-detects the stack), `create_goal`, `update_goal`,
 `get_active_plan`, `create_task`, `update_task`, `complete_task`,
 `list_secrets`, `request_secret_access`.
+
+`save_memory` also takes `supersedes` (the id of the memory this one replaces:
+it stays for audit but leaves search, and its triggers move here when the new
+memory has none), `pinned`, `triggers`, `expires_at` and `personal`.
 
 Example `save_memory` payload:
 

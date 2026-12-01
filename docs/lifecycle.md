@@ -11,14 +11,17 @@ error trigger.
 | Tool call matches a trigger | Injects the matching lesson before the retry (once per session). |
 | Session ends | Nudges to persist lessons when corrections or repeated errors went unsaved. |
 
-`sai setup claude` installs the Claude Code hooks and `sai setup cursor-hooks`
-the Cursor ones (`~/.cursor/hooks.json`); the OpenCode plugin handles the same
-lifecycle events in OpenCode. All of them write to the same database, so a
-lesson learned in one agent is available in the others.
+`sai setup claude` installs the Claude Code hooks, `sai setup cursor-hooks`
+the Cursor ones (`~/.cursor/hooks.json`), `sai setup gemini-cli-hooks` and
+`sai setup qwen-code-hooks` the Gemini-style JSON hooks, and the OpenCode
+plugin handles the same lifecycle events there. All of them write to the same
+database, so a lesson learned in one agent is available in the others.
 
 Cursor has no hook that adds context to a prompt, so its correction nudge is
 counted in `sai kpi` but not shown to the agent; lessons still come back after
-a tool error or a repeated failure.
+a tool error or a repeated failure. Antigravity's `PostToolUse` only accepts an
+empty object, so `sai setup antigravity-hooks` injects the index at session
+start and nothing after a tool.
 
 ## Memory kinds
 

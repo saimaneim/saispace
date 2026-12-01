@@ -95,6 +95,9 @@ redacted, so review imported summaries before syncing.
 sai skills sync              # link .agents/skills into .claude/skills (Claude Code)
 sai setup claude             # Claude Code memory hooks (MCP server: see mcp.md)
 sai setup cursor-hooks       # Cursor memory hooks (~/.cursor/hooks.json)
+sai setup gemini-cli-hooks   # Gemini CLI hooks (~/.gemini/settings.json)
+sai setup qwen-code-hooks    # Qwen Code hooks (~/.qwen/settings.json)
+sai setup antigravity-hooks  # Antigravity session index (~/.gemini/config/hooks.json)
 sai setup opencode           # OpenCode plugin
 sai setup cursor             # any client in `sai setup --help`, backs up with .bak
 sai setup rules              # copy ~/.config/saispace/rules.md to every installed agent
@@ -104,6 +107,10 @@ Setup targets: `claude`, `opencode`, `cursor`, `windsurf`, `vscode`, `codex`,
 `gemini-cli`, `antigravity`, `claude-desktop`, `zed`, `cline`, `roo-code`,
 `kilo-code`, `amp`, `qwen-code`, `crush`, `kiro`, `junie`, `copilot-cli`,
 `droid`, `continue`, `lm-studio` and `manual` (prints the config to paste).
+
+The `-hooks` variants install the memory lifecycle hooks where the client
+supports them instead of only registering the MCP server: `cursor-hooks`,
+`gemini-cli-hooks`, `qwen-code-hooks` and `antigravity-hooks`.
 
 ## Diagnostics and upkeep
 

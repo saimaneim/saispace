@@ -89,6 +89,12 @@ impl Sandbox {
         assert!(out.status.success());
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
+
+    fn hook_env(&self, payload: &serde_json::Value, env: &[(&str, &str)]) -> String {
+        let out = self.sai(&["memory", "nudge"], Some(&payload.to_string()), env);
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
 }
 
 impl Drop for Sandbox {
@@ -188,6 +194,62 @@ fn cursor_tool_events_get_additional_context_and_use_workspace_roots() {
         "tool_output": "{\"exitCode\":1,\"stderr\":\"Exit code 144\"}",
     });
     assert!(sb.hook(&success).contains("additional_context"));
+}
+
+#[test]
+fn gemini_after_tool_recalls_and_antigravity_stays_quiet() {
+    let sb = Sandbox::new("gemini-recall");
+    let cwd = sb.project().display().to_string();
+    sb.ok(
+        &[
+            "memory",
+            "save",
+            "--global",
+            "--kind",
+            "bugfix",
+            "--title",
+            "pkill -f se mata a sí mismo",
+            "--content",
+            "What: exit 144.\nLearned: usa pkill -f \"[p]atrón\" o el PID.",
+            "--trigger",
+            "Exit code 144",
+        ],
+        &[],
+    );
+
+    let gemini = serde_json::json!({
+        "hook_event_name": "AfterTool",
+        "session_id": "g-1",
+        "cwd": cwd,
+        "tool_name": "run_shell_command",
+        "tool_input": { "command": "pkill -f server" },
+        "tool_response": {
+            "llmContent": "Exit code 144",
+            "returnDisplay": "Exit code 144",
+            "error": "Exit code 144",
+        },
+    });
+    let out = sb.hook_env(&gemini, &[("SAISPACE_HOOK_DIALECT", "gemini")]);
+    let value: serde_json::Value = serde_json::from_str(out.trim()).expect("gemini json");
+    assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+    let context = value["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext");
+    assert!(context.contains("pkill -f se mata a sí mismo"), "{context}");
+
+    // Antigravity's tool hook only accepts `{}`: saispace stays silent.
+    let antigravity = serde_json::json!({
+        "hookEventName": "PostToolUse",
+        "conversationId": "ag-1",
+        "workspacePaths": [cwd],
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "pkill -f x" } },
+        "error": "Exit code 144",
+    });
+    assert_eq!(
+        sb.hook_env(&antigravity, &[("SAISPACE_HOOK_DIALECT", "antigravity")])
+            .trim(),
+        ""
+    );
 }
 
 #[test]

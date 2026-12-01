@@ -2,7 +2,7 @@
 //! command) that a saved lesson names in its triggers, hand that lesson to the
 //! agent before it retries. Each lesson shows once per session.
 
-use crate::nudge::{HookPayload, append_kpi_event, now_rfc3339, session_marker_path_in};
+use crate::nudge::{Dialect, HookPayload, append_kpi_event, now_rfc3339, session_marker_path_in};
 use saispace_core::recall::{MAX_RECALL_HITS, detect_hosts, normalize_text, render_recall};
 use saispace_core::{Db, MemoryScope, default_db_path};
 use serde_json::Value;
@@ -210,15 +210,16 @@ pub async fn run(payload: HookPayload) {
         return;
     }
     let context = render_recall(&hits);
-    let output = if payload.is_cursor() {
-        serde_json::json!({ "additional_context": context })
-    } else {
-        serde_json::json!({
+    let output = match payload.dialect() {
+        Dialect::Cursor => serde_json::json!({ "additional_context": context }),
+        Dialect::Claude | Dialect::Gemini => serde_json::json!({
             "hookSpecificOutput": {
                 "hookEventName": payload.event(),
                 "additionalContext": context,
             }
-        })
+        }),
+        // Antigravity's tool hook only accepts an empty object: no recall there.
+        Dialect::Antigravity => return,
     };
     let Ok(line) = serde_json::to_string(&output) else {
         return;

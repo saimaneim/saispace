@@ -340,9 +340,8 @@ const STDIN_MAX_BYTES: u64 = 64 * 1024;
 struct HookInput {
     source: Option<String>,
     cwd: Option<PathBuf>,
-    /// Cursor expects `{"additional_context": ...}` from `sessionStart`;
-    /// Claude Code adds plain stdout to the session instead.
-    cursor: bool,
+    /// Each agent reads the index in its own shape (plain text, JSON envelope).
+    dialect: crate::nudge::Dialect,
 }
 
 /// Reads the agent hook JSON from stdin. Claude Code and Cursor run
@@ -370,25 +369,37 @@ fn read_hook_input() -> Option<HookInput> {
         .get("source")
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
-    // Cursor names the project with its first workspace folder.
+    // Cursor names the project with its first workspace folder, Antigravity
+    // with `workspacePaths`.
     let cwd = value
         .get("cwd")
         .and_then(serde_json::Value::as_str)
-        .or_else(|| {
-            value
-                .get("workspace_roots")
-                .and_then(serde_json::Value::as_array)
-                .and_then(|roots| roots.first())
-                .and_then(serde_json::Value::as_str)
-        })
+        .or_else(|| first_path(&value, "workspace_roots"))
+        .or_else(|| first_path(&value, "workspacePaths"))
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
-    let cursor = value.get("cursor_version").is_some() || value.get("conversation_id").is_some();
+    let dialect = crate::nudge::dialect_from_env().unwrap_or_else(|| {
+        if value.get("cursor_version").is_some() || value.get("conversation_id").is_some() {
+            crate::nudge::Dialect::Cursor
+        } else if value.get("conversationId").is_some() {
+            crate::nudge::Dialect::Antigravity
+        } else {
+            crate::nudge::Dialect::Claude
+        }
+    });
     Some(HookInput {
         source,
         cwd,
-        cursor,
+        dialect,
     })
+}
+
+fn first_path<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .and_then(|paths| paths.first())
+        .and_then(serde_json::Value::as_str)
 }
 
 fn print_memory_line(m: &Memory) {
@@ -1077,12 +1088,11 @@ async fn context(
         } else {
             index.trim_end().to_string()
         };
-        // Cursor reads `additional_context`; any other plain stdout is Claude's.
-        if hook.as_ref().is_some_and(|h| h.cursor) {
-            crate::out!("{}", serde_json::json!({ "additional_context": text }));
-        } else {
-            crate::out!("{text}");
-        }
+        // Each agent reads the index in its own shape; Claude is plain text.
+        let dialect = hook
+            .as_ref()
+            .map_or(crate::nudge::Dialect::Claude, |h| h.dialect);
+        crate::out!("{}", crate::nudge::context_response(dialect, &text));
     }
     let _ = std::io::stdout().flush();
 

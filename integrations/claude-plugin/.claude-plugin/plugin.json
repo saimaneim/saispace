@@ -1,0 +1,11 @@
+{
+  "name": "saispace",
+  "description": "Memory index at session start, lessons after errors and a nudge to save what was learned.",
+  "author": {
+    "name": "saimaneim"
+  },
+  "homepage": "https://github.com/saimaneim/saispace",
+  "repository": "https://github.com/saimaneim/saispace",
+  "license": "MIT",
+  "keywords": ["memory", "hooks", "mcp", "plan"]
+}
