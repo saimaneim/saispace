@@ -101,6 +101,7 @@ async fn conventional_commits_become_anchored_memories_once() {
 #[tokio::test]
 async fn a_failing_rule_is_counted_and_explained_by_its_memory() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let root = repo();
     let db = Db::open(&dir.path().join("s.db")).await.expect("db");
     db.record_check_failures(&[("no-unwrap".to_string(), "src/a.rs".to_string())])
         .await
@@ -114,7 +115,7 @@ async fn a_failing_rule_is_counted_and_explained_by_its_memory() {
     assert_eq!(frequent[0].failures, 2);
 
     assert!(
-        db.memory_for_file("src/a.rs")
+        db.memory_for_file(root.path(), "src/a.rs")
             .await
             .expect("lookup")
             .is_none()
@@ -131,13 +132,12 @@ async fn a_failing_rule_is_counted_and_explained_by_its_memory() {
         })
         .await
         .expect("save");
-    let root = repo();
     commit(root.path(), "feat: seed", "src/a.rs");
     db.set_memory_anchors(memory.id, root.path(), &["src/a.rs".to_string()], "HEAD")
         .await
         .expect("anchor");
     assert_eq!(
-        db.memory_for_file("src/a.rs")
+        db.memory_for_file(root.path(), "src/a.rs")
             .await
             .expect("lookup")
             .as_deref(),

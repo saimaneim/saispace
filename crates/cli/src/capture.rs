@@ -71,7 +71,22 @@ pub fn run(cmd: &CaptureCommand) -> CliResult<()> {
 /// Writes `.git/hooks/post-commit` when it is free; never replaces a hook the
 /// user already has.
 fn install_post_commit(root: &Path, json: bool) -> CliResult<()> {
-    let hook = root.join(".git/hooks/post-commit");
+    // `git rev-parse --git-path` knows about worktrees and core.hooksPath.
+    let relative = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--git-path", "hooks/post-commit"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| ".git/hooks/post-commit".to_string());
+    let hook = if Path::new(&relative).is_absolute() {
+        std::path::PathBuf::from(&relative)
+    } else {
+        root.join(&relative)
+    };
     if hook.exists() {
         if !json {
             crate::out!(

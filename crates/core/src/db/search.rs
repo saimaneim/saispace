@@ -330,6 +330,20 @@ impl Db {
         let visible = usize::try_from(limit).unwrap_or(1);
         let now = Utc::now();
         let seeds = rerank(hits, &meta, &anchors, now, visible);
+        self.expand_one_hop(seeds, &mut meta, &anchors, scope, visible, now)
+            .await
+    }
+
+    /// Adds the neighbors of the seeds with a fraction of their score.
+    async fn expand_one_hop(
+        &self,
+        seeds: Vec<SearchHit>,
+        meta: &mut HashMap<Uuid, RankMeta>,
+        anchors: &HashMap<Uuid, AnchorState>,
+        scope: MemoryScope,
+        visible: usize,
+        now: DateTime<Utc>,
+    ) -> CoreResult<Vec<SearchHit>> {
         let seed_ids: Vec<Uuid> = seeds
             .iter()
             .filter(|h| h.kind == SearchKind::Memory)
@@ -338,35 +352,41 @@ impl Db {
         if seed_ids.is_empty() {
             return Ok(seeds);
         }
-        // One hop: neighbors of the seeds, worth a fraction of the weakest of
-        // them, so they widen the answer without taking it over.
         let weakest = seeds
             .iter()
             .filter(|h| h.kind == SearchKind::Memory)
             .map(|h| {
                 let mut copy = h.clone();
-                score_hit(&mut copy, &meta, &anchors, now)
+                score_hit(&mut copy, meta, anchors, now)
             })
             .fold(f64::INFINITY, f64::min);
         let mut scored: Vec<(f64, SearchHit)> = Vec::new();
         for hit in &seeds {
             let mut copy = hit.clone();
-            let seed_score = score_hit(&mut copy, &meta, &anchors, now);
+            let seed_score = score_hit(&mut copy, meta, anchors, now);
             scored.push((seed_score, copy));
         }
-        for (neighbor, weight) in self
+        let neighbors = self
             .linked_neighbors(&seed_ids, scope, MAX_NEIGHBORS)
-            .await?
-        {
+            .await?;
+        let neighbor_ids: Vec<Uuid> = neighbors.iter().map(|(hit, _)| hit.id).collect();
+        let mut neighbor_anchors = self.anchor_states(&neighbor_ids).await?;
+        for (neighbor, weight) in neighbors {
             if seeds.iter().any(|hit| hit.id == neighbor.id) {
                 continue;
             }
             let mut hit = neighbor;
-            let hop_score = weakest * HOP_DECAY * weight;
-            hit.anchor = anchors
-                .get(&hit.id)
-                .filter(|state| **state != AnchorState::Fresh)
-                .map(|state| state.as_str().to_string());
+            let mut hop_score = weakest * HOP_DECAY * weight;
+            if let Some(state) = neighbor_anchors.remove(&hit.id)
+                && state != AnchorState::Fresh
+            {
+                hop_score *= if state == AnchorState::Orphaned {
+                    ORPHANED_PENALTY
+                } else {
+                    STALE_PENALTY
+                };
+                hit.anchor = Some(state.as_str().to_string());
+            }
             meta.insert(
                 hit.id,
                 RankMeta {
@@ -378,7 +398,7 @@ impl Db {
             );
             scored.push((hop_score, hit));
         }
-        Ok(visible_from(scored, &meta, visible))
+        Ok(visible_from(scored, meta, visible))
     }
 
     /// One hop through `memory_links` from the seed memories, keeping the

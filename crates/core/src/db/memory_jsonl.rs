@@ -110,22 +110,22 @@ impl Db {
     }
 
     /// Merges a JSONL file into the project: upsert by id, never overwrite a
-    /// newer local edit and never delete a memory the file does not mention.
+    /// newer local edit, never delete a memory the file does not mention. The
+    /// whole file is parsed before anything is written and runs in one
+    /// transaction, so a bad line changes nothing.
     ///
     /// # Errors
     ///
-    /// Returns an error if the file or the memories cannot be read or written.
+    /// Returns an error if the text is not valid JSONL or cannot be written.
+    #[allow(clippy::too_many_lines)] // one pass: parse, compare, upsert, tombstones
     pub async fn import_memory_jsonl(
         &self,
         project_id: Uuid,
         project_name: &str,
         text: &str,
+        dry_run: bool,
     ) -> CoreResult<JsonlReport> {
-        let mut report = JsonlReport::default();
-        let mut seen: HashSet<Uuid> = HashSet::new();
-        // Superseded rows are applied after the whole file is in, or a
-        // tombstone could point at a row that has not been inserted yet.
-        let mut tombstones: Vec<(Uuid, Uuid)> = Vec::new();
+        let mut entries = Vec::new();
         for (index, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() {
@@ -134,18 +134,32 @@ impl Db {
             let entry: JsonlMemory = serde_json::from_str(line).map_err(|err| {
                 CoreError::Validation(format!("line {}: invalid JSON: {err}", index + 1))
             })?;
+            entries.push(entry);
+        }
+        let mut report = JsonlReport::default();
+        let mut seen: HashSet<Uuid> = HashSet::new();
+        let mut tombstones: Vec<(Uuid, Uuid)> = Vec::new();
+        let mut tx = self.pool.begin().await?;
+        for entry in entries {
             if !seen.insert(entry.id) {
                 report.skipped += 1;
                 continue;
             }
-            let existing: Option<(DateTime<Utc>,)> =
-                sqlx::query_as("SELECT updated_at FROM memories WHERE id = ?1")
+            let existing: Option<(Option<Uuid>, DateTime<Utc>)> =
+                sqlx::query_as("SELECT project_id, updated_at FROM memories WHERE id = ?1")
                     .bind(entry.id)
-                    .fetch_optional(self.pool())
+                    .fetch_optional(&mut *tx)
                     .await?;
             match existing {
-                Some((local,)) if local >= entry.updated_at => {
+                Some((owner, _local)) if owner != Some(project_id) => {
                     report.skipped += 1;
+                    continue;
+                }
+                Some((_, local)) if local >= entry.updated_at => {
+                    report.skipped += 1;
+                    if let Some(target) = entry.superseded_by {
+                        tombstones.push((entry.id, target));
+                    }
                     continue;
                 }
                 Some(_) => {
@@ -161,11 +175,28 @@ impl Db {
                     .bind(entry.topic_key.as_deref().unwrap_or(""))
                     .bind(entry.pinned)
                     .bind(entry.updated_at)
-                    .execute(self.pool())
+                    .execute(&mut *tx)
                     .await?;
                     report.updated += 1;
                 }
                 None => {
+                    // A row another id already owns cannot be inserted: the
+                    // topic key is unique per project.
+                    if let Some(topic) = entry.topic_key.as_deref().filter(|t| !t.is_empty()) {
+                        let taken: Option<(i64,)> = sqlx::query_as(
+                            "SELECT 1 FROM memories
+                             WHERE project_id = ?1 AND topic_key = ?2 AND id <> ?3",
+                        )
+                        .bind(project_id)
+                        .bind(topic)
+                        .bind(entry.id)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                        if taken.is_some() {
+                            report.skipped += 1;
+                            continue;
+                        }
+                    }
                     sqlx::query(
                         "INSERT INTO memories
                            (id, project_id, project_name, kind, title, content, topic_key,
@@ -182,7 +213,7 @@ impl Db {
                     .bind(entry.pinned)
                     .bind(entry.created_at)
                     .bind(entry.updated_at)
-                    .execute(self.pool())
+                    .execute(&mut *tx)
                     .await?;
                     report.added += 1;
                 }
@@ -199,10 +230,44 @@ impl Db {
             )
             .bind(id)
             .bind(target)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
         }
+        if dry_run {
+            tx.rollback().await?;
+        } else {
+            tx.commit().await?;
+        }
         Ok(report)
+    }
+
+    /// Ids in `text` that this database does not have yet, so an export never
+    /// replaces a file the local database cannot fully reproduce.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the text is invalid or the ids cannot be read.
+    pub async fn jsonl_unknown_ids(&self, text: &str) -> CoreResult<Vec<Uuid>> {
+        let mut ids = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let entry: JsonlMemory = serde_json::from_str(line)?;
+            ids.push(entry.id);
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT id FROM memories WHERE id IN (");
+        for (index, id) in ids.iter().enumerate() {
+            if index > 0 {
+                query.push(", ");
+            }
+            query.push_bind(*id);
+        }
+        query.push(")");
+        let known: Vec<(Uuid,)> = query.build_query_as().fetch_all(self.pool()).await?;
+        let known: HashSet<Uuid> = known.into_iter().map(|(id,)| id).collect();
+        Ok(ids.into_iter().filter(|id| !known.contains(id)).collect())
     }
 }
 

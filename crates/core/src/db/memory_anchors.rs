@@ -42,6 +42,28 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Paths that differ from `commit`, in the index and in the working tree.
+/// `None` when Git cannot tell (a rewritten or garbage-collected commit),
+/// which counts as stale rather than fresh.
+fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String>> {
+    let diff = git(
+        root,
+        &["diff", "--name-only", "--no-renames", "-z", commit, "--"],
+    )?;
+    let mut paths: BTreeSet<String> = diff
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    // Uncommitted edits matter too: the memory saw that content.
+    if let Some(status) = git(root, &["status", "--porcelain", "-z"]) {
+        for entry in status.split('\0').filter(|e| e.len() > 3) {
+            paths.insert(entry[3..].to_string());
+        }
+    }
+    Some(paths)
+}
+
 /// `HEAD` of the repo that holds `path`, when there is one.
 #[must_use]
 pub fn head_commit(path: &Path) -> Option<String> {
@@ -181,13 +203,27 @@ impl Db {
             let text = format!("{}\n{}", memory.title, memory.content);
             files_in_text(&repo, &text, 8)
         } else {
-            explicit
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let files: Vec<String> = explicit
                 .iter()
                 .filter_map(|raw| {
-                    let candidate = repo.join(raw);
+                    let direct = repo.join(raw);
+                    let candidate = if direct.exists() {
+                        direct
+                    } else {
+                        cwd.join(raw)
+                    };
                     relative_posix(&repo, &candidate)
                 })
-                .collect()
+                .collect();
+            if files.is_empty() {
+                return Err(crate::error::CoreError::Validation(format!(
+                    "none of these files exist in {}: {}",
+                    repo.display(),
+                    explicit.join(", ")
+                )));
+            }
+            files
         };
         if !files.is_empty() {
             self.set_memory_anchors(memory_id, &repo, &files, &commit)
@@ -392,28 +428,31 @@ impl Db {
              WHERE m.superseded_by IS NULL
              ORDER BY m.updated_at DESC",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(self.pool())
         .await?;
+        // One Git call per commit, then a lookup per file.
+        let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
+        for (_, _, root, _, commit) in &rows {
+            changed
+                .entry((root.clone(), commit.clone()))
+                .or_insert_with(|| changed_paths(Path::new(root), commit));
+        }
         let mut out = Vec::new();
         for (memory_id, title, root, file, commit) in rows {
             let exists = Path::new(&root).join(&file).exists();
-            let changed = !exists
-                || git(
-                    Path::new(&root),
-                    &["diff", "--name-only", &commit, "--", &file],
-                )
-                .is_some_and(|text| !text.trim().is_empty());
-            let state = if !exists {
-                AnchorState::Orphaned
-            } else if changed {
-                AnchorState::Stale
+            let state = if exists {
+                match changed.get(&(root, commit)) {
+                    Some(Some(paths)) if paths.contains(&file) => AnchorState::Stale,
+                    Some(Some(_)) => AnchorState::Fresh,
+                    _ => AnchorState::Stale,
+                }
             } else {
-                AnchorState::Fresh
+                AnchorState::Orphaned
             };
             if state != AnchorState::Fresh {
                 out.push(StaleAnchor {
                     memory_id,
-                    title: title.clone(),
+                    title,
                     file_path: file,
                     state,
                 });

@@ -429,9 +429,9 @@ impl SaiSpaceServer {
             && let Ok(Some(project)) = self.db.get_project(project_id).await
         {
             let root = std::path::PathBuf::from(&project.path);
-            if let Err(err) = self.db.anchor_memory(saved.id, &root, files).await {
-                return format_error(&err);
-            }
+            // Anchoring is best effort: the memory is already saved and the
+            // rest of the call (personal, expiry) must still apply.
+            let _ = self.db.anchor_memory(saved.id, &root, files).await;
         }
         if params.personal == Some(true) {
             saved = match self

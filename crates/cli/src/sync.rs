@@ -100,14 +100,19 @@ pub fn sync(cmd: &SyncCommand) -> CliResult<()> {
                 let text = std::fs::read_to_string(&source).map_err(|err| {
                     CliError::Usage(format!("cannot read {}: {err}", source.display()))
                 })?;
+                let report = db
+                    .import_memory_jsonl(project.id, &project.name, &text, *dry_run)
+                    .await?;
                 if *dry_run {
-                    let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
-                    crate::out!("{} lines in {}", lines, source.display());
+                    crate::out!(
+                        "would add {} and update {} ({} unchanged) from {}",
+                        report.added,
+                        report.updated,
+                        report.skipped,
+                        source.display()
+                    );
                     return Ok(());
                 }
-                let report = db
-                    .import_memory_jsonl(project.id, &project.name, &text)
-                    .await?;
                 crate::out!(
                     "{} added, {} updated, {} unchanged",
                     report.added,

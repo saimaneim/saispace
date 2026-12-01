@@ -47,14 +47,20 @@ impl Db {
     /// # Errors
     ///
     /// Returns an error if the memory cannot be read.
-    pub async fn memory_for_file(&self, file_path: &str) -> CoreResult<Option<String>> {
+    pub async fn memory_for_file(
+        &self,
+        repo_root: &std::path::Path,
+        file_path: &str,
+    ) -> CoreResult<Option<String>> {
+        // Anchors are repository-relative: two repos can name the same file.
         let title: Option<(String,)> = sqlx::query_as(
             "SELECT m.title FROM memories m
              JOIN memory_anchors a ON a.memory_id = m.id
-             WHERE a.file_path = ?1 AND m.superseded_by IS NULL
+             WHERE a.file_path = ?1 AND a.repo_root = ?2 AND m.superseded_by IS NULL
              ORDER BY m.updated_at DESC LIMIT 1",
         )
         .bind(file_path)
+        .bind(repo_root.to_string_lossy().to_string())
         .fetch_optional(self.pool())
         .await?;
         Ok(title.map(|(title,)| title))

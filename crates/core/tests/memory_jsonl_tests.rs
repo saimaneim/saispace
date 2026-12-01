@@ -69,12 +69,12 @@ async fn import_is_idempotent_and_never_overwrites_a_newer_local_edit() {
         .expect("project")
         .id;
     let report = target
-        .import_memory_jsonl(target_project, "app", &text)
+        .import_memory_jsonl(target_project, "app", &text, false)
         .await
         .expect("import");
     assert_eq!(report.added, 1);
     let again = target
-        .import_memory_jsonl(target_project, "app", &text)
+        .import_memory_jsonl(target_project, "app", &text, false)
         .await
         .expect("import again");
     assert_eq!(again.added, 0, "second import must not duplicate");
@@ -92,7 +92,7 @@ async fn import_is_idempotent_and_never_overwrites_a_newer_local_edit() {
         .await
         .expect("edit");
     let after = target
-        .import_memory_jsonl(target_project, "app", &text)
+        .import_memory_jsonl(target_project, "app", &text, false)
         .await
         .expect("import");
     assert_eq!(after.updated, 0, "the newer local edit was overwritten");
@@ -122,7 +122,7 @@ async fn tombstones_travel_so_a_replacement_is_not_lost() {
         .expect("project")
         .id;
     target
-        .import_memory_jsonl(target_project, "app", &text)
+        .import_memory_jsonl(target_project, "app", &text, false)
         .await
         .expect("import");
     let imported_old = target.get_memory(old).await.expect("old");

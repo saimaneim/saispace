@@ -128,7 +128,8 @@ fn print_findings(findings: &[Finding]) {
 /// Records the failure and shows the memory anchored to the file, so a
 /// failing rule carries its reason. Never fails the check: a missing or
 /// broken database just means no context.
-fn explain_findings(findings: &[Finding], root: &Path) {
+/// Counts the findings, also when the output is JSON.
+fn record_failures(findings: &[Finding]) {
     if findings.is_empty() {
         return;
     }
@@ -149,12 +150,33 @@ fn explain_findings(findings: &[Finding], root: &Path) {
         return;
     };
     let _ = runtime.block_on(db.record_check_failures(&pairs));
+}
+
+fn explain_findings(findings: &[Finding], root: &Path) {
+    if findings.is_empty() {
+        return;
+    }
+    let Ok(path) = saispace_core::default_db_path() else {
+        return;
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    let Ok(db) = runtime.block_on(saispace_core::Db::open(&path)) else {
+        return;
+    };
     let mut shown = std::collections::HashSet::new();
     for finding in findings {
         if !shown.insert(finding.path.clone()) {
             continue;
         }
-        if let Ok(Some(title)) = runtime.block_on(db.memory_for_file(&finding.path)) {
+        let absolute = absolute(root, Path::new(&finding.path));
+        let repo = saispace_core::db::memory_anchors::repo_root(&absolute)
+            .unwrap_or_else(|| root.to_path_buf());
+        if let Ok(Some(title)) = runtime.block_on(db.memory_for_file(&repo, &finding.path)) {
             let _ = root;
             crate::out!(
                 "    why: {} {}",
@@ -180,6 +202,7 @@ pub fn check(args: &CheckArgs) -> CliResult<ExitCode> {
     let only: Vec<PathBuf> = args.paths.iter().map(|p| absolute(&root, p)).collect();
     let report = engine.check_tree(&root, &only);
 
+    record_failures(&report.findings);
     if args.json {
         crate::out!("{}", serde_json::to_string_pretty(&report)?);
     } else {
