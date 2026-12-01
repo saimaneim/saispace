@@ -48,6 +48,39 @@ search checks only its own candidates: a changed file marks the memory
 than hidden. Outside a repository nothing is anchored and the save works the
 same.
 
+### Capturing commits
+
+```sh
+sai capture git                 # fix/feat commits become memories, anchored to their files
+sai capture git --install-hook  # opt-in post-commit hook (never replaces an existing one)
+```
+
+Only commits whose subject starts with a conventional prefix (`fix:`, `feat:`,
+`refactor:`, `perf:`, `docs:`) become memories; the rest are counted and
+skipped. `Decision:` and `Gotcha:` trailers in the body are kept, and the
+files the commit touched become its anchors. Running it again does not
+duplicate anything: each commit maps to one memory through its sha.
+
+### Sharing with git as JSONL
+
+```sh
+sai sync jsonl                 # .saispace/memories.jsonl: one memory per line
+sai sync import-jsonl [--dry-run]
+```
+
+The file is deterministic (fixed key order, LF, sorted by `created_at` then
+`id`) so a diff only shows what changed. It carries decisions, architecture,
+bugfixes and other curated kinds with their tombstones (`superseded_by`);
+session summaries and notes stay local unless `--all` is passed. Import is an
+idempotent upsert by id, never overwrites a newer local edit and never deletes
+a memory the file does not mention.
+
+### Failing checks leave a trace
+
+Every failing `.agents/checks` rule is counted per file, and a finding whose
+file has an anchored memory prints `why: <memory>` under it, so the rule
+carries its reason.
+
 ### Versioning
 
 ```sh

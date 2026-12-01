@@ -125,6 +125,46 @@ fn print_findings(findings: &[Finding]) {
     }
 }
 
+/// Records the failure and shows the memory anchored to the file, so a
+/// failing rule carries its reason. Never fails the check: a missing or
+/// broken database just means no context.
+fn explain_findings(findings: &[Finding], root: &Path) {
+    if findings.is_empty() {
+        return;
+    }
+    let pairs: Vec<(String, String)> = findings
+        .iter()
+        .map(|f| (f.rule.clone(), f.path.clone()))
+        .collect();
+    let Ok(path) = saispace_core::default_db_path() else {
+        return;
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    let Ok(db) = runtime.block_on(saispace_core::Db::open(&path)) else {
+        return;
+    };
+    let _ = runtime.block_on(db.record_check_failures(&pairs));
+    let mut shown = std::collections::HashSet::new();
+    for finding in findings {
+        if !shown.insert(finding.path.clone()) {
+            continue;
+        }
+        if let Ok(Some(title)) = runtime.block_on(db.memory_for_file(&finding.path)) {
+            let _ = root;
+            crate::out!(
+                "    why: {} {}",
+                title,
+                crate::style::dim(format!("(sai memory search {})", finding.path))
+            );
+        }
+    }
+}
+
 pub fn check(args: &CheckArgs) -> CliResult<ExitCode> {
     let root = root()?;
     let mut defs = load_rules(&root)?;
@@ -144,6 +184,7 @@ pub fn check(args: &CheckArgs) -> CliResult<ExitCode> {
         crate::out!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print_findings(&report.findings);
+        explain_findings(&report.findings, &root);
         let status = if report.findings.is_empty() {
             crate::style::green("ok")
         } else {

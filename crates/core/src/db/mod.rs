@@ -7,6 +7,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub mod activity;
+pub mod capture;
+pub mod check_failures;
 pub mod goal;
 pub mod import;
 pub mod import_claude_code;
