@@ -198,11 +198,13 @@ impl Db {
                AND id NOT IN (SELECT memory_id FROM memory_expiry WHERE expires_at <= ?2)
              ORDER BY id"
         );
-        Ok(sqlx::query_as::<_, Memory>(&sql)
-            .bind(project_id)
-            .bind(Utc::now())
-            .fetch_all(self.pool())
-            .await?)
+        Ok(
+            sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(project_id)
+                .bind(Utc::now())
+                .fetch_all(self.pool())
+                .await?,
+        )
     }
 
     /// Writes the project's shareable knowledge under `dir`.

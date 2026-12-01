@@ -23,13 +23,13 @@ pub(crate) async fn insert_task(
     goal_id: Option<Uuid>,
     now: chrono::DateTime<Utc>,
 ) -> CoreResult<Task> {
-    let task = sqlx::query_as::<_, Task>(&format!(
+    let task = sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
         r"
         INSERT INTO tasks (id, project_id, title, status, priority, goal_id, created_at, updated_at, completed_at)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)
         RETURNING {TASK_COLUMNS}
         "
-    ))
+    )))
     .bind(Uuid::now_v7())
     .bind(project_id)
     .bind(title)
@@ -77,13 +77,13 @@ impl Db {
     ///
     /// Returns an error if the query fails.
     pub async fn get_task(&self, id: Uuid) -> CoreResult<Option<Task>> {
-        let task = sqlx::query_as::<_, Task>(&format!(
+        let task = sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
             r"
             SELECT {TASK_COLUMNS}
             FROM tasks
             WHERE id = ?1
             "
-        ))
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
@@ -95,14 +95,14 @@ impl Db {
     ///
     /// Returns an error if the tasks cannot be loaded.
     pub async fn list_tasks_by_project(&self, project_id: Uuid) -> CoreResult<Vec<Task>> {
-        let tasks = sqlx::query_as::<_, Task>(&format!(
+        let tasks = sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
             r"
             SELECT {TASK_COLUMNS}
             FROM tasks
             WHERE project_id = ?1
             ORDER BY created_at ASC
             "
-        ))
+        )))
         .bind(project_id)
         .fetch_all(&self.pool)
         .await?;
@@ -122,7 +122,7 @@ impl Db {
             .transpose()?;
         let now = Utc::now();
 
-        let updated = sqlx::query_as::<_, Task>(&format!(
+        let updated = sqlx::query_as::<_, Task>(sqlx::AssertSqlSafe(format!(
             r"
             UPDATE tasks
             SET title = COALESCE(?1, title),
@@ -137,7 +137,7 @@ impl Db {
             WHERE id = ?5
             RETURNING {TASK_COLUMNS}
             "
-        ))
+        )))
         .bind(title)
         .bind(input.status)
         .bind(input.priority)

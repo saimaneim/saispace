@@ -13,7 +13,7 @@ impl Db {
     pub async fn set_project_pinned(&self, id: Uuid, pinned: bool) -> CoreResult<Project> {
         let sql =
             format!("UPDATE projects SET pinned = ?1 WHERE id = ?2 RETURNING {PROJECT_COLUMNS}");
-        sqlx::query_as::<_, Project>(&sql)
+        sqlx::query_as::<_, Project>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(pinned)
             .bind(id)
             .fetch_optional(&self.pool)

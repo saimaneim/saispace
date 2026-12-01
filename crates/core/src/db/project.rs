@@ -23,13 +23,13 @@ impl Db {
         let id = Uuid::now_v7();
         let now = Utc::now();
 
-        let project = sqlx::query_as::<_, Project>(&format!(
+        let project = sqlx::query_as::<_, Project>(sqlx::AssertSqlSafe(format!(
             r"
             INSERT INTO projects (id, name, path, status, created_at, updated_at)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             RETURNING {PROJECT_COLUMNS}
             ",
-        ))
+        )))
         .bind(id)
         .bind(name)
         .bind(path)
@@ -47,13 +47,13 @@ impl Db {
     ///
     /// Returns an error if the query fails.
     pub async fn get_project(&self, id: Uuid) -> CoreResult<Option<Project>> {
-        let project = sqlx::query_as::<_, Project>(&format!(
+        let project = sqlx::query_as::<_, Project>(sqlx::AssertSqlSafe(format!(
             r"
             SELECT {PROJECT_COLUMNS}
             FROM projects
             WHERE id = ?1
             ",
-        ))
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
@@ -65,13 +65,13 @@ impl Db {
     ///
     /// Returns an error if the query fails.
     pub async fn get_project_by_path(&self, path: &str) -> CoreResult<Option<Project>> {
-        let project = sqlx::query_as::<_, Project>(&format!(
+        let project = sqlx::query_as::<_, Project>(sqlx::AssertSqlSafe(format!(
             r"
             SELECT {PROJECT_COLUMNS}
             FROM projects
             WHERE path = ?1
             ",
-        ))
+        )))
         .bind(path)
         .fetch_optional(&self.pool)
         .await?;
@@ -83,13 +83,13 @@ impl Db {
     ///
     /// Returns an error if the projects cannot be loaded.
     pub async fn list_projects(&self) -> CoreResult<Vec<Project>> {
-        let projects = sqlx::query_as::<_, Project>(&format!(
+        let projects = sqlx::query_as::<_, Project>(sqlx::AssertSqlSafe(format!(
             r"
             SELECT {PROJECT_COLUMNS}
             FROM projects
             ORDER BY pinned DESC, sort_order ASC, updated_at DESC
             ",
-        ))
+        )))
         .fetch_all(&self.pool)
         .await?;
 
@@ -112,7 +112,7 @@ impl Db {
             .transpose()?;
         let now = Utc::now();
 
-        let updated = sqlx::query_as::<_, Project>(&format!(
+        let updated = sqlx::query_as::<_, Project>(sqlx::AssertSqlSafe(format!(
             r"
             UPDATE projects
             SET name = COALESCE(?1, name),
@@ -122,7 +122,7 @@ impl Db {
             WHERE id = ?5
             RETURNING {PROJECT_COLUMNS}
             ",
-        ))
+        )))
         .bind(name)
         .bind(path)
         .bind(input.status)

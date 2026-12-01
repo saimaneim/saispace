@@ -476,7 +476,7 @@ impl Db {
             RETURNING {MEMORY_COLUMNS}
             "
         );
-        let memory = sqlx::query_as::<_, Memory>(&sql)
+        let memory = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::now_v7())
             .bind(input.project_id)
             .bind(project_name)
@@ -497,7 +497,7 @@ impl Db {
     /// Returns an error if the memory does not exist or the query fails.
     pub async fn get_memory(&self, id: Uuid) -> CoreResult<Memory> {
         let sql = format!("SELECT {MEMORY_COLUMNS} FROM memories WHERE id = ?1");
-        sqlx::query_as::<_, Memory>(&sql)
+        sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?
@@ -543,7 +543,7 @@ impl Db {
             LIMIT ?3
             "
         );
-        let items = sqlx::query_as::<_, Memory>(&sql)
+        let items = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(mode)
             .bind(project_id)
             .bind(limit.clamp(1, 200))
@@ -568,11 +568,13 @@ impl Db {
             LIMIT ?2
             "
         );
-        Ok(sqlx::query_as::<_, Memory>(&sql)
-            .bind(project_id)
-            .bind(limit.clamp(1, 200))
-            .fetch_all(&self.pool)
-            .await?)
+        Ok(
+            sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(project_id)
+                .bind(limit.clamp(1, 200))
+                .fetch_all(&self.pool)
+                .await?,
+        )
     }
 
     /// Session-start context: every preference, pinned memories, the newest
