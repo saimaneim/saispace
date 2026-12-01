@@ -284,7 +284,20 @@ pub fn render_context_within(
     {
         out.push_str("\nNo memories yet.\n");
     }
-    out
+    cap_context(out, max_bytes)
+}
+
+/// A hard byte cap, cut on a character boundary: sections already stop before
+/// the limit, but the header and the preamble can overshoot a tiny one.
+fn cap_context(text: String, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut cut = max_bytes.min(text.len());
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text[..cut].to_string()
 }
 
 #[must_use]
@@ -401,6 +414,29 @@ mod tests {
         assert!(
             rendered.contains("# Global memory (this directory has no memories of its own yet)")
         );
+    }
+
+    #[test]
+    fn an_explicit_budget_is_a_hard_cap() {
+        let prefs: Vec<Memory> = (0..5)
+            .map(|i| memory(&format!("Preferencia {i}"), &"texto ".repeat(40)))
+            .collect();
+        let context = MemoryContext {
+            preferences: prefs,
+            ..MemoryContext::default()
+        };
+        for budget in [0, 1, 40, 80, 400] {
+            let rendered = render_context_within(None, &context, budget);
+            assert!(
+                rendered.len() <= budget,
+                "budget {budget} produced {} bytes",
+                rendered.len()
+            );
+        }
+        // A normal budget still keeps the header and the preferences.
+        let rendered = render_context_within(None, &context, 2_000);
+        assert!(rendered.contains("Preferencia 0"), "{rendered}");
+        assert!(rendered.len() <= 2_000);
     }
 
     #[test]

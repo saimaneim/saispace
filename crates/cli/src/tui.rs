@@ -3,6 +3,7 @@
 use crate::{CliError, CliResult};
 use saispace_core::default_db_path;
 use saispace_tui::app::Lang;
+use std::io::IsTerminal as _;
 
 /// Options of `sai tui`.
 #[derive(Debug, clap::Args)]
@@ -39,6 +40,14 @@ impl TuiArgs {
 /// Returns an error if the language is unknown, the database cannot be read
 /// or the terminal fails.
 pub fn run(args: &TuiArgs) -> CliResult<()> {
+    // Without a terminal the raw error is "No such device or address"; say
+    // what the command needs instead.
+    if !std::io::stdin().is_terminal() && !std::io::stdout().is_terminal() {
+        return Err(CliError::Usage(
+            "sai tui needs an interactive terminal: run it in a terminal, not in a pipe or CI"
+                .to_string(),
+        ));
+    }
     let lang = args.language()?;
     saispace_tui::run_with_lang(
         saispace_tui::DoctorTarget {
