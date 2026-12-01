@@ -1,0 +1,52 @@
+version: 2
+
+# Patch and minor bumps arrive grouped in one PR per ecosystem so the queue
+# stays short; majors come on their own because they need a look.
+# Prefixes are `chore`: release-please ignores them, so dependency churn never
+# cuts a release.
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Madrid
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+    labels: [dependencies]
+    groups:
+      cargo-minor:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: bun
+    # apps/desktop/bun.lock is Bun's text lockfile (>=1.2).
+    directory: /apps/desktop
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Madrid
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+    labels: [dependencies]
+    groups:
+      desktop-minor:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore
+    labels: [dependencies, ci]
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
