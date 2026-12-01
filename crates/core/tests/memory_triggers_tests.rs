@@ -95,3 +95,27 @@ async fn consolidation_moves_triggers_within_the_limit() {
         .await
         .expect("still valid");
 }
+
+#[tokio::test]
+async fn adding_triggers_only_when_none_never_replaces_a_list() {
+    let db = setup().await;
+    let id = global(&db, "lockfile mismatch").await;
+    let added = db
+        .add_memory_triggers_if_none(id, &["lockfile mismatch detected"])
+        .await
+        .expect("add");
+    assert_eq!(added, vec!["lockfile mismatch detected"]);
+
+    db.set_memory_triggers(id, &["stale lockfile detected"])
+        .await
+        .expect("edit by hand");
+    let again = db
+        .add_memory_triggers_if_none(id, &["lockfile mismatch detected"])
+        .await
+        .expect("add again");
+    assert_eq!(again.len(), 0);
+    assert_eq!(
+        db.memory_triggers(id).await.expect("triggers"),
+        vec!["stale lockfile detected"]
+    );
+}

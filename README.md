@@ -164,7 +164,7 @@ Saving again with the same `--topic` updates the memory instead of creating a du
 Register the server with an MCP client, e.g. Claude Code:
 
 ```sh
-claude mcp add saispace -- saispace-mcp
+claude mcp add --scope user saispace -- saispace-mcp
 ```
 
 Or in a JSON client config:

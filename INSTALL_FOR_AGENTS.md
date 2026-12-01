@@ -23,7 +23,12 @@ sai setup <agent>
 `sai setup` backs up an existing config to `.bak` before changing it. `sai setup claude` installs memory hooks and `sai setup opencode` installs the plugin; neither registers the MCP server. For those two, also run:
 
 ```sh
-claude mcp add --scope user saispace -- saispace-mcp      # Claude Code
+# Claude Code: add once, check afterwards
+if ! claude mcp get saispace >/dev/null 2>&1; then
+  claude mcp add --scope user saispace -- saispace-mcp
+elif ! claude mcp get saispace | grep -q 'Command:.*saispace-mcp'; then
+  echo "saispace is registered with another command; run: claude mcp remove saispace -s user" >&2
+fi
 sai setup manual                             # OpenCode: prints the MCP entry to paste into its config
 ```
 
