@@ -104,3 +104,120 @@ async fn secret_values_are_encrypted_and_updatable() {
     db.delete_secret("API_KEY").await.unwrap();
     assert_eq!(db.list_secret_grants().await.unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn vault_keeps_a_private_key_and_reuses_no_nonce() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_path = dir.path().join("vault.key");
+    let vault = Vault::open(&key_path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "the vault key must be readable only by its owner"
+        );
+    }
+
+    let db = Db::open(&dir.path().join("s.db")).await.unwrap();
+    db.set_secret(&vault, "FIRST_TOKEN", "same-value", "")
+        .await
+        .unwrap();
+    db.set_secret(&vault, "SECOND_TOKEN", "same-value", "")
+        .await
+        .unwrap();
+
+    let rows: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT name, ciphertext FROM secrets ORDER BY name")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_ne!(
+        rows[0].1, rows[1].1,
+        "the same value encrypted twice must not produce the same bytes"
+    );
+
+    for name in ["FIRST_TOKEN", "SECOND_TOKEN"] {
+        let grant = db.request_secret_access(name, "claude", "").await.unwrap();
+        db.decide_secret_grant(grant.id, true).await.unwrap();
+    }
+    assert_eq!(
+        db.reveal_secret(&vault, "FIRST_TOKEN", "claude")
+            .await
+            .unwrap(),
+        "same-value"
+    );
+
+    let mut tampered = rows[0].1.clone();
+    tampered[0] ^= 0xff;
+    sqlx::query("UPDATE secrets SET ciphertext = ?1 WHERE name = 'FIRST_TOKEN'")
+        .bind(tampered)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert!(
+        db.reveal_secret(&vault, "FIRST_TOKEN", "claude")
+            .await
+            .is_err(),
+        "a modified ciphertext must fail instead of returning garbage"
+    );
+    assert_eq!(
+        db.reveal_secret(&vault, "SECOND_TOKEN", "claude")
+            .await
+            .unwrap(),
+        "same-value"
+    );
+}
+
+#[tokio::test]
+async fn sync_export_never_carries_a_secret() {
+    let (dir, db, vault) = setup().await;
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let project = db
+        .create_project(saispace_core::CreateProjectInput {
+            name: "app".to_string(),
+            path: repo.display().to_string(),
+        })
+        .await
+        .unwrap();
+    db.save_memory(saispace_core::SaveMemoryInput {
+        project_id: Some(project.id),
+        project_name: None,
+        kind: saispace_core::MemoryKind::Note,
+        title: "Deploy notes".to_string(),
+        content: "The staging token lives in the vault, never in a note.".to_string(),
+        topic_key: None,
+    })
+    .await
+    .unwrap();
+    db.set_secret(&vault, "STAGING_TOKEN", "stg-very-secret", "")
+        .await
+        .unwrap();
+
+    let out = dir.path().join("sync");
+    let counts = db.sync_export(&project, &out).await.unwrap();
+    assert_eq!(counts.memories, 1, "{counts:?}");
+    let mut text = String::new();
+    for entry in std::fs::read_dir(&out).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_file() {
+            continue;
+        }
+        let mut body = String::new();
+        let mut decoder = flate2::read::GzDecoder::new(std::fs::File::open(&path).unwrap());
+        std::io::Read::read_to_string(&mut decoder, &mut body).unwrap_or(0);
+        text.push_str(&body);
+    }
+    assert!(!text.contains("stg-very-secret"), "export leaked a secret");
+    assert!(
+        !text.contains("STAGING_TOKEN"),
+        "export leaked a secret name"
+    );
+    assert!(
+        text.contains("Deploy notes"),
+        "the memory was still exported: {text}"
+    );
+}

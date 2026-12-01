@@ -1035,6 +1035,42 @@ fn memory_context_cwd_from_json_selects_project() {
     assert!(!txt.contains("# Global memory"), "{txt}");
 }
 
+#[test]
+fn memory_context_answers_cursor_with_additional_context() {
+    let sb = Sandbox::new("ctx-cursor");
+    let repo = sb.repo();
+    let saved = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Titulo cursor",
+            "--content",
+            "Contenido",
+            "--kind",
+            "note",
+        ],
+    );
+    assert!(saved.status.success());
+
+    let input = format!(
+        r#"{{"hook_event_name":"sessionStart","conversation_id":"conv-1","cursor_version":"2.4.1","workspace_roots":["{}"]}}"#,
+        repo.display()
+    );
+    let out = sai_with_stdin_in(&sb, &repo, &["memory", "context"], &input);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).expect("cursor json");
+    let text = value["additional_context"]
+        .as_str()
+        .expect("additional_context");
+    assert!(text.contains("Titulo cursor"), "{text}");
+}
+
 fn seed_stale_memories(sb: &Sandbox, repo: &Path) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1524,9 +1560,10 @@ fn demo_runs_on_a_throwaway_database() {
     );
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("demo json");
     assert_eq!(report["memories_seeded"], 3);
+    assert_eq!(report["secrets_seeded"], 1);
     let steps = report["steps"].as_array().expect("steps");
     let names: Vec<&str> = steps.iter().filter_map(|s| s["name"].as_str()).collect();
-    assert_eq!(names, ["search", "trigger recall", "check"]);
+    assert_eq!(names, ["search", "trigger recall", "check", "secret"]);
     assert!(
         steps
             .iter()

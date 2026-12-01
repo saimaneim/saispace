@@ -20,7 +20,7 @@ sai setup <agent>
 
 `<agent>` is one of: `claude`, `opencode`, `cursor`, `windsurf`, `vscode`, `codex`, `gemini-cli`, `antigravity`, `claude-desktop`, `zed`, `cline`, `roo-code`, `kilo-code`, `amp`, `qwen-code`, `crush`, `kiro`, `junie`, `copilot-cli`, `droid`, `continue`, `lm-studio`. For any other MCP client run `sai setup manual` and paste the printed config.
 
-`sai setup` backs up an existing config to `.bak` before changing it. `sai setup claude` installs memory hooks and `sai setup opencode` installs the plugin; neither registers the MCP server. For those two, also run:
+`sai setup` backs up an existing config to `.bak` before changing it. `sai setup claude` installs memory hooks, `sai setup cursor-hooks` installs Cursor's hooks and `sai setup opencode` installs the plugin; none of them registers the MCP server. Cursor keeps its hooks in a separate file, so also run `sai setup cursor`. For Claude Code and OpenCode, run:
 
 ```sh
 # Claude Code: keep one user-scope entry, safe to repeat

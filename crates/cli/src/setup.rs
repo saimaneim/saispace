@@ -1,5 +1,5 @@
 //! `sai setup`: installs and uninstalls agent integrations (`OpenCode`, Claude Code,
-//! and the MCP server in other clients through `setup_mcp`).
+//! Cursor hooks, and the MCP server in other clients through `setup_mcp`).
 
 use crate::setup_plan::{Step, execute, print_dry_run};
 use crate::{CliError, CliResult};
@@ -23,6 +23,16 @@ const CLAUDE_HOOKS: &[(&str, &str)] = &[
     // A lesson whose trigger matches a tool's error comes back right away.
     ("PostToolUse", "sai memory nudge 2>/dev/null || true"),
     ("PostToolUseFailure", "sai memory nudge 2>/dev/null || true"),
+];
+
+/// Cursor's events, in its own camelCase. `beforeSubmitPrompt` is left out on
+/// purpose: its output can only block the prompt, so a reminder could not
+/// reach the agent, and the stop hook already counts corrections.
+const CURSOR_HOOKS: &[(&str, &str)] = &[
+    ("sessionStart", "sai memory context 2>/dev/null || true"),
+    ("postToolUse", "sai memory nudge 2>/dev/null || true"),
+    ("postToolUseFailure", "sai memory nudge 2>/dev/null || true"),
+    ("stop", "sai memory nudge 2>/dev/null || true"),
 ];
 
 const DRY_RUN_HELP: &str = "Show which files would change without touching anything";
@@ -52,6 +62,15 @@ pub enum SetupCommand {
         about = "Install or remove the saispace memory hooks in Claude Code (~/.claude/settings.json)"
     )]
     Claude {
+        #[arg(help = "Remove the saispace hooks instead of installing them", long)]
+        uninstall: bool,
+        #[arg(help = DRY_RUN_HELP, long)]
+        dry_run: bool,
+    },
+    #[command(
+        about = "Install or remove the saispace memory hooks in Cursor (~/.cursor/hooks.json)"
+    )]
+    CursorHooks {
         #[arg(help = "Remove the saispace hooks instead of installing them", long)]
         uninstall: bool,
         #[arg(help = DRY_RUN_HELP, long)]
@@ -199,6 +218,10 @@ fn claude_dir() -> CliResult<PathBuf> {
         return Ok(PathBuf::from(dir));
     }
     Ok(home_dir()?.join(".claude"))
+}
+
+fn cursor_dir() -> CliResult<PathBuf> {
+    Ok(home_dir()?.join(".cursor"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -481,6 +504,136 @@ fn plan_uninstall_claude(config: &Path) -> CliResult<Vec<Step>> {
     Ok(vec![json_step(&settings_path, &root, detail)?])
 }
 
+/// Index of a Cursor hook entry by its command. Cursor's entries are flat
+/// (`{ "command": ... }`), unlike Claude Code's `{ "hooks": [...] }` groups.
+fn cursor_entry_index(entries: &[Value], command: &str) -> Option<usize> {
+    entries
+        .iter()
+        .position(|entry| entry.get("command").and_then(Value::as_str) == Some(command))
+}
+
+/// Idempotently merges saispace memory hooks into `<config>/hooks.json`, the
+/// user-level Cursor hook file.
+///
+/// # Errors
+///
+/// Returns an error if `hooks.json` contains invalid JSON or a `hooks` value
+/// that is not a JSON object, or if the file cannot be written.
+pub fn plan_install_cursor(config: &Path) -> CliResult<Vec<Step>> {
+    let path = config.join("hooks.json");
+    let mut root = read_settings_object(&path)?;
+    let root_obj = root
+        .as_object_mut()
+        .ok_or_else(|| CliError::Usage(format!("{} debe ser un objeto JSON", path.display())))?;
+
+    if root_obj.get("version").is_none_or(Value::is_null) {
+        root_obj.insert("version".to_string(), Value::from(1));
+    }
+    if root_obj.get("hooks").is_none_or(Value::is_null) {
+        root_obj.insert("hooks".to_string(), Value::Object(Map::new()));
+    }
+    let hooks_obj = root_obj
+        .get_mut("hooks")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| {
+            CliError::Usage(format!(
+                "'hooks' in {} must be a JSON object",
+                path.display()
+            ))
+        })?;
+
+    let mut added = Vec::new();
+    for &(event, command) in CURSOR_HOOKS {
+        if hooks_obj.get(event).is_none_or(Value::is_null) {
+            hooks_obj.insert(event.to_string(), Value::Array(Vec::new()));
+        }
+        let entries = hooks_obj
+            .get_mut(event)
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| {
+                CliError::Usage(format!(
+                    "'hooks.{event}' in {} must be a JSON array",
+                    path.display()
+                ))
+            })?;
+        if cursor_entry_index(entries, command).is_none() {
+            entries.push(serde_json::json!({ "command": command }));
+            added.push(event);
+        }
+    }
+
+    if added.is_empty() {
+        return Ok(Vec::new());
+    }
+    let detail = format!("adds hooks {}", added.join(", "));
+    Ok(vec![json_step(&path, &root, detail)?])
+}
+
+/// Removes only saispace hooks from `<config>/hooks.json`, keeping other
+/// events, entries and keys. A file that held nothing else is deleted, since
+/// sai created it.
+///
+/// # Errors
+///
+/// Returns an error if `hooks.json` is invalid or cannot be written.
+pub fn plan_uninstall_cursor(config: &Path) -> CliResult<Vec<Step>> {
+    let path = config.join("hooks.json");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let mut root = read_settings_object(&path)?;
+    let Some(root_obj) = root.as_object_mut() else {
+        return Ok(Vec::new());
+    };
+    let Some(hooks_val) = root_obj.get_mut("hooks") else {
+        return Ok(Vec::new());
+    };
+    if hooks_val.is_null() {
+        return Ok(Vec::new());
+    }
+    let hooks_obj = hooks_val.as_object_mut().ok_or_else(|| {
+        CliError::Usage(format!(
+            "'hooks' in {} must be a JSON object",
+            path.display()
+        ))
+    })?;
+
+    let mut removed = Vec::new();
+    for &(event, command) in CURSOR_HOOKS {
+        let Some(entries_val) = hooks_obj.get_mut(event) else {
+            continue;
+        };
+        if entries_val.is_null() {
+            continue;
+        }
+        let entries = entries_val.as_array_mut().ok_or_else(|| {
+            CliError::Usage(format!(
+                "'hooks.{event}' in {} must be a JSON array",
+                path.display()
+            ))
+        })?;
+        let before = entries.len();
+        entries.retain(|entry| entry.get("command").and_then(Value::as_str) != Some(command));
+        if entries.len() < before {
+            removed.push(event);
+            if entries.is_empty() {
+                hooks_obj.remove(event);
+            }
+        }
+    }
+    if removed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if hooks_obj.is_empty() {
+        root_obj.remove("hooks");
+    }
+    let detail = format!("removes hooks {}", removed.join(", "));
+    if root_obj.len() == 1 && root_obj.contains_key("version") {
+        return Ok(vec![Step::remove(path, detail)]);
+    }
+    Ok(vec![json_step(&path, &root, detail)?])
+}
+
 pub fn run(cmd: &SetupCommand) -> CliResult<ExitCode> {
     if let Some((client, args)) = mcp_client(cmd) {
         run_mcp(client, args.uninstall, args.dry_run)?;
@@ -506,6 +659,7 @@ pub fn run(cmd: &SetupCommand) -> CliResult<ExitCode> {
             dry_run,
         } => run_opencode(uninstall, force, dry_run)?,
         SetupCommand::Claude { uninstall, dry_run } => run_claude(uninstall, dry_run)?,
+        SetupCommand::CursorHooks { uninstall, dry_run } => run_cursor_hooks(uninstall, dry_run)?,
         // MCP clients returned above through `mcp_client`.
         _ => {}
     }
@@ -575,6 +729,37 @@ fn run_claude(remove: bool, dry_run: bool) -> CliResult<()> {
         (false, false) => crate::out!(
             "the saispace hooks were already set up in {}",
             settings_path.display()
+        ),
+    }
+    Ok(())
+}
+
+fn run_cursor_hooks(remove: bool, dry_run: bool) -> CliResult<()> {
+    let config = cursor_dir()?;
+    let hooks_path = config.join("hooks.json");
+    let steps = if remove {
+        plan_uninstall_cursor(&config)?
+    } else {
+        plan_install_cursor(&config)?
+    };
+    if dry_run {
+        print_dry_run("Cursor", &steps, &home_dir().unwrap_or_default());
+        return Ok(());
+    }
+    execute(&steps)?;
+    let changed = !steps.is_empty();
+    match (remove, changed) {
+        (true, true) => crate::out!("saispace hooks removed from {}", hooks_path.display()),
+        (true, false) => crate::out!("there were no saispace hooks in Cursor"),
+        (false, true) => {
+            crate::out!("saispace hooks installed in {}", hooks_path.display());
+            crate::out!(
+                "Restart Cursor or open a new agent session to apply them. Needs `sai` on the PATH."
+            );
+        }
+        (false, false) => crate::out!(
+            "the saispace hooks were already set up in {}",
+            hooks_path.display()
         ),
     }
     Ok(())
@@ -783,6 +968,112 @@ mod tests {
         let hooks = group["hooks"].as_array().expect("hooks array");
         assert_eq!(hooks.len(), 1);
         assert_eq!(hooks[0]["command"], "keep-this");
+    }
+
+    #[test]
+    fn cursor_install_merges_entries_backs_up_once_and_uninstalls() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path();
+        let hooks = config.join("hooks.json");
+        let backup = config.join("hooks.json.bak");
+
+        let original = r#"{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [{ "command": "custom-start" }],
+    "afterFileEdit": [{ "command": "format.sh", "timeout": 30 }]
+  }
+}
+"#;
+        fs::write(&hooks, original).expect("write original");
+
+        let steps = super::plan_install_cursor(config).expect("plan install");
+        assert!(!steps.is_empty());
+        crate::setup_plan::execute(&steps).expect("install");
+        assert_eq!(fs::read_to_string(&backup).expect("bak"), original);
+
+        let installed: Value =
+            serde_json::from_str(&fs::read_to_string(&hooks).expect("read")).expect("json");
+        assert_eq!(installed["version"], 1);
+        assert_eq!(
+            installed["hooks"]["sessionStart"][0]["command"],
+            "custom-start"
+        );
+        assert_eq!(
+            installed["hooks"]["afterFileEdit"][0]["command"],
+            "format.sh"
+        );
+        assert_eq!(
+            installed["hooks"]["sessionStart"].as_array().unwrap().len(),
+            2
+        );
+        for (event, command) in super::CURSOR_HOOKS {
+            let entries = installed["hooks"][event].as_array().expect("array");
+            assert!(
+                entries.iter().any(|entry| entry["command"] == *command),
+                "{event} holds sai's command next to the foreign ones"
+            );
+        }
+
+        assert!(
+            super::plan_install_cursor(config)
+                .expect("idempotent")
+                .is_empty(),
+            "a second install changes nothing"
+        );
+        assert_eq!(
+            fs::read_to_string(&backup).expect("bak preserved"),
+            original
+        );
+
+        let steps = super::plan_uninstall_cursor(config).expect("plan uninstall");
+        assert!(!steps.is_empty());
+        crate::setup_plan::execute(&steps).expect("uninstall");
+        let remaining: Value =
+            serde_json::from_str(&fs::read_to_string(&hooks).expect("read")).expect("json");
+        assert_eq!(remaining["version"], 1);
+        assert_eq!(
+            remaining["hooks"]["sessionStart"][0]["command"],
+            "custom-start"
+        );
+        assert_eq!(
+            remaining["hooks"]["afterFileEdit"][0]["command"],
+            "format.sh"
+        );
+        for (event, _) in super::CURSOR_HOOKS {
+            if *event != "sessionStart" {
+                assert!(remaining["hooks"].get(*event).is_none(), "{event} is gone");
+            }
+        }
+        assert!(
+            super::plan_uninstall_cursor(config)
+                .expect("second uninstall")
+                .is_empty(),
+            "nothing left to remove"
+        );
+        assert_eq!(
+            fs::read_to_string(&backup).expect("bak still original"),
+            original
+        );
+    }
+
+    #[test]
+    fn cursor_fresh_install_writes_version_and_uninstall_deletes_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path();
+        let hooks = config.join("hooks.json");
+
+        let steps = super::plan_install_cursor(config).expect("plan");
+        crate::setup_plan::execute(&steps).expect("install");
+        let installed: Value =
+            serde_json::from_str(&fs::read_to_string(&hooks).expect("read")).expect("json");
+        assert_eq!(installed["version"], 1);
+        assert_eq!(installed["hooks"].as_object().unwrap().len(), 4);
+        assert!(!config.join("hooks.json.bak").exists());
+
+        let steps = super::plan_uninstall_cursor(config).expect("plan uninstall");
+        crate::setup_plan::execute(&steps).expect("uninstall");
+        assert!(!hooks.exists(), "a hooks.json left empty is removed");
     }
 
     #[test]

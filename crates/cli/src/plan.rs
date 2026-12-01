@@ -94,7 +94,10 @@ async fn show_plan(db: &Db) -> CliResult<()> {
         crate::out!("create one with `sai plan goal \"…\"` or `sai plan task \"…\"`");
         return Ok(());
     }
-    crate::out!("# {} plan", project.name);
+    crate::out!(
+        "{}",
+        crate::style::heading(format!("# {} plan", project.name))
+    );
     for goal in &plan.goals {
         crate::out!(
             "\n## {} {}/{} {}",
@@ -116,7 +119,7 @@ async fn show_plan(db: &Db) -> CliResult<()> {
         }
     }
     if !plan.loose_tasks.is_empty() {
-        crate::out!("\n## Loose tasks");
+        crate::out!("{}", crate::style::heading("\n## Loose tasks"));
         for task in &plan.loose_tasks {
             crate::out!(
                 "   - {} [{}] {}",

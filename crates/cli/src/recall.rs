@@ -107,11 +107,20 @@ pub(crate) fn haystack(payload: &HookPayload) -> Option<String> {
     // (a heredoc, a test fixture) and may quote any error. A content tool's
     // output is file or search content, so only its error counts.
     let mut text = String::new();
-    if !content_tool && let Some(v) = &payload.tool_response {
-        collect_strings(v, &mut text);
+    if !content_tool {
+        if let Some(v) = &payload.tool_response {
+            collect_strings(v, &mut text);
+        }
+        if let Some(v) = &payload.tool_output {
+            collect_strings(v, &mut text);
+        }
     }
     if let Some(v) = &payload.error {
         collect_strings(v, &mut text);
+    }
+    if let Some(message) = &payload.error_message {
+        text.push_str(message);
+        text.push('\n');
     }
     let text = normalize_text(&edges(&text));
     (!text.is_empty()).then_some(text)
@@ -175,8 +184,7 @@ pub async fn run(payload: HookPayload) {
         return;
     };
     let project = match payload
-        .cwd
-        .as_deref()
+        .project_dir()
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
     {
@@ -201,12 +209,17 @@ pub async fn run(payload: HookPayload) {
     if hits.is_empty() {
         return;
     }
-    let output = serde_json::json!({
-        "hookSpecificOutput": {
-            "hookEventName": payload.event(),
-            "additionalContext": render_recall(&hits),
-        }
-    });
+    let context = render_recall(&hits);
+    let output = if payload.is_cursor() {
+        serde_json::json!({ "additional_context": context })
+    } else {
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": payload.event(),
+                "additionalContext": context,
+            }
+        })
+    };
     let Ok(line) = serde_json::to_string(&output) else {
         return;
     };

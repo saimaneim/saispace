@@ -141,16 +141,25 @@ async fn list(ctx: &Context, json: bool) -> CliResult<()> {
         return Ok(());
     }
     if secrets.is_empty() {
-        crate::out!("No secrets. The user adds them in saispace → Global → Secrets.");
+        crate::out!(
+            "{}",
+            crate::style::dim("No secrets. The user adds them in saispace → Global → Secrets.")
+        );
         return Ok(());
     }
-    crate::out!("Agent: {}", ctx.agent);
+    crate::out!("Agent: {}", crate::style::dim(&ctx.agent));
     for s in &secrets {
+        let status = match mine(&s.name).map(|g| g.status) {
+            Some(GrantStatus::Approved) => crate::style::green("approved"),
+            Some(GrantStatus::Pending) => crate::style::yellow("pending"),
+            Some(GrantStatus::Denied) => crate::style::red("denied"),
+            None => crate::style::dim("not requested"),
+        };
         crate::out!(
-            "{:<28} {:<10} {}",
-            s.name,
-            status_label(mine(&s.name)),
-            s.description
+            "{:<28} {} {}",
+            crate::style::bold(&s.name),
+            status,
+            crate::style::dim(&s.description)
         );
     }
     Ok(())

@@ -27,32 +27,79 @@ pub struct HookPayload {
     transcript_path: Option<String>,
     #[serde(default)]
     session_id: Option<String>,
+    /// Cursor's stable id for the conversation (Claude Code sends `session_id`).
+    #[serde(default)]
+    conversation_id: Option<String>,
     #[serde(default)]
     stop_hook_active: Option<bool>,
+    /// Cursor's follow-ups already sent by a `stop` hook.
+    #[serde(default)]
+    loop_count: Option<u64>,
+    /// Cursor identifies its hook payload with this version; Claude Code does not.
+    #[serde(default)]
+    cursor_version: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Cursor's workspace folders, the project root first.
+    #[serde(default)]
+    workspace_roots: Vec<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<serde_json::Value>,
     #[serde(default)]
     pub tool_response: Option<serde_json::Value>,
+    /// Cursor's tool result (a JSON string), where errors show up.
+    #[serde(default)]
+    pub tool_output: Option<serde_json::Value>,
     #[serde(default)]
     pub error: Option<serde_json::Value>,
+    /// Cursor's failure message for `postToolUseFailure`.
+    #[serde(default)]
+    pub error_message: Option<String>,
 }
 
 impl HookPayload {
+    /// Claude Code's event name, also for Cursor's camelCase events.
     #[must_use]
     pub fn event(&self) -> &str {
-        self.hook_event_name.as_deref().unwrap_or_default()
+        match self.hook_event_name.as_deref().unwrap_or_default() {
+            "sessionStart" => "SessionStart",
+            "beforeSubmitPrompt" => "UserPromptSubmit",
+            "stop" => "Stop",
+            "postToolUse" => "PostToolUse",
+            "postToolUseFailure" => "PostToolUseFailure",
+            other => other,
+        }
     }
 
     #[must_use]
     pub fn session(&self) -> Option<&str> {
         self.session_id
             .as_deref()
+            .or(self.conversation_id.as_deref())
             .map(str::trim)
             .filter(|id| is_single_normal_component(id))
+    }
+
+    /// The hook's project directory: `cwd`, or Cursor's first workspace folder.
+    #[must_use]
+    pub fn project_dir(&self) -> Option<&str> {
+        self.cwd
+            .as_deref()
+            .filter(|dir| !dir.is_empty())
+            .or_else(|| {
+                self.workspace_roots
+                    .iter()
+                    .map(String::as_str)
+                    .find(|dir| !dir.is_empty())
+            })
+    }
+
+    /// Whether the payload comes from Cursor, whose hooks answer a different schema.
+    #[must_use]
+    pub fn is_cursor(&self) -> bool {
+        self.cursor_version.is_some() || self.conversation_id.is_some()
     }
 }
 
@@ -228,35 +275,31 @@ fn handle_user_prompt(payload: &HookPayload) {
     let Some(prompt) = payload.prompt.as_deref() else {
         return;
     };
-    if is_correction(prompt) {
-        crate::out!("{CORRECTION_REMINDER}");
-        let mut event = serde_json::json!({
-            "ts": now_rfc3339(),
-            "event": "correction",
-        });
-        if let Some(session_id) = payload
-            .session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            && let Some(obj) = event.as_object_mut()
-        {
-            obj.insert(
-                "session_id".to_string(),
-                serde_json::Value::String(session_id.to_string()),
-            );
-        }
-        append_kpi_event(&event);
+    if !is_correction(prompt) {
+        return;
     }
+    // Cursor's `beforeSubmitPrompt` cannot add context, only block the prompt:
+    // the correction is still counted, and the prompt is let through.
+    if payload.is_cursor() {
+        crate::out!("{}", serde_json::json!({ "continue": true }));
+    } else {
+        crate::out!("{CORRECTION_REMINDER}");
+    }
+    let mut event = serde_json::json!({
+        "ts": now_rfc3339(),
+        "event": "correction",
+    });
+    if let (Some(session_id), Some(obj)) = (payload.session(), event.as_object_mut()) {
+        obj.insert(
+            "session_id".to_string(),
+            serde_json::Value::String(session_id.to_string()),
+        );
+    }
+    append_kpi_event(&event);
 }
 
 fn handle_stop(payload: &HookPayload) {
-    let Some(session_id) = payload
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| is_single_normal_component(id))
-    else {
+    let Some(session_id) = payload.session() else {
         return;
     };
     let Some(marker_path) = session_marker_path(Some(session_id)) else {
@@ -271,7 +314,11 @@ fn handle_stop(payload: &HookPayload) {
     let signals = analyze_transcript(&jsonl);
     let errors = repeated_errors(&jsonl);
     let unsaved_repeats = &errors.unsaved[..];
-    let can_block = !payload.stop_hook_active.unwrap_or(false) && !marker_path.exists();
+    // Cursor counts previous follow-ups instead of flagging the hook as active.
+    let already_followed = payload
+        .stop_hook_active
+        .unwrap_or(payload.loop_count.is_some_and(|count| count > 0));
+    let can_block = !already_followed && !marker_path.exists();
     let needs_block = (!signals.saved_after_last_correction
         && (signals.corrections > 0 || signals.failed_tools >= 3))
         || !unsaved_repeats.is_empty();
@@ -288,10 +335,12 @@ fn handle_stop(payload: &HookPayload) {
             .open(&marker_path)
             .is_ok()
     {
-        let output = serde_json::json!({
-            "decision": "block",
-            "reason": stop_reason(unsaved_repeats),
-        });
+        let reason = stop_reason(unsaved_repeats);
+        let output = if payload.is_cursor() {
+            serde_json::json!({ "followup_message": reason })
+        } else {
+            serde_json::json!({ "decision": "block", "reason": reason })
+        };
         if let Ok(line) = serde_json::to_string(&output) {
             crate::out!("{line}");
             blocked = true;

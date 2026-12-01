@@ -1070,10 +1070,19 @@ fn format_delta(prev: &Metric, curr: &Metric) -> String {
 }
 
 fn print_report_table(report: &BenchReport) {
-    crate::out!("Benchmark saispace · {} · {}", report.git_sha, report.date);
+    crate::out!(
+        "{}",
+        crate::style::heading(format!(
+            "Benchmark saispace · {} · {}",
+            report.git_sha, report.date
+        ))
+    );
     crate::out!("");
-    crate::out!("{:<32} {:>10}  {}", "Metric", "Value", "Unit");
-    crate::out!("{}", "─".repeat(58));
+    crate::out!(
+        "{}",
+        crate::style::bold(format!("{:<32} {:>10}  {}", "Metric", "Value", "Unit"))
+    );
+    crate::out!("{}", crate::style::dim("─".repeat(58)));
     let mut seen = HashSet::new();
     for &(key, label) in METRIC_LABELS {
         if let Some(metric) = report.metrics.get(key) {
@@ -1120,29 +1129,30 @@ fn print_comparison_table(
     has_regression: bool,
 ) {
     crate::out!(
-        "saispace benchmark comparison · {} vs {}",
-        current.git_sha,
-        previous.git_sha
+        "{}",
+        crate::style::heading(format!(
+            "saispace benchmark comparison · {} vs {}",
+            current.git_sha, previous.git_sha
+        ))
     );
     crate::out!("");
     crate::out!(
-        "{:<32} {:>10} {:>10} {:>16}  {}",
-        "Metric",
-        "Current",
-        "Base",
-        "Delta",
-        "Status"
+        "{}",
+        crate::style::bold(format!(
+            "{:<32} {:>10} {:>10} {:>16}  {}",
+            "Metric", "Current", "Base", "Delta", "Status"
+        ))
     );
-    crate::out!("{}", "─".repeat(82));
+    crate::out!("{}", crate::style::dim("─".repeat(82)));
     for row in rows {
         let cur_s = format_metric_value(&row.current);
         let (base_s, delta_s, status_s) = match &row.previous {
             Some(prev) => {
                 let status = match row.trend {
-                    MetricTrend::Equal => "= same",
-                    MetricTrend::Better => "+ better",
-                    MetricTrend::Worse => "- worse",
-                    MetricTrend::Regressed => "! REGRESSION",
+                    MetricTrend::Equal => crate::style::dim("= same"),
+                    MetricTrend::Better => crate::style::green("+ better"),
+                    MetricTrend::Worse => crate::style::yellow("- worse"),
+                    MetricTrend::Regressed => crate::style::red("! REGRESSION"),
                 };
                 (
                     format_metric_value(prev),
@@ -1150,7 +1160,11 @@ fn print_comparison_table(
                     status,
                 )
             }
-            None => ("—".to_string(), "new".to_string(), "· no baseline"),
+            None => (
+                "—".to_string(),
+                "new".to_string(),
+                crate::style::dim("· no baseline"),
+            ),
         };
         crate::out!(
             "{:<32} {:>10} {:>10} {:>16}  {}",

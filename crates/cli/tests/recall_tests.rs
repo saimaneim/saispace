@@ -108,6 +108,88 @@ fn failure(session: &str, cwd: &str, command: &str, error: &str) -> serde_json::
     })
 }
 
+fn cursor_failure(session: &str, root: &str, command: &str, message: &str) -> serde_json::Value {
+    serde_json::json!({
+        "hook_event_name": "postToolUseFailure",
+        "conversation_id": session,
+        "cursor_version": "2.4.1",
+        "workspace_roots": [root],
+        "tool_name": "Shell",
+        "tool_input": { "command": command },
+        "error_message": message,
+    })
+}
+
+#[test]
+fn cursor_tool_events_get_additional_context_and_use_workspace_roots() {
+    let sb = Sandbox::new("cursor");
+    let cwd = sb.project().display().to_string();
+    let saved = sb.ok(
+        &[
+            "memory",
+            "save",
+            "--global",
+            "--kind",
+            "bugfix",
+            "--title",
+            "pkill -f se mata a sí mismo",
+            "--content",
+            "What: exit 144.\nLearned: usa pkill -f \"[p]atrón\" o el PID.",
+            "--trigger",
+            "Exit code 144",
+        ],
+        &[],
+    );
+    assert!(saved.contains("triggers: exit code 144"), "{saved}");
+
+    let first = sb.hook(&cursor_failure(
+        "conv-1",
+        &cwd,
+        "pkill -f server",
+        "Exit code 144",
+    ));
+    let value: serde_json::Value = serde_json::from_str(first.trim()).expect("cursor hook json");
+    assert!(
+        value.get("hookSpecificOutput").is_none(),
+        "Cursor reads additional_context, not Claude's nested output"
+    );
+    let context = value["additional_context"].as_str().expect("context");
+    assert!(context.contains("pkill -f se mata a sí mismo"), "{context}");
+
+    // Once per conversation; another conversation gets it again.
+    assert_eq!(
+        sb.hook(&cursor_failure(
+            "conv-1",
+            &cwd,
+            "pkill -f x",
+            "Exit code 144"
+        ))
+        .trim(),
+        ""
+    );
+    assert!(
+        sb.hook(&cursor_failure(
+            "conv-2",
+            &cwd,
+            "pkill -f x",
+            "Exit code 144"
+        ))
+        .contains("additional_context")
+    );
+
+    // `postToolUse` sends its result as a JSON string in `tool_output`.
+    let success = serde_json::json!({
+        "hook_event_name": "postToolUse",
+        "conversation_id": "conv-3",
+        "cursor_version": "2.4.1",
+        "workspace_roots": [cwd],
+        "tool_name": "Shell",
+        "tool_input": { "command": "make" },
+        "tool_output": "{\"exitCode\":1,\"stderr\":\"Exit code 144\"}",
+    });
+    assert!(sb.hook(&success).contains("additional_context"));
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn recalls_a_lesson_once_per_session_when_its_error_repeats() {

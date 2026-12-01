@@ -340,11 +340,14 @@ const STDIN_MAX_BYTES: u64 = 64 * 1024;
 struct HookInput {
     source: Option<String>,
     cwd: Option<PathBuf>,
+    /// Cursor expects `{"additional_context": ...}` from `sessionStart`;
+    /// Claude Code adds plain stdout to the session instead.
+    cursor: bool,
 }
 
-/// Reads the Claude Code hook JSON from stdin. Claude Code runs
-/// `sai memory context` on `SessionStart` (including after compaction) and
-/// always closes stdin once the hook payload is written, so reading never
+/// Reads the agent hook JSON from stdin. Claude Code and Cursor run
+/// `sai memory context` on session start (including after compaction) and
+/// always close stdin once the hook payload is written, so reading never
 /// blocks. When stdin is a TTY (an interactive shell) we skip it entirely, so
 /// the command never hangs waiting for input that won't come. A missing,
 /// empty or non-JSON payload is ignored silently.
@@ -367,22 +370,36 @@ fn read_hook_input() -> Option<HookInput> {
         .get("source")
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
+    // Cursor names the project with its first workspace folder.
     let cwd = value
         .get("cwd")
         .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            value
+                .get("workspace_roots")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|roots| roots.first())
+                .and_then(serde_json::Value::as_str)
+        })
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
-    Some(HookInput { source, cwd })
+    let cursor = value.get("cursor_version").is_some() || value.get("conversation_id").is_some();
+    Some(HookInput {
+        source,
+        cwd,
+        cursor,
+    })
 }
 
 fn print_memory_line(m: &Memory) {
     let scope = m.project_name.as_deref().unwrap_or("global");
     crate::out!(
-        "{}  {}  [{:?}] {}  ({scope})",
-        short_id(m.id),
-        m.updated_at.format("%Y-%m-%d"),
-        m.kind,
-        m.title
+        "{}  {}  {} {}  {}",
+        crate::style::cyan(short_id(m.id)),
+        crate::style::dim(m.updated_at.format("%Y-%m-%d")),
+        crate::style::dim(format!("[{:?}]", m.kind)),
+        crate::style::bold(&m.title),
+        crate::style::dim(format!("({scope})"))
     );
 }
 
@@ -519,7 +536,7 @@ async fn list(db: &Db, kind: Option<String>, all: bool, limit: i64, json: bool) 
         return Ok(());
     }
     if memories.is_empty() {
-        crate::out!("No memories.");
+        crate::out!("{}", crate::style::dim("No memories."));
         return Ok(());
     }
     let header = if all {
@@ -578,15 +595,15 @@ async fn search(db: &Db, query: &str, all: bool, limit: i64, json: bool) -> CliR
                 h.id.to_string()
             };
             crate::out!(
-                "{:?}  {}  {}\n    {}",
-                h.kind,
-                id,
-                h.title,
-                excerpt(&h.snippet, 200)
+                "{}  {}  {}\n    {}",
+                crate::style::dim(format!("[{:?}]", h.kind)),
+                crate::style::cyan(id),
+                crate::style::bold(&h.title),
+                crate::style::dim(excerpt(&h.snippet, 200))
             );
         }
         if hits.is_empty() {
-            crate::out!("no results");
+            crate::out!("{}", crate::style::dim("no results"));
         }
     }
     Ok(())
@@ -1053,17 +1070,19 @@ async fn context(
             );
         }
         crate::out!("{}", serde_json::to_string_pretty(&value)?);
-    } else if is_compact {
-        crate::out!(
-            "{}\n{}",
-            render_compact_notice(),
-            render_context_within(project.as_ref(), &context, budget).trim_end()
-        );
     } else {
-        crate::out!(
-            "{}",
-            render_context_within(project.as_ref(), &context, budget).trim_end()
-        );
+        let index = render_context_within(project.as_ref(), &context, budget);
+        let text = if is_compact {
+            format!("{}\n{}", render_compact_notice(), index.trim_end())
+        } else {
+            index.trim_end().to_string()
+        };
+        // Cursor reads `additional_context`; any other plain stdout is Claude's.
+        if hook.as_ref().is_some_and(|h| h.cursor) {
+            crate::out!("{}", serde_json::json!({ "additional_context": text }));
+        } else {
+            crate::out!("{text}");
+        }
     }
     let _ = std::io::stdout().flush();
 

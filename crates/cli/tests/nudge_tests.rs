@@ -96,6 +96,70 @@ fn nudge_user_prompt_submit_and_opencode_shape() {
 }
 
 #[test]
+fn nudge_cursor_payloads_use_its_fields_and_schema() {
+    let sb = NudgeSandbox::new("cursor");
+
+    // `beforeSubmitPrompt` cannot carry context, so it only allows the prompt.
+    let correction = sb.run_sai(
+        &["memory", "nudge"],
+        Some(
+            r#"{"hook_event_name":"beforeSubmitPrompt","conversation_id":"conv-1","cursor_version":"2.4.1","workspace_roots":["/tmp"],"prompt":"No hagas eso, usa bun"}"#,
+        ),
+        &[],
+    );
+    assert!(correction.status.success());
+    let allowed: serde_json::Value =
+        serde_json::from_slice(&correction.stdout).expect("cursor allow json");
+    assert_eq!(allowed["continue"], true);
+
+    let transcript = sb.root.join("conversation-1.jsonl");
+    fs::write(
+        &transcript,
+        [
+            r#"{"type":"user","message":{"content":"Te dije que uses pnpm"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{}}]}}"#,
+        ]
+        .join("\n"),
+    )
+    .expect("write transcript");
+
+    let stop = serde_json::json!({
+        "hook_event_name": "stop",
+        "conversation_id": "conv-1",
+        "cursor_version": "2.4.1",
+        "workspace_roots": [sb.root],
+        "transcript_path": transcript,
+        "loop_count": 0,
+    })
+    .to_string();
+    let first = sb.run_sai(&["memory", "nudge"], Some(&stop), &[]);
+    assert!(first.status.success());
+    let followup: serde_json::Value =
+        serde_json::from_slice(&first.stdout).expect("cursor follow-up json");
+    assert_eq!(followup["followup_message"], STOP_REMINDER);
+    assert!(sb.root.join("data/nudged/conv-1").is_file());
+    assert!(!sb.db_path().exists(), "stop nudge must not touch the DB");
+
+    let again = sb.run_sai(&["memory", "nudge"], Some(&stop), &[]);
+    assert!(again.status.success());
+    assert_eq!(stdout_str(&again), "");
+
+    // Cursor's own loop count already followed up: stay quiet.
+    let looped = serde_json::json!({
+        "hook_event_name": "stop",
+        "conversation_id": "conv-2",
+        "cursor_version": "2.4.1",
+        "transcript_path": transcript,
+        "loop_count": 1,
+    })
+    .to_string();
+    let looped_out = sb.run_sai(&["memory", "nudge"], Some(&looped), &[]);
+    assert!(looped_out.status.success());
+    assert_eq!(stdout_str(&looped_out), "");
+    assert!(!sb.root.join("data/nudged/conv-2").exists());
+}
+
+#[test]
 fn nudge_stop_blocks_once_per_session_and_respects_saves_and_stop_hook_active() {
     let sb = NudgeSandbox::new("stop");
     let transcript = sb.root.join("session-1.jsonl");
@@ -355,6 +419,34 @@ fn setup_claude_respects_claude_config_dir_and_uninstalls() {
         !custom_dir.join("settings.json").exists(),
         "the settings.json sai created goes away once empty"
     );
+}
+
+#[test]
+fn setup_cursor_hooks_writes_the_user_hooks_file_and_uninstalls() {
+    let sb = NudgeSandbox::new("setup-cursor");
+    let hooks = sb.root.join(".cursor/hooks.json");
+
+    let install = sb.run_sai(&["setup", "cursor-hooks"], None, &[]);
+    assert!(install.status.success(), "{}", stdout_str(&install));
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hooks).expect("hooks.json")).expect("json");
+    assert_eq!(value["version"], 1);
+    assert_eq!(
+        value["hooks"]["sessionStart"][0]["command"],
+        "sai memory context 2>/dev/null || true"
+    );
+    assert_eq!(
+        value["hooks"]["postToolUseFailure"][0]["command"],
+        "sai memory nudge 2>/dev/null || true"
+    );
+
+    let again = sb.run_sai(&["setup", "cursor-hooks"], None, &[]);
+    assert!(again.status.success());
+    assert!(stdout_str(&again).contains("already set up"));
+
+    let uninstall = sb.run_sai(&["setup", "cursor-hooks", "--uninstall"], None, &[]);
+    assert!(uninstall.status.success());
+    assert!(!hooks.exists(), "the hooks.json sai created goes away");
 }
 
 #[test]

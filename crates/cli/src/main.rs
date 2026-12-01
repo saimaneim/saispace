@@ -26,6 +26,7 @@ mod setup_mcp;
 mod setup_plan;
 mod setup_rules;
 mod skills;
+mod style;
 mod sync;
 mod tui;
 mod upgrade;
@@ -110,7 +111,9 @@ enum Command {
     Setup(setup::SetupCommand),
     #[command(about = "Measure memory quality and efficiency on deterministic fixtures")]
     Bench(bench::BenchArgs),
-    #[command(about = "Try saispace on a throwaway database: search, error recall and checks")]
+    #[command(
+        about = "Try saispace on a throwaway database: search, error recall, checks and secrets"
+    )]
     Demo(demo::DemoArgs),
     #[command(about = "Show the daily memory and learning KPIs")]
     Kpi(kpi::KpiArgs),

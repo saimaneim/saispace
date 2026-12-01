@@ -1,0 +1,120 @@
+# CLI reference
+
+`sai` is one binary over one SQLite database. Output is plain text when piped,
+colored when it runs in a terminal; `NO_COLOR=1` turns color off.
+
+## Projects
+
+The project is resolved from `SAISPACE_PROJECT`, then the nearest
+`.saispace.toml`, then the git root (linked worktrees resolve to their main
+checkout). `sai init [name]` writes `.saispace.toml` so a clone keeps the same
+project.
+
+## Memories
+
+```sh
+sai memory save --kind decision --topic architecture/storage \
+    --title "SQLite as single store" \
+    --content "CLI, MCP and desktop share one SQLite DB."
+90f0ad12  2026-11-25  [Decision] SQLite as single store  (saispace)
+
+sai memory search "sqlite"      # id, kind, title
+sai memory get 90f0ad12         # short id (last 8 hex digits) or full id; shows links
+sai memory context              # memory index for the current project
+sai memory connect 90f0ad12 1ae0c0f3 --relation depends_on
+sai memory merge 90f0ad12 55b298f2 --title "…" --content -   # archive, never delete
+sai memory tidy [--apply]       # merge look-alikes, archive surplus sessions, attach orphans
+sai memory purge <id> --yes     # irreversible, trace-free delete
+sai memory save --personal …    # personal note: never exported
+```
+
+Saving again with the same `--topic` updates the memory instead of creating a
+duplicate. Mentioning another memory's id or `topic_key` in the content creates
+a link, and only the latest 3 session summaries per project remain active.
+
+The session context is capped at 8,000 bytes (`--max-bytes` or
+`SAISPACE_CONTEXT_BYTES`), filled in order: preferences, host lessons,
+temporary facts, pinned memories, active plan tasks, last session summary and
+recent titles.
+
+## Plan
+
+```sh
+sai plan                     # goals and tasks
+sai plan goal|task|done|complete
+```
+
+## Checks and rules
+
+```sh
+sai check                    # run .agents/checks against the repo
+sai rule add|list|show|rm    # manage the rules in .agents/checks
+sai context src/app.ts       # rules and guides that apply to these files
+```
+
+See [checks.md](checks.md) for the rule format.
+
+## Secrets
+
+```sh
+sai secret list              # names only, never values
+sai secret set OPENAI_API_KEY
+sai secret request OPENAI_API_KEY --agent claude
+sai secret run OPENAI_API_KEY -- <command>
+sai secret rm OPENAI_API_KEY
+```
+
+Agents use secrets with per-agent permission and never see the value; the
+output of `--` is masked. Storage is a ChaCha20-Poly1305 vault in the same
+database.
+
+## Sync and export
+
+```sh
+sai sync export | import     # share project memories through .saispace/sync/
+sai export obsidian --out ~/vault   # notes with [[wikilinks]] from the memory graph
+```
+
+Sync never sends personal notes or secrets.
+
+## Import
+
+```sh
+sai import engram            # migrate memories and sessions from Engram (read-only)
+sai import claude-mem        # migrate observations and summaries from claude-mem
+sai import claude-code [--path DIR] [--project NAME] [--dry-run]
+```
+
+`claude-code` reads `~/.claude/projects` and imports corrections, resolved
+errors and session summaries. Known credential formats and vault names are
+redacted, so review imported summaries before syncing.
+
+## Skills and setup
+
+```sh
+sai skills sync              # link .agents/skills into .claude/skills (Claude Code)
+sai setup claude             # Claude Code memory hooks (MCP server: see mcp.md)
+sai setup cursor-hooks       # Cursor memory hooks (~/.cursor/hooks.json)
+sai setup opencode           # OpenCode plugin
+sai setup cursor             # any client in `sai setup --help`, backs up with .bak
+sai setup rules              # copy ~/.config/saispace/rules.md to every installed agent
+```
+
+Setup targets: `claude`, `opencode`, `cursor`, `windsurf`, `vscode`, `codex`,
+`gemini-cli`, `antigravity`, `claude-desktop`, `zed`, `cline`, `roo-code`,
+`kilo-code`, `amp`, `qwen-code`, `crush`, `kiro`, `junie`, `copilot-cli`,
+`droid`, `continue`, `lm-studio` and `manual` (prints the config to paste).
+
+## Diagnostics and upkeep
+
+```sh
+sai doctor [--deep] [--json]  # database, index, vault key and connected agents
+sai kpi                       # daily memory and learning KPIs
+sai demo [--json]             # search, error recall, checks and secrets on a throwaway database
+sai upgrade [--check]         # install the latest GitHub release
+sai tui [--lang en|es]        # browse memories, links, plan, history and status
+```
+
+## Benchmarks
+
+See [bench.md](bench.md).

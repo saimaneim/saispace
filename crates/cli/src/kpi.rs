@@ -281,7 +281,10 @@ async fn run_async(args: &KpiArgs) -> CliResult<()> {
         Some(name) => format!("project {name}"),
         None => "global".to_string(),
     };
-    crate::out!("# KPIs · {scope_label} · {}", computation.day);
+    crate::out!(
+        "{}",
+        crate::style::heading(format!("# KPIs · {scope_label} · {}", computation.day))
+    );
     for row in &rows {
         let val = row
             .value

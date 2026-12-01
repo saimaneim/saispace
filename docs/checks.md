@@ -1,0 +1,39 @@
+# Static checks
+
+Project rules are TOML files in `.agents/checks/`, executed by `sai check` in
+Rust. They cost zero prompt tokens: the same rule catches the same mistake on
+every run.
+
+- Match kinds: `forbid`, `require`, `max_lines`, `refs_exist`, `block`,
+  `unused_symbols`, `set_covered`, `element`, `contrast`, and CSS token checks
+  (see [crates/rules/README.md](../crates/rules/README.md)).
+- Glob scoping, file guards (`only_if`, `unless`), line/match exceptions and
+  `within` span filtering.
+- `--json` output for agents, `--strict` to fail on warnings; enforced by
+  `.githooks/pre-push` and CI.
+
+```sh
+sai check                 # all rules
+sai check src/ --rule ui-no-raw-colors --json
+```
+
+## Authoring a rule
+
+```sh
+sai rule add --id no-unwrap --files 'crates/**/*.rs' --forbid '\.unwrap\(\)'
+sai rule list
+sai rule show no-unwrap
+sai rule rm no-unwrap
+```
+
+`sai rule add` writes the TOML and reports how many current files it covers
+and how many violations it would raise today.
+
+## Context for a file
+
+```sh
+sai context src/app.ts
+```
+
+Prints the rules that apply to those paths, their guides and the project
+memory attached to them, so an agent gets the rule before writing code.

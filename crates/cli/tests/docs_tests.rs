@@ -1,5 +1,6 @@
-//! The README must keep up with the CLI: every command and every agent that
-//! `sai` knows is named in it, so a new one cannot ship undocumented.
+//! The docs must keep up with the CLI: every command and every agent that
+//! `sai` knows is named in `README.md` or `docs/`, so a new one cannot ship
+//! undocumented.
 
 use std::path::Path;
 use std::process::Command;
@@ -26,9 +27,24 @@ fn subcommands(help: &str) -> Vec<String> {
         .collect()
 }
 
+/// `README.md` plus every Markdown file under `docs/`, in one string.
 fn readme() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
-    std::fs::read_to_string(path).expect("read README.md")
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut text = std::fs::read_to_string(root.join("README.md")).expect("read README.md");
+    let docs = root.join("docs");
+    let mut entries: Vec<_> = std::fs::read_dir(&docs)
+        .expect("read docs/")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .collect();
+    entries.sort();
+    for path in entries {
+        let body = std::fs::read_to_string(&path).expect("read doc");
+        text.push('\n');
+        text.push_str(&body);
+    }
+    text
 }
 
 #[test]
@@ -40,7 +56,7 @@ fn readme_names_every_command() {
         .collect();
     assert!(
         missing.is_empty(),
-        "README.md does not mention these commands, add them (e.g. to the CLI section): {missing:?}"
+        "README.md or docs/ does not mention these commands, add them (e.g. to docs/cli.md): {missing:?}"
     );
 }
 
@@ -53,7 +69,7 @@ fn readme_names_every_agent_of_sai_setup() {
         .collect();
     assert!(
         missing.is_empty(),
-        "README.md does not mention these `sai setup` targets, add them to the Quickstart: {missing:?}"
+        "README.md or docs/ does not mention these `sai setup` targets: {missing:?}"
     );
 }
 

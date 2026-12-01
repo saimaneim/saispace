@@ -183,9 +183,9 @@ fn vault_key_check(path: &Path) -> Check {
             "vault key",
             private,
             if private {
-                format!("{mode:o}")
+                format!("mode {mode:o}, private")
             } else {
-                format!("{mode:o}: run chmod 600 {}", path.display())
+                format!("mode {mode:o}: run chmod 600 {}", path.display())
             },
         )
     }
