@@ -325,28 +325,49 @@ fn claude_desktop_dir(home: &Path) -> PathBuf {
     app_data_dir(home).join("Claude")
 }
 
-/// Whether a YAML `mcp_servers:` mapping holds a row for `name`.
+/// The key of a YAML line, with its indentation: `key:` and `"key": # note`
+/// both give `key`. `- ` list markers are skipped.
+#[must_use]
+pub fn yaml_key(line: &str) -> Option<(usize, &str)> {
+    let indent = line.len() - line.trim_start().len();
+    let rest = line.trim_start();
+    if rest.is_empty() || rest.starts_with('#') {
+        return None;
+    }
+    let rest = rest.strip_prefix("- ").unwrap_or(rest);
+    let (key, _) = rest.split_once(':')?;
+    Some((indent, key.trim().trim_matches(|c| c == '"' || c == '\'')))
+}
+
+/// Whether the file has a top-level `mcp_servers:` mapping.
+#[must_use]
+pub fn yaml_has_top_level(text: &str, key: &str) -> bool {
+    text.lines().any(|line| yaml_key(line) == Some((0, key)))
+}
+
+/// Whether a YAML `mcp_servers:` mapping holds a row for `name`. The child
+/// indentation comes from the first child, so two or four spaces both work.
 #[must_use]
 pub fn yaml_map_has_server(text: &str, name: &str) -> bool {
+    let mut child_indent: Option<usize> = None;
     let mut inside = false;
-    text.lines().any(|line| {
-        if line.starts_with("mcp_servers:") {
-            inside = true;
-            return false;
+    for line in text.lines() {
+        match yaml_key(line) {
+            Some((0, "mcp_servers")) => {
+                inside = true;
+                child_indent = None;
+            }
+            Some((indent, key)) if inside && indent > 0 => {
+                let expected = *child_indent.get_or_insert(indent);
+                if indent == expected && key == name {
+                    return true;
+                }
+            }
+            Some((0, _)) => inside = false,
+            _ => {}
         }
-        if inside && !line.trim().is_empty() && !line.starts_with(' ') {
-            inside = false;
-        }
-        // Only a direct child of the mapping, not a nested key that happens
-        // to carry the same name (`other.env.saispace`).
-        inside
-            && line.starts_with("  ")
-            && !line.starts_with("   ")
-            && line
-                .trim_start()
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with(':'))
-    })
+    }
+    false
 }
 
 /// `text` with `//` and `/* */` comments turned into a space (so the tokens
@@ -447,6 +468,7 @@ mod tests {
             "OPENCLAW_CONFIG_PATH",
             "OPENCLAW_HOME",
             "DSH_HOME",
+            "GROK_HOME",
             "XDG_CONFIG_HOME",
             "APPDATA",
         ];
