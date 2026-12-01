@@ -10,12 +10,33 @@ pub fn default_db_path() -> CoreResult<PathBuf> {
     }
     let home = std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
         .ok_or_else(|| CoreError::Validation("HOME is not set".to_string()))?;
-    Ok(PathBuf::from(home)
-        .join(".local")
-        .join("share")
-        .join("saispace")
-        .join("saispace.db"))
+    Ok(data_dir(&home).join("saispace.db"))
+}
+
+/// saispace's data folder for this platform. A database written by an older
+/// build at `~/.local/share/saispace` keeps being used, so an upgrade never
+/// starts from an empty one.
+fn data_dir(home: &Path) -> PathBuf {
+    let legacy = home.join(".local/share/saispace");
+    let dir = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/saispace")
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| home.join("AppData/Roaming"), PathBuf::from)
+            .join("saispace")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| home.join(".local/share"), PathBuf::from)
+            .join("saispace")
+    };
+    if !dir.exists() && legacy.join("saispace.db").exists() {
+        return legacy;
+    }
+    dir
 }
 
 #[must_use]

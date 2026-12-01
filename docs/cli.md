@@ -130,12 +130,17 @@ sai setup rules              # copy ~/.config/saispace/rules.md to every install
 
 Setup targets: `claude`, `opencode`, `cursor`, `windsurf`, `vscode`, `codex`,
 `gemini-cli`, `antigravity`, `claude-desktop`, `zed`, `cline`, `roo-code`,
-`kilo-code`, `amp`, `qwen-code`, `crush`, `kiro`, `junie`, `copilot-cli`,
-`droid`, `continue`, `lm-studio` and `manual` (prints the config to paste).
+`kilo-code`, `amp`, `qwen-code`, `crush`, `kiro`, `junie`, `droid`,
+`continue`, `lm-studio`, `hermes`, `openclaw`, `deepseek-harness`, `devin`,
+`pi`, `manus`, `grok` and `manual` (prints the config to paste).
 
 The `-hooks` variants install the memory lifecycle hooks where the client
 supports them instead of only registering the MCP server: `cursor-hooks`,
-`gemini-cli-hooks`, `qwen-code-hooks` and `antigravity-hooks`.
+`gemini-cli-hooks`, `qwen-code-hooks`, `antigravity-hooks` and `codex-hooks`.
+
+Clients newer than the list write `~/.<name>/mcp.json`; `HERMES_HOME`,
+`OPENCLAW_HOME`, `DEEPSEEK_HOME`, `DEVIN_HOME`, `PI_HOME`, `MANUS_HOME` and
+`GROK_HOME` move that file when the client keeps it elsewhere.
 
 ## Diagnostics and upkeep
 
