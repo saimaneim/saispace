@@ -47,6 +47,33 @@ in-memory database per question, retrieval only (not question answering):
 | query latency p50 | 4.83 ms |
 | query latency p95 | 6.23 ms |
 
+## Where the time goes (1,000 memories, release build)
+
+`--compare` guards the trend; these are the numbers behind it, measured on
+2026-12-01 with the release profile (thin LTO, one codegen unit):
+
+| Path | Before | Now |
+|---|---|---|
+| context p50 | 17.9 ms | 2.0 ms |
+| save p50 | 3.94 ms | 1.1 ms |
+| search p50 | 1.66 ms | ~1.9 ms |
+| `sai memory list` after 300 saves | 35 ms | 13 ms |
+| write-ahead log after 300 saves | 24 MB | 82 KB |
+| listing 200 memories (4,000 across 20 projects) | 6.2 ms | 4.0 ms |
+
+The context no longer decodes 200 rows to show a dozen: it asks for
+preferences, pinned memories and the newest summaries, plus the newest
+ordinary rows, each with a plain equality that `EXPLAIN QUERY PLAN` resolves
+through `idx_memories_active`. `recent_memories` uses the same split. The
+write-ahead log is truncated when a one-shot command ends, because every new
+process rebuilds its index by scanning the file.
+
+What is left is the engine, not dead code: an FTS5 search with `bm25` over
+every match costs 1-2 ms with 1,000 memories, and starting the process costs
+~3.9 ms. A hundred-fold gain on these paths would need a different search
+engine or a resident daemon; `--compare` fails on regressions, so these numbers
+are the floor to defend, not a target to beat.
+
 ## Daily KPIs
 
 `sai kpi` records daily snapshots (memories by kind, corrections, recall
