@@ -264,8 +264,8 @@ impl McpClient {
                 let root = serde_json::from_str::<serde_json::Value>(&text)
                     .or_else(|_| serde_json::from_str(&strip_jsonc(&text)));
                 root.is_ok_and(|root| {
-                    self.servers_key()
-                        .split('.')
+                    self.servers_path()
+                        .iter()
                         .try_fold(&root, |value, part| value.get(part))
                         .is_some_and(|servers| servers.get(SERVER_NAME).is_some())
                 })
@@ -325,22 +325,49 @@ fn claude_desktop_dir(home: &Path) -> PathBuf {
     app_data_dir(home).join("Claude")
 }
 
-/// Whether a YAML `mcp_servers:` mapping holds a row for `name`.
+/// The key of a YAML line, with its indentation: `key:` and `"key": # note`
+/// both give `key`. `- ` list markers are skipped.
+#[must_use]
+pub fn yaml_key(line: &str) -> Option<(usize, &str)> {
+    let indent = line.len() - line.trim_start().len();
+    let rest = line.trim_start();
+    if rest.is_empty() || rest.starts_with('#') {
+        return None;
+    }
+    let rest = rest.strip_prefix("- ").unwrap_or(rest);
+    let (key, _) = rest.split_once(':')?;
+    Some((indent, key.trim().trim_matches(|c| c == '"' || c == '\'')))
+}
+
+/// Whether the file has a top-level `mcp_servers:` mapping.
+#[must_use]
+pub fn yaml_has_top_level(text: &str, key: &str) -> bool {
+    text.lines().any(|line| yaml_key(line) == Some((0, key)))
+}
+
+/// Whether a YAML `mcp_servers:` mapping holds a row for `name`. The child
+/// indentation comes from the first child, so two or four spaces both work.
 #[must_use]
 pub fn yaml_map_has_server(text: &str, name: &str) -> bool {
+    let mut child_indent: Option<usize> = None;
     let mut inside = false;
-    text.lines().any(|line| {
-        if line.starts_with("mcp_servers:") {
-            inside = true;
-        } else if inside && !line.starts_with(' ') && !line.trim().is_empty() {
-            inside = false;
+    for line in text.lines() {
+        match yaml_key(line) {
+            Some((0, "mcp_servers")) => {
+                inside = true;
+                child_indent = None;
+            }
+            Some((indent, key)) if inside && indent > 0 => {
+                let expected = *child_indent.get_or_insert(indent);
+                if indent == expected && key == name {
+                    return true;
+                }
+            }
+            Some((0, _)) => inside = false,
+            _ => {}
         }
-        inside
-            && line
-                .trim_start()
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with(':'))
-    })
+    }
+    false
 }
 
 /// `text` with `//` and `/* */` comments turned into a space (so the tokens
@@ -432,6 +459,56 @@ mod tests {
                 client.agent_name()
             );
         }
+    }
+
+    #[test]
+    fn wiring_checks_match_where_setup_writes() {
+        let overrides = [
+            "HERMES_HOME",
+            "OPENCLAW_CONFIG_PATH",
+            "OPENCLAW_HOME",
+            "DSH_HOME",
+            "GROK_HOME",
+            "XDG_CONFIG_HOME",
+            "APPDATA",
+        ];
+        if overrides.iter().any(|var| std::env::var_os(var).is_some()) {
+            return;
+        }
+        let home = tempfile::tempdir().expect("tempdir");
+        let write = |relative: &str, body: &str| {
+            let path = home.path().join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(path, body).expect("write");
+        };
+        write(
+            ".config/amp/settings.json",
+            r#"{"amp.mcpServers": {"saispace": {"command": "saispace-mcp"}}}"#,
+        );
+        assert!(McpClient::Amp.is_wired(home.path()), "amp literal key");
+        write(
+            ".openclaw/openclaw.json",
+            r#"{"mcp": {"servers": {"saispace": {"command": "saispace-mcp"}}}}"#,
+        );
+        assert!(McpClient::Openclaw.is_wired(home.path()), "nested key");
+        write(
+            ".hermes/config.yaml",
+            "mcp_servers:\n  saispace:\n    command: saispace-mcp\n",
+        );
+        assert!(McpClient::Hermes.is_wired(home.path()), "yaml map");
+        write(
+            ".dsh/cordis.patch.yml",
+            "- insert:\n    - id: mcp-saispace\n      name: x\n      config:\n        serverName: saispace\n",
+        );
+        assert!(
+            McpClient::DeepseekHarness.is_wired(home.path()),
+            "patch row"
+        );
+        write(
+            ".grok/config.toml",
+            "[mcp_servers.saispace]\ncommand = \"saispace-mcp\"\n",
+        );
+        assert!(McpClient::Grok.is_wired(home.path()), "toml table");
     }
 
     #[test]

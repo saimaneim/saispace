@@ -34,13 +34,23 @@ fn data_dir() -> CoreResult<PathBuf> {
             .map_or_else(|| home().map(|h| h.join(".local/share")), Ok)?
             .join("saispace")
     };
-    // A database from the old layout wins over an empty new folder.
-    if !dir.join("saispace.db").exists()
-        && let Ok(home) = home()
-    {
-        let legacy = home.join(".local/share/saispace");
-        if legacy.join("saispace.db").exists() {
-            return Ok(legacy);
+    // A database from the old layout wins over an empty new folder, but an
+    // unreadable one in the new folder is an error, not "absent".
+    match std::fs::metadata(dir.join("saispace.db")) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Ok(home) = home() {
+                let legacy = home.join(".local/share/saispace");
+                if std::fs::metadata(legacy.join("saispace.db")).is_ok_and(|m| m.is_file()) {
+                    return Ok(legacy);
+                }
+            }
+        }
+        Err(err) => {
+            return Err(CoreError::Validation(format!(
+                "cannot inspect {}: {err}",
+                dir.join("saispace.db").display()
+            )));
         }
     }
     Ok(dir)
