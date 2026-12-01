@@ -103,9 +103,11 @@ buries a good memory). Pinned memories, preferences and host lessons
 (`env:<host>`) are exempt. At most two memories of one topic take the visible
 top-K; the rest follow after other topics, so one subject cannot fill the list.
 
-The session context is capped at 8,000 bytes by default; `--max-bytes` (or
-`SAISPACE_CONTEXT_BYTES`) sets an exact cap, so a hook that asks for 80 bytes
-gets at most 80. It is filled in order: preferences, host lessons,
+The session context uses an 8,000-byte budget by default. `--max-bytes` (or
+`SAISPACE_CONTEXT_BYTES`) sets it: the rendered text is cut, on a character
+boundary, at that size; the trailing newline the CLI prints and the agent hook
+envelope around it are not counted. `--json` is not capped. It is filled in
+order: preferences, host lessons,
 temporary facts, pinned memories, active plan tasks, last session summary and
 recent titles.
 
