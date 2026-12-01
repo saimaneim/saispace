@@ -19,6 +19,10 @@ pub struct SearchHit {
     pub title: String,
     pub snippet: String,
     pub rank: f64,
+    /// `stale` when the files it names moved since it was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(default)]
+    pub anchor: Option<String>,
 }
 
 /// A [`SearchHit`] that may be a duplicate of a just-saved memory, plus

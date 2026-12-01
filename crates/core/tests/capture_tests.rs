@@ -1,0 +1,146 @@
+use saispace_core::Db;
+use saispace_core::models::{CreateProjectInput, MemoryKind};
+use std::process::Command;
+
+fn commit(dir: &std::path::Path, message: &str, file: &str) {
+    let path = dir.join(file);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("dirs");
+    }
+    std::fs::write(path, "x\n").expect("write");
+    let run = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@e.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@e.com")
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?}");
+    };
+    run(&["add", "."]);
+    run(&["commit", "-qm", message]);
+}
+
+fn repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .expect("git")
+            .success()
+    );
+    dir
+}
+
+#[tokio::test]
+async fn conventional_commits_become_anchored_memories_once() {
+    let repo = repo();
+    commit(repo.path(), "fix: guard the empty port", "port.rs");
+    commit(
+        repo.path(),
+        "feat: add the retry budget\n\nDecision: one minute, not two.\nGotcha: the clock is monotonic.",
+        "retry.rs",
+    );
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let project = db
+        .create_project(CreateProjectInput {
+            name: "app".to_string(),
+            path: repo.path().display().to_string(),
+        })
+        .await
+        .expect("project");
+
+    let report = db
+        .capture_commits(repo.path(), Some(project.id), Some("app"), 10)
+        .await
+        .expect("capture");
+    assert_eq!(report.commits, 2);
+    assert_eq!(report.saved, 2, "{report:?}");
+
+    let memories = db
+        .recent_memories(saispace_core::MemoryScope::Project(project.id), 10)
+        .await
+        .expect("memories");
+    let kinds: Vec<MemoryKind> = memories.iter().map(|m| m.kind).collect();
+    assert!(kinds.contains(&MemoryKind::Bugfix), "{kinds:?}");
+    assert!(kinds.contains(&MemoryKind::Decision), "{kinds:?}");
+    let decision = memories
+        .iter()
+        .find(|m| m.kind == MemoryKind::Decision)
+        .expect("decision");
+    assert!(
+        decision.content.contains("Decision: one minute"),
+        "{}",
+        decision.content
+    );
+    let anchors = db.memory_anchors(decision.id).await.expect("anchors");
+    assert_eq!(anchors.len(), 1, "{anchors:?}");
+
+    // Running it again updates the same rows: no duplicates.
+    let again = db
+        .capture_commits(repo.path(), Some(project.id), Some("app"), 10)
+        .await
+        .expect("capture again");
+    assert_eq!(again.saved, 0, "{again:?}");
+    let count = db
+        .recent_memories(saispace_core::MemoryScope::Project(project.id), 10)
+        .await
+        .expect("memories")
+        .len();
+    assert_eq!(count, 2);
+}
+
+#[tokio::test]
+async fn a_failing_rule_is_counted_and_explained_by_its_memory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = repo();
+    let db = Db::open(&dir.path().join("s.db")).await.expect("db");
+    db.record_check_failures(&[("no-unwrap".to_string(), "src/a.rs".to_string())])
+        .await
+        .expect("record");
+    db.record_check_failures(&[("no-unwrap".to_string(), "src/a.rs".to_string())])
+        .await
+        .expect("record");
+
+    let frequent = db.frequent_check_failures(5).await.expect("list");
+    assert_eq!(frequent.len(), 1);
+    assert_eq!(frequent[0].failures, 2);
+
+    assert!(
+        db.memory_for_file(root.path(), "src/a.rs")
+            .await
+            .expect("lookup")
+            .is_none()
+    );
+
+    let memory = db
+        .save_memory(saispace_core::SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Bugfix,
+            title: "Unwrap panics on empty rows".to_string(),
+            content: "Use expect with a message.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    commit(root.path(), "feat: seed", "src/a.rs");
+    db.set_memory_anchors(memory.id, root.path(), &["src/a.rs".to_string()], "HEAD")
+        .await
+        .expect("anchor");
+    assert_eq!(
+        db.memory_for_file(root.path(), "src/a.rs")
+            .await
+            .expect("lookup")
+            .as_deref(),
+        Some("Unwrap panics on empty rows")
+    );
+}

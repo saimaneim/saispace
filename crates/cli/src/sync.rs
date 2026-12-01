@@ -17,6 +17,22 @@ pub enum SyncCommand {
     Export,
     #[command(about = "Merge .saispace/sync/ into your database (idempotent; newest wins)")]
     Import,
+    #[command(about = "Write the project's curated memories as deterministic JSONL (for git)")]
+    #[command(name = "jsonl")]
+    Jsonl {
+        #[arg(help = "File to write (default .saispace/memories.jsonl)", long)]
+        out: Option<PathBuf>,
+        #[arg(help = "Include notes and session summaries", long)]
+        all: bool,
+    },
+    #[command(about = "Merge a JSONL file into the project (idempotent; newest wins)")]
+    #[command(name = "import-jsonl")]
+    ImportJsonl {
+        #[arg(help = "File to read (default .saispace/memories.jsonl)", long)]
+        path: Option<PathBuf>,
+        #[arg(help = "Report what would change without writing", long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -61,6 +77,47 @@ pub fn sync(cmd: &SyncCommand) -> CliResult<()> {
                     c.links,
                     c.triggers,
                     c.tech_rules
+                );
+            }
+            SyncCommand::Jsonl { out, all } => {
+                let text = db.memory_jsonl(project.id, *all).await?;
+                let target = out
+                    .clone()
+                    .unwrap_or_else(|| saispace_core::db::memory_jsonl::jsonl_path(&project));
+                let lines = text.lines().count();
+                let changed = saispace_core::db::memory_jsonl::write_if_changed(&target, &text)?;
+                crate::out!(
+                    "{} · {} memories{}",
+                    target.display(),
+                    lines,
+                    if changed { "" } else { " · unchanged" }
+                );
+            }
+            SyncCommand::ImportJsonl { path, dry_run } => {
+                let source = path
+                    .clone()
+                    .unwrap_or_else(|| saispace_core::db::memory_jsonl::jsonl_path(&project));
+                let text = std::fs::read_to_string(&source).map_err(|err| {
+                    CliError::Usage(format!("cannot read {}: {err}", source.display()))
+                })?;
+                let report = db
+                    .import_memory_jsonl(project.id, &project.name, &text, *dry_run)
+                    .await?;
+                if *dry_run {
+                    crate::out!(
+                        "would add {} and update {} ({} unchanged) from {}",
+                        report.added,
+                        report.updated,
+                        report.skipped,
+                        source.display()
+                    );
+                    return Ok(());
+                }
+                crate::out!(
+                    "{} added, {} updated, {} unchanged",
+                    report.added,
+                    report.updated,
+                    report.skipped
                 );
             }
             SyncCommand::Import => {

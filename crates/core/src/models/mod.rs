@@ -20,9 +20,9 @@ pub use kpi::{
     KpiComputation, KpiHistory, KpiMetricDef, KpiPoint, KpiScopeSnapshot, KpiSeries, LearningKpis,
 };
 pub use memory::{
-    AgentMemorySaves, Memory, MemoryContext, MemoryKind, MemoryScope, MemoryUsageStats,
-    MostUsedMemory, OpenTask, ProjectMemoryUsage, SaveMemoryInput, TemporaryMemory,
-    UpdateMemoryInput, Visibility,
+    AgentMemorySaves, AnchorState, Memory, MemoryContext, MemoryKind, MemoryScope,
+    MemoryUsageStats, MostUsedMemory, OpenTask, ProjectMemoryUsage, SaveMemoryInput,
+    TemporaryMemory, UpdateMemoryInput, Visibility,
 };
 pub use memory_graph::{
     ConsolidateHint, ConsolidateInput, LinkDirection, MemoryLink, MemoryRelation,

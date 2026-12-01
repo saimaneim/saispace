@@ -397,7 +397,11 @@ fn search_filters_the_list() {
     keys.push(key(KeyCode::Enter));
     keys.push(ch('q'));
     run_keys(&mut terminal, &mut app, &mut f.loader, keys);
-    assert_eq!(app.memories.len(), 1);
+    assert!(
+        app.memories.iter().any(|m| m.id == f.second),
+        "{:?}",
+        app.memories.len()
+    );
     assert_eq!(app.memories[0].id, f.second);
     assert_eq!(app.query, "ratatui");
 }

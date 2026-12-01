@@ -51,6 +51,11 @@ pub enum MemoryCommand {
             long
         )]
         supersedes: Option<String>,
+        #[arg(
+            help = "File this memory is about (repeatable); its anchored files are checked later for staleness",
+            long = "file"
+        )]
+        files: Vec<String>,
     },
     #[command(about = "List recent project and global memories")]
     List {
@@ -65,6 +70,16 @@ pub enum MemoryCommand {
         limit: i64,
         #[arg(help = "Include memories replaced by a newer one", long)]
         include_superseded: bool,
+        #[arg(help = "JSON output", long)]
+        json: bool,
+    },
+    #[command(about = "Files a memory is anchored to, and the ones that moved since")]
+    Anchors {
+        #[arg(help = "Re-anchor this memory at the current commit")]
+        #[arg(long)]
+        refresh: Option<String>,
+        #[arg(help = "Maximum rows to show", long, default_value_t = 30)]
+        limit: i64,
         #[arg(help = "JSON output", long)]
         json: bool,
     },
@@ -439,6 +454,23 @@ pub fn run(cmd: MemoryCommand) -> CliResult<()> {
     runtime()?.block_on(run_async(cmd))
 }
 
+/// Anchors the memory to its files after saving; a Git failure is reported
+/// but never undoes the save.
+async fn anchor_saved(
+    db: &Db,
+    saved: &saispace_core::Memory,
+    project: Option<&Project>,
+    files: &[String],
+) {
+    let root = project.map_or_else(
+        || std::env::current_dir().unwrap_or_default(),
+        |p| PathBuf::from(&p.path),
+    );
+    if let Err(err) = db.anchor_memory(saved.id, &root, files).await {
+        eprintln!("anchors not saved: {err}");
+    }
+}
+
 struct SaveRequest {
     title: String,
     content: String,
@@ -447,6 +479,7 @@ struct SaveRequest {
     global: bool,
     triggers: Vec<String>,
     supersedes: Option<Uuid>,
+    files: Vec<String>,
 }
 
 async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
@@ -458,6 +491,7 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
         global,
         triggers,
         supersedes,
+        files,
     } = request;
     // Validate before saving, so a bad trigger never leaves a half-saved memory.
     saispace_core::recall::normalize_triggers(&triggers).map_err(CliError::Usage)?;
@@ -489,6 +523,7 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
             topic_key: topic,
         })
         .await?;
+    anchor_saved(db, &saved, project.as_ref(), &files).await;
     let action = if saved.created_at == saved.updated_at {
         ActionKind::Create
     } else {
@@ -650,11 +685,17 @@ async fn search(
             } else {
                 h.id.to_string()
             };
+            let anchor = match h.anchor.as_deref() {
+                Some("orphaned") => format!("  {}", crate::style::red("orphaned file")),
+                Some("stale") => format!("  {}", crate::style::yellow("stale file")),
+                _ => String::new(),
+            };
             crate::out!(
-                "{}  {}  {}\n    {}",
+                "{}  {}  {}{}\n    {}",
                 crate::style::dim(format!("[{:?}]", h.kind)),
                 crate::style::cyan(id),
                 crate::style::bold(&h.title),
+                anchor,
                 crate::style::dim(excerpt(&h.snippet, 200))
             );
         }
@@ -1158,6 +1199,7 @@ async fn get(db: &Db, id: &str, json: bool) -> CliResult<()> {
     let memory = db.get_memory(db.resolve_memory_id(id).await?).await?;
     let links = db.memory_links(memory.id).await?;
     let triggers = db.memory_triggers(memory.id).await?;
+    let anchors = db.memory_anchors(memory.id).await?;
     touch_memories_or_warn(db, &[memory.id]).await;
     if json {
         let value = serde_json::json!({ "memory": memory, "links": links, "triggers": triggers });
@@ -1167,7 +1209,66 @@ async fn get(db: &Db, id: &str, json: bool) -> CliResult<()> {
         if !triggers.is_empty() {
             crate::out!("\nTriggers: {}", triggers.join(" · "));
         }
+        if !anchors.is_empty() {
+            let list: Vec<String> = anchors
+                .iter()
+                .map(|a| format!("{} ({})", a.file_path, a.state.as_str()))
+                .collect();
+            crate::out!("Anchors: {}", list.join(" · "));
+        }
     }
+    Ok(())
+}
+
+async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> CliResult<()> {
+    if let Some(raw) = refresh {
+        let id = db.resolve_memory_id(&raw).await?;
+        let files = db.reanchor_memory(id).await?;
+        crate::out!(
+            "{} re-anchored at HEAD · {} file{}",
+            short_id(id),
+            files,
+            if files == 1 { "" } else { "s" }
+        );
+        return Ok(());
+    }
+    let stale = db.stale_anchors(limit).await?;
+    if json {
+        let rows: Vec<serde_json::Value> = stale
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "id": row.memory_id,
+                    "title": row.title,
+                    "file": row.file_path,
+                    "state": row.state.as_str(),
+                })
+            })
+            .collect();
+        crate::out!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if stale.is_empty() {
+        crate::out!(
+            "{}",
+            crate::style::dim("every anchor still matches its commit")
+        );
+        return Ok(());
+    }
+    for row in &stale {
+        let label = match row.state {
+            saispace_core::AnchorState::Orphaned => crate::style::red("orphaned"),
+            _ => crate::style::yellow("stale"),
+        };
+        crate::out!(
+            "{}  {}  {}  {}",
+            crate::style::cyan(short_id(row.memory_id)),
+            label,
+            row.file_path,
+            crate::style::dim(&row.title)
+        );
+    }
+    crate::out!("\nAfter checking it: `sai memory anchors --refresh <id>`");
     Ok(())
 }
 
@@ -1316,6 +1417,7 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             until,
             personal,
             supersedes,
+            files,
         } => {
             // Parse first so a bad date never leaves a half-saved memory.
             if let Some(raw) = &until {
@@ -1335,6 +1437,7 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
                     global,
                     triggers,
                     supersedes,
+                    files,
                 },
             )
             .await?;
@@ -1351,6 +1454,11 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             include_superseded,
             json,
         } => list(&db, kind, all, limit, include_superseded, json).await?,
+        MemoryCommand::Anchors {
+            refresh,
+            limit,
+            json,
+        } => anchors(&db, refresh, limit, json).await?,
         MemoryCommand::Edit {
             id,
             title,

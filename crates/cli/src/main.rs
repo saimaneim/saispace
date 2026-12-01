@@ -11,6 +11,7 @@ macro_rules! out {
 }
 
 mod bench;
+mod capture;
 mod demo;
 mod doctor;
 mod init;
@@ -115,6 +116,9 @@ enum Command {
         about = "Try saispace on a throwaway database: search, error recall, checks and secrets"
     )]
     Demo(demo::DemoArgs),
+    #[command(about = "Turn recent commits into memories (opt-in, no model involved)")]
+    #[command(subcommand)]
+    Capture(capture::CaptureCommand),
     #[command(about = "Show the daily memory and learning KPIs")]
     Kpi(kpi::KpiArgs),
     #[command(
@@ -177,6 +181,7 @@ fn main() -> ExitCode {
         Command::Setup(cmd) => setup::run(&cmd),
         Command::Bench(args) => bench::run(&args),
         Command::Demo(args) => demo::run(&args).map(|()| ExitCode::SUCCESS),
+        Command::Capture(cmd) => capture::run(&cmd).map(|()| ExitCode::SUCCESS),
         Command::Kpi(args) => kpi::run(&args).map(|()| ExitCode::SUCCESS),
         Command::Tui(args) => tui::run(&args).map(|()| ExitCode::SUCCESS),
     };

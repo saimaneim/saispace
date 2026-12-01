@@ -1,6 +1,6 @@
 use crate::db::Db;
 use crate::error::{CoreError, CoreResult};
-use crate::models::{MemoryScope, SearchHit, SearchKind};
+use crate::models::{AnchorState, MemoryScope, SearchHit, SearchKind};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -19,6 +19,15 @@ const DECAY_HALF_LIFE_DAYS: f64 = 90.0;
 const DECAY_FLOOR: f64 = 0.75;
 /// At most this many memories of one topic in the visible top-K.
 const MAX_PER_TOPIC: usize = 2;
+/// A memory whose files moved since it was written is demoted, not hidden:
+/// the note may still be right, it just needs a look.
+const STALE_PENALTY: f64 = 0.85;
+/// One whose files are gone is demoted further.
+const ORPHANED_PENALTY: f64 = 0.75;
+/// A neighbor reached through one link scores this fraction of its seed.
+const HOP_DECAY: f64 = 0.5;
+/// Neighbors added per query, so the visible list does not fill with them.
+const MAX_NEIGHBORS: usize = 5;
 
 /// Anything the ranking needs from `memories` besides the FTS row.
 struct RankMeta {
@@ -59,28 +68,62 @@ fn decay(age_days: f64) -> f64 {
 /// pinned memories and preferences untouched, and no topic may take more
 /// than [`MAX_PER_TOPIC`] slots of the visible top-K. Ties keep id order, so
 /// the output is stable for the same data and query.
+/// Relevance times recency and anchor penalties; the anchor state is also
+/// recorded on the hit so callers can show it.
+fn score_hit(
+    hit: &mut SearchHit,
+    meta: &HashMap<Uuid, RankMeta>,
+    anchors: &HashMap<Uuid, AnchorState>,
+    now: DateTime<Utc>,
+) -> f64 {
+    let mut score = relevance(hit.rank);
+    if hit.kind == SearchKind::Memory
+        && let Some(m) = meta.get(&hit.id)
+        && !m.pinned
+        && !m.protected
+    {
+        #[allow(clippy::cast_precision_loss)] // days as a float is exact enough
+        let age_days = (now - m.last_seen).num_seconds() as f64 / 86_400.0;
+        score *= decay(age_days);
+    }
+    if hit.kind == SearchKind::Memory
+        && let Some(state) = anchors.get(&hit.id)
+        && *state != AnchorState::Fresh
+    {
+        score *= if *state == AnchorState::Orphaned {
+            ORPHANED_PENALTY
+        } else {
+            STALE_PENALTY
+        };
+        hit.anchor = Some(state.as_str().to_string());
+    }
+    score
+}
+
 fn rerank(
     hits: Vec<SearchHit>,
     meta: &HashMap<Uuid, RankMeta>,
+    anchors: &HashMap<Uuid, AnchorState>,
     now: DateTime<Utc>,
     limit: usize,
 ) -> Vec<SearchHit> {
-    let mut scored: Vec<(f64, SearchHit)> = hits
+    let scored: Vec<(f64, SearchHit)> = hits
         .into_iter()
-        .map(|hit| {
-            let mut score = relevance(hit.rank);
-            if hit.kind == SearchKind::Memory
-                && let Some(m) = meta.get(&hit.id)
-                && !m.pinned
-                && !m.protected
-            {
-                #[allow(clippy::cast_precision_loss)] // days as a float is exact enough
-                let age_days = (now - m.last_seen).num_seconds() as f64 / 86_400.0;
-                score *= decay(age_days);
-            }
+        .map(|mut hit| {
+            let score = score_hit(&mut hit, meta, anchors, now);
             (score, hit)
         })
         .collect();
+    visible_from(scored, meta, limit)
+}
+
+/// Sorts by score, keeps at most [`MAX_PER_TOPIC`] memories of one topic and
+/// returns the first `limit`.
+fn visible_from(
+    mut scored: Vec<(f64, SearchHit)>,
+    meta: &HashMap<Uuid, RankMeta>,
+    limit: usize,
+) -> Vec<SearchHit> {
     scored.sort_by(|a, b| {
         b.0.partial_cmp(&a.0)
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -277,9 +320,174 @@ impl Db {
         .bind(include_superseded)
         .fetch_all(&self.pool)
         .await?;
-        let meta = self.rank_meta(&hits).await?;
+        let mut meta = self.rank_meta(&hits).await?;
+        let memory_ids: Vec<Uuid> = hits
+            .iter()
+            .filter(|h| h.kind == SearchKind::Memory)
+            .map(|h| h.id)
+            .collect();
+        let anchors = self.anchor_states(&memory_ids).await?;
         let visible = usize::try_from(limit).unwrap_or(1);
-        Ok(rerank(hits, &meta, Utc::now(), visible))
+        let now = Utc::now();
+        let seeds = rerank(hits, &meta, &anchors, now, visible);
+        self.expand_one_hop(seeds, &mut meta, &anchors, scope, visible, now)
+            .await
+    }
+
+    /// Adds the neighbors of the seeds with a fraction of their score.
+    async fn expand_one_hop(
+        &self,
+        seeds: Vec<SearchHit>,
+        meta: &mut HashMap<Uuid, RankMeta>,
+        anchors: &HashMap<Uuid, AnchorState>,
+        scope: MemoryScope,
+        visible: usize,
+        now: DateTime<Utc>,
+    ) -> CoreResult<Vec<SearchHit>> {
+        let seed_ids: Vec<Uuid> = seeds
+            .iter()
+            .filter(|h| h.kind == SearchKind::Memory)
+            .map(|h| h.id)
+            .collect();
+        if seed_ids.is_empty() {
+            return Ok(seeds);
+        }
+        let weakest = seeds
+            .iter()
+            .filter(|h| h.kind == SearchKind::Memory)
+            .map(|h| {
+                let mut copy = h.clone();
+                score_hit(&mut copy, meta, anchors, now)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let mut scored: Vec<(f64, SearchHit)> = Vec::new();
+        for hit in &seeds {
+            let mut copy = hit.clone();
+            let seed_score = score_hit(&mut copy, meta, anchors, now);
+            scored.push((seed_score, copy));
+        }
+        let neighbors = self
+            .linked_neighbors(&seed_ids, scope, MAX_NEIGHBORS)
+            .await?;
+        let neighbor_ids: Vec<Uuid> = neighbors.iter().map(|(hit, _)| hit.id).collect();
+        let mut neighbor_anchors = self.anchor_states(&neighbor_ids).await?;
+        for (neighbor, weight) in neighbors {
+            if seeds.iter().any(|hit| hit.id == neighbor.id) {
+                continue;
+            }
+            let mut hit = neighbor;
+            let mut hop_score = weakest * HOP_DECAY * weight;
+            if let Some(state) = neighbor_anchors.remove(&hit.id)
+                && state != AnchorState::Fresh
+            {
+                hop_score *= if state == AnchorState::Orphaned {
+                    ORPHANED_PENALTY
+                } else {
+                    STALE_PENALTY
+                };
+                hit.anchor = Some(state.as_str().to_string());
+            }
+            meta.insert(
+                hit.id,
+                RankMeta {
+                    pinned: false,
+                    protected: false,
+                    topic: None,
+                    last_seen: now,
+                },
+            );
+            scored.push((hop_score, hit));
+        }
+        Ok(visible_from(scored, meta, visible))
+    }
+
+    /// One hop through `memory_links` from the seed memories, keeping the
+    /// strongest weight per neighbor and the search's scope.
+    async fn linked_neighbors(
+        &self,
+        seed_ids: &[Uuid],
+        scope: MemoryScope,
+        limit: usize,
+    ) -> CoreResult<Vec<(SearchHit, f64)>> {
+        if seed_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = (1..=seed_ids.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT from_id, to_id, weight FROM memory_links
+             WHERE from_id IN ({list}) OR to_id IN ({list})"
+        );
+        let mut query = sqlx::query_as::<_, (Uuid, Uuid, f64)>(sqlx::AssertSqlSafe(sql));
+        for id in seed_ids {
+            query = query.bind(*id);
+        }
+        let edges: Vec<(Uuid, Uuid, f64)> = query.fetch_all(&self.pool).await?;
+        let mut weights: HashMap<Uuid, f64> = HashMap::new();
+        for (from, to, weight) in edges {
+            let neighbor = if seed_ids.contains(&from) { to } else { from };
+            if seed_ids.contains(&neighbor) {
+                continue;
+            }
+            weights
+                .entry(neighbor)
+                .and_modify(|current| *current = current.max(weight))
+                .or_insert(weight);
+        }
+        if weights.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (mode, project_id) = match scope {
+            MemoryScope::All => (0, None),
+            MemoryScope::GlobalOnly => (1, None),
+            MemoryScope::Project(id) => (2, Some(id)),
+        };
+        let ids: Vec<Uuid> = weights.keys().copied().collect();
+        let list = (3..3 + ids.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, project_id, title, content FROM memories
+             WHERE superseded_by IS NULL
+               AND (?1 = 0
+                    OR (?1 = 1 AND project_id IS NULL AND project_name = '')
+                    OR (?1 = 2 AND (project_id = ?2
+                        OR (project_id IS NULL AND project_name = ''))))
+               AND id IN ({list})"
+        );
+        let mut query =
+            sqlx::query_as::<_, (Uuid, Option<Uuid>, String, String)>(sqlx::AssertSqlSafe(sql))
+                .bind(mode)
+                .bind(project_id);
+        for id in &ids {
+            query = query.bind(*id);
+        }
+        let rows: Vec<(Uuid, Option<Uuid>, String, String)> = query.fetch_all(&self.pool).await?;
+        let mut out = Vec::new();
+        for (id, project_id, title, content) in rows {
+            let Some(weight) = weights.get(&id).copied() else {
+                continue;
+            };
+            let snippet: String = content.chars().take(160).collect();
+            out.push((
+                SearchHit {
+                    kind: SearchKind::Memory,
+                    id,
+                    project_id,
+                    title,
+                    snippet,
+                    rank: 0.0,
+                    anchor: None,
+                },
+                weight,
+            ));
+        }
+        out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
+        out.truncate(limit);
+        Ok(out)
     }
 
     /// Metadata of the memory hits, in one query, for [`rerank`].
@@ -340,6 +548,7 @@ mod tests {
             title: "Memory".to_string(),
             snippet: String::new(),
             rank,
+            anchor: None,
         }
     }
 
@@ -366,7 +575,13 @@ mod tests {
             (fresh.id, meta(false, false, None, now)),
             (old.id, meta(false, false, None, now - Duration::days(400))),
         ]);
-        let ranked = rerank(vec![old.clone(), fresh.clone()], &map, now, 10);
+        let ranked = rerank(
+            vec![old.clone(), fresh.clone()],
+            &map,
+            &HashMap::new(),
+            now,
+            10,
+        );
         assert_eq!(ranked[0].id, fresh.id, "recency decides the tie");
         assert_eq!(ranked[1].id, old.id);
     }
@@ -386,7 +601,13 @@ mod tests {
             (preference.id, meta(false, true, None, old_at)),
             (stale.id, meta(false, false, None, old_at)),
         ]);
-        let ranked = rerank(vec![stale, pinned, preference, contender], &map, now, 10);
+        let ranked = rerank(
+            vec![stale, pinned, preference, contender],
+            &map,
+            &HashMap::new(),
+            now,
+            10,
+        );
         let order: Vec<Uuid> = ranked.iter().map(|h| h.id).collect();
         assert_eq!(order.len(), 4);
         assert_eq!(order[3], stale_id, "only the plain old memory is decayed");
@@ -406,7 +627,13 @@ mod tests {
             (third.id, meta(false, false, Some("deploy"), now)),
             (other.id, meta(false, false, Some("storage"), now)),
         ]);
-        let ranked = rerank(vec![first, second, third, other], &map, now, 10);
+        let ranked = rerank(
+            vec![first, second, third, other],
+            &map,
+            &HashMap::new(),
+            now,
+            10,
+        );
         let ids: Vec<Uuid> = ranked.iter().map(|h| h.id).collect();
         assert_eq!(ids.len(), 4, "the deferred one still appears, later");
         assert!(

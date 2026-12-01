@@ -52,7 +52,8 @@ session start. To go back to the plain setup, uninstall the plugin first.
 
 `save_memory` also takes `supersedes` (the id of the memory this one replaces:
 it stays for audit but leaves search, and its triggers move here when the new
-memory has none), `pinned`, `triggers`, `expires_at` and `personal`.
+memory has none), `files` (the files it is about, so a later read reports when
+they change), `pinned`, `triggers`, `expires_at` and `personal`.
 
 Example `save_memory` payload:
 
