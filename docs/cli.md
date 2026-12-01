@@ -103,8 +103,9 @@ buries a good memory). Pinned memories, preferences and host lessons
 (`env:<host>`) are exempt. At most two memories of one topic take the visible
 top-K; the rest follow after other topics, so one subject cannot fill the list.
 
-The session context is capped at 8,000 bytes (`--max-bytes` or
-`SAISPACE_CONTEXT_BYTES`), filled in order: preferences, host lessons,
+The session context is capped at 8,000 bytes by default; `--max-bytes` (or
+`SAISPACE_CONTEXT_BYTES`) sets an exact cap, so a hook that asks for 80 bytes
+gets at most 80. It is filled in order: preferences, host lessons,
 temporary facts, pinned memories, active plan tasks, last session summary and
 recent titles.
 
@@ -206,7 +207,7 @@ sai doctor [--deep] [--json]  # database, index, vault key and connected agents
 sai kpi                       # daily memory and learning KPIs
 sai demo [--json]             # search, error recall, checks and secrets on a throwaway database
 sai upgrade [--check]         # install the latest GitHub release
-sai tui [--lang en|es]        # browse memories, links, plan, history and status
+sai tui [--lang en|es]        # browse memories, links, plan, history and status (needs a terminal)
 ```
 
 ## Benchmarks
