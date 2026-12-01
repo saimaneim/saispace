@@ -284,7 +284,29 @@ pub fn render_context_within(
     {
         out.push_str("\nNo memories yet.\n");
     }
-    out
+    cap_context(out, max_bytes)
+}
+
+/// A hard byte cap, cut on a character boundary: sections already stop before
+/// the limit, but the header and the preamble can overshoot a tiny one.
+fn cap_context(text: String, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    cap_bytes(&text, max_bytes)
+}
+
+/// `text` cut to at most `max_bytes`, on a character boundary.
+#[must_use]
+pub fn cap_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut cut = max_bytes.min(text.len());
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text[..cut].to_string()
 }
 
 #[must_use]
