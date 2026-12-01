@@ -24,6 +24,7 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Menu } from "./ui/menu";
+import { ProjectIcon } from "./ProjectIcon";
 import { t } from "../lib/i18n";
 
 interface ProjectHeaderProps {
@@ -74,7 +75,8 @@ export function ProjectHeader({
 
   return (
     <>
-      <div className="pointer-events-none flex min-w-0 items-baseline gap-3">
+      <div className="pointer-events-none flex min-w-0 items-center gap-2.5">
+        <ProjectIcon projectId={project.id} name={project.name} />
         <h1 className="text-paper truncate text-sm font-semibold" title={project.path}>
           {project.name}
         </h1>

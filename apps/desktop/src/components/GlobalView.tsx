@@ -8,6 +8,7 @@ import { Markdown } from "./Markdown";
 import { MemoryTab } from "./MemoryTab";
 import { SecretsPanel } from "./SecretsPanel";
 import { TechIcon } from "./TechIcon";
+import { tabForKey } from "../lib/tablist";
 import { t } from "../lib/i18n";
 
 type GlobalTab = "memory" | "instructions" | "skills" | "connections" | "secrets";
@@ -161,7 +162,7 @@ function SkillsPanel({ inventory }: { inventory: AiInventory }) {
               {skills.map((skill) => (
                 <div
                   key={skill.path}
-                  className="bg-carbon hover:bg-obsidian/80 min-w-0 rounded-xl px-4 py-3.5 transition-colors duration-[120ms]"
+                  className="bg-carbon min-w-0 rounded-xl px-4 py-3.5"
                   title={skill.path}
                 >
                   <p className="text-paper truncate text-sm font-medium">{skill.name}</p>
@@ -410,15 +411,34 @@ export function GlobalView({
     { id: "secrets", label: t("Secrets"), icon: KeyRound, count: pendingRequests },
   ];
 
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const next = tabForKey(
+      event,
+      tabs.map((item) => item.id),
+      tab,
+    );
+    if (!next) return;
+    event.preventDefault();
+    setTab(next);
+    const buttons = event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]');
+    const index = tabs.findIndex((item) => item.id === next);
+    buttons[index]?.focus();
+  };
+
   return (
     <>
-      <div className="flex h-12 flex-shrink-0 items-center gap-1 px-6" role="tablist">
+      <div
+        className="flex h-12 flex-shrink-0 items-center gap-1 px-6"
+        role="tablist"
+        onKeyDown={onTabKeyDown}
+      >
         {tabs.map(({ id, label, icon: Icon, count }) => (
           <button
             key={id}
             type="button"
             role="tab"
             aria-selected={tab === id}
+            tabIndex={tab === id ? 0 : -1}
             onClick={() => setTab(id)}
             className={cn(
               "focus-visible:ring-accent/40 flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",

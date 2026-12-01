@@ -422,6 +422,12 @@ export function MemoryTab({ project, refreshKey, focusId, focusSeq }: MemoryTabP
                         isSelected ? "bg-elevated" : "hover:bg-obsidian",
                       )}
                     >
+                      {isSelected && (
+                        <span
+                          aria-hidden="true"
+                          className="bg-accent absolute top-1/2 left-1 h-5 w-0.5 -translate-y-1/2 rounded-full"
+                        />
+                      )}
                       <div className="flex min-w-0 items-center gap-1.5">
                         {m.pinned && <Pin className="text-accent h-3.5 w-3.5 flex-shrink-0" />}
                         <span
