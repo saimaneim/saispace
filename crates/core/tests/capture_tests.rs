@@ -147,3 +147,14 @@ async fn a_failing_rule_is_counted_and_explained_by_its_memory() {
         Some("Unwrap panics on empty rows")
     );
 }
+
+#[tokio::test]
+async fn reads_every_commit_of_a_short_history() {
+    let repo = repo();
+    commit(repo.path(), "fix: one", "a.rs");
+    commit(repo.path(), "feat: two", "b.rs");
+    let commits = saispace_core::db::capture::recent_commits(repo.path(), 10).expect("log");
+    assert_eq!(commits.len(), 2, "{commits:#?}");
+    assert_eq!(commits[0].subject, "feat: two");
+    assert_eq!(commits[1].subject, "fix: one");
+}

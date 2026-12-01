@@ -1808,3 +1808,55 @@ fn a_hook_git_dir_does_not_redirect_memory_anchors() {
     let view = stdout(&sb.sai(&repo, &["memory", "get", &id]));
     assert!(view.contains("Anchors: src/main.rs (fresh)"), "{view}");
 }
+
+#[test]
+fn capture_reads_the_linked_worktree_not_the_main_checkout() {
+    let sb = Sandbox::new("capture-worktree");
+    let main = sb.repo();
+    let linked = sb.root.join("linked");
+    let git = |dir: &Path, args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@e.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@e.com")
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?} in {}", dir.display());
+    };
+    git(&main, &["init", "-q"]);
+    sb.write("a.rs", "x\n");
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "feat: seed"]);
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            linked.to_str().unwrap(),
+            "-b",
+            "work",
+        ],
+    );
+    fs::write(linked.join("b.rs"), "y\n").expect("write");
+    git(&linked, &["add", "."]);
+    git(&linked, &["commit", "-qm", "fix: only in the worktree"]);
+
+    let out = sb.sai(&linked, &["capture", "git", "--limit", "5"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listed = stdout(&sb.sai(&linked, &["memory", "list"]));
+    assert!(
+        listed.contains("only in the worktree"),
+        "the worktree commit was not captured: {listed}"
+    );
+}
