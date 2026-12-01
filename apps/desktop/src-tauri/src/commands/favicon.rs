@@ -67,7 +67,11 @@ fn walk(
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if kind.is_dir() {
-            if !name.starts_with('.') && !IGNORED_DIRS.contains(&name.as_ref()) {
+            // A folder with its own repository is another project: its logo
+            // is not this one's (a parent folder holding several repos said
+            // "sails" for everything).
+            let separate_repo = path.join(".git").exists();
+            if !name.starts_with('.') && !IGNORED_DIRS.contains(&name.as_ref()) && !separate_repo {
                 subdirs.push(path);
             }
             continue;
@@ -160,6 +164,23 @@ mod tests {
         assert!(favicon_png < logo);
         assert_eq!(rank(Path::new("src/main.ts")), None);
         assert_eq!(rank(Path::new("docs/catalog.png")), None);
+    }
+
+    #[test]
+    fn ignores_the_logo_of_a_nested_repository() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sails/.git")).expect("mkdir");
+        std::fs::write(root.join("sails/public/favicon.svg"), "<svg/>").ok();
+        std::fs::create_dir_all(root.join("sails/public")).expect("mkdir");
+        std::fs::write(root.join("sails/public/favicon.svg"), "<svg/>").expect("write");
+        assert!(
+            find_icon(root).is_none(),
+            "a parent folder borrows no child project's logo"
+        );
+
+        std::fs::write(root.join("favicon.svg"), "<svg/>").expect("write");
+        assert!(find_icon(root).is_some());
     }
 
     #[test]
