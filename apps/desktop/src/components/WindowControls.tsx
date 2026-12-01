@@ -33,6 +33,12 @@ export function WindowControls() {
     };
   }, [appWindow]);
 
+  // The window is transparent so the app rounds its own corners; a maximized
+  // window is flush with the screen edges and must stay square.
+  useEffect(() => {
+    document.documentElement.classList.toggle("is-maximized", isMaximized);
+  }, [isMaximized]);
+
   const handleMinimize = async () => {
     try {
       await appWindow.minimize();

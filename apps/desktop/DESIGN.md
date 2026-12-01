@@ -59,7 +59,14 @@ The interface is built on layers of decreasing luminance with depth, dropping 1p
   - `rounded-md` (6px) for buttons, inputs and interactive rows.
   - `rounded-lg` (8px) for popovers, menus, structured blocks and tab groups.
   - `rounded-xl` (12px) for modal dialogs and main reading containers.
+- **Window frame:** the window is transparent (`transparent: true` in `tauri.conf.json`) and `#root` paints the base with a 12px radius, `overflow: hidden` and a 1px inner hairline (`#ffffff14`). A maximized window drops the radius (`html.is-maximized #root`), since it sits flush against the screen edges. Corners depend on the desktop compositor.
 - **Transitions and stability:** immediate response `≤ 150ms` (`120ms` standard for hover, focus, popovers and modals; `150ms` at most for the sidebar width). Strict respect of `prefers-reduced-motion`, `overscroll-contain` in modal containers and reserved height on first loads to avoid layout jumps. Screens paint from the last known data while fresh data loads.
+
+## Icons and history rows
+
+- **Technology icons:** `TechIcon` resolves brand logos and draws them at 28px (`h-7 w-7`) on the default tile; rows use 24px (`h-6 w-6`). Near-black logos are inverted (`filter: invert`) instead of sitting on a white tile. When no library ships a logo, the fallback is the brand initial, tinted with the brand color (AWS orange, Docker blue…).
+- **Agent icons:** every agent keeps its own logo; `gemini-cli` maps to Gemini and `antigravity` to Google Antigravity, and `mcp` to Model Context Protocol.
+- **History rows:** time on the right, aligned; the kind is a chip after the title only for memories and tasks (commit titles already start with their type). Filters carry a label next to the icon, and each day header shows the date plus the number of events.
 
 ## Context tab hierarchy
 

@@ -103,12 +103,16 @@ fn absolute(root: &Path, path: &Path) -> PathBuf {
 
 fn print_findings(findings: &[Finding]) {
     for f in findings {
+        let severity = match f.severity {
+            Severity::Error => crate::style::red(f.severity.label()),
+            Severity::Warn => crate::style::yellow(f.severity.label()),
+        };
         crate::out!(
             "{}:{}:{}  {}  [{}] {}",
-            f.path,
+            crate::style::dim(&f.path),
             f.line,
             f.column,
-            f.severity.label(),
+            severity,
             f.rule,
             f.message
         );
@@ -141,14 +145,14 @@ pub fn check(args: &CheckArgs) -> CliResult<ExitCode> {
     } else {
         print_findings(&report.findings);
         let status = if report.findings.is_empty() {
-            "ok"
+            crate::style::green("ok")
         } else {
-            "failures"
+            crate::style::red("failures")
         };
         crate::out!(
             "\n{status}: {} errors, {} warnings · {} rules · {} files",
-            report.errors(),
-            report.warnings(),
+            crate::style::bold(report.errors()),
+            crate::style::bold(report.warnings()),
             report.rules,
             report.files_scanned
         );

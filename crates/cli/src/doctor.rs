@@ -41,10 +41,10 @@ pub fn run(args: &DoctorArgs) -> CliResult<ExitCode> {
     if args.json {
         crate::out!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        crate::out!("sai {}", report.version);
+        crate::out!("{}", crate::style::bold(format!("sai {}", report.version)));
         crate::out!(
             "database: {} ({}, WAL {})",
-            report.db_path,
+            crate::style::dim(&report.db_path),
             mib(report.db_bytes),
             mib(report.wal_bytes)
         );
@@ -53,12 +53,7 @@ pub fn run(args: &DoctorArgs) -> CliResult<ExitCode> {
             report.project.as_deref().unwrap_or("none in this folder")
         );
         for c in &report.checks {
-            crate::out!(
-                "{} {}: {}",
-                if c.ok { "ok " } else { "FAIL" },
-                c.name,
-                c.detail
-            );
+            crate::out!("{} {}: {}", crate::style::status(c.ok), c.name, c.detail);
         }
     }
     Ok(if report.healthy() {

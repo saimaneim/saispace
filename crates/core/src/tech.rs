@@ -18,6 +18,9 @@ const IGNORED_DIRS: &[&str] = &[
 ];
 const MAX_DEPTH: usize = 4;
 const MAX_MANIFESTS: usize = 64;
+/// How deep the file signals look: a monorepo package still counts, a
+/// vendored tree does not.
+const MAX_SIGNAL_DEPTH: usize = 3;
 
 /// # Errors
 ///
@@ -59,7 +62,110 @@ pub fn detect_technologies(root: &Path) -> CoreResult<Vec<DetectedTechnology>> {
         }
     }
 
+    // Manifests say what a project depends on; this says what it is made of,
+    // so a folder of source files without a package.json is still readable.
+    for item in detect_by_files(root) {
+        let known = found
+            .values()
+            .any(|t| t.name.eq_ignore_ascii_case(&item.name));
+        if !known {
+            found.insert((item.ecosystem.clone(), item.name.clone()), item);
+        }
+    }
+
     Ok(found.into_values().collect())
+}
+
+/// Languages and tools visible in the files themselves, without a manifest.
+fn detect_by_files(root: &Path) -> Vec<DetectedTechnology> {
+    let mut found: BTreeMap<String, DetectedTechnology> = BTreeMap::new();
+    let mut pending = vec![(root.to_path_buf(), 0_usize)];
+    while let Some((dir, depth)) = pending.pop() {
+        if depth > MAX_SIGNAL_DEPTH {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                let visible = !name.starts_with('.') || name == ".github";
+                if visible && !IGNORED_DIRS.contains(&name.as_str()) {
+                    pending.push((entry.path(), depth + 1));
+                }
+                continue;
+            }
+            let source = entry
+                .path()
+                .strip_prefix(root)
+                .unwrap_or(&entry.path())
+                .to_string_lossy()
+                .into_owned();
+            for (tech, ecosystem) in file_signals(&name, &source) {
+                found
+                    .entry(tech.to_string())
+                    .or_insert_with(|| make(tech, "", ecosystem, &source));
+            }
+        }
+    }
+    found.into_values().collect()
+}
+
+/// The technology a file name points at, if any.
+fn file_signals(name: &str, source: &str) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    let stem = name.split('.').next().unwrap_or(name);
+    let extension = name.rsplit('.').next().unwrap_or_default();
+    let yaml = extension.eq_ignore_ascii_case("yml") || extension.eq_ignore_ascii_case("yaml");
+    if yaml && source.contains(".github/workflows/") {
+        out.push(("github actions", "tool"));
+    }
+    match name {
+        "cargo.toml" | "cargo.lock" => out.push(("rust", "cargo")),
+        "go.mod" | "go.sum" => out.push(("go", "go")),
+        "pyproject.toml" | "requirements.txt" | "setup.py" | "poetry.lock" => {
+            out.push(("python", "pypi"));
+        }
+        "composer.json" => out.push(("php", "tool")),
+        "gemfile" | "gemfile.lock" => out.push(("ruby", "tool")),
+        "pom.xml" | "build.gradle" | "build.gradle.kts" => out.push(("kotlin", "tool")),
+        "dockerfile"
+        | "docker-compose.yml"
+        | "docker-compose.yaml"
+        | "compose.yml"
+        | "compose.yaml" => out.push(("docker", "tool")),
+        "tsconfig.json" => out.push(("typescript", "npm")),
+        "tauri.conf.json" => out.push(("tauri", "tool")),
+        _ => {}
+    }
+    match stem {
+        "next.config" => out.push(("next.js", "npm")),
+        "vite.config" => out.push(("vite", "npm")),
+        "tailwind.config" => out.push(("tailwindcss", "npm")),
+        "nuxt.config" => out.push(("nuxt", "npm")),
+        "svelte.config" => out.push(("svelte", "npm")),
+        _ => {}
+    }
+    match extension {
+        "rs" => out.push(("rust", "cargo")),
+        "go" => out.push(("go", "go")),
+        "py" => out.push(("python", "pypi")),
+        "ts" | "tsx" | "mts" | "cts" => out.push(("typescript", "npm")),
+        "js" | "jsx" | "mjs" | "cjs" => out.push(("javascript", "npm")),
+        "php" => out.push(("php", "tool")),
+        "rb" => out.push(("ruby", "tool")),
+        "java" => out.push(("java", "tool")),
+        "kt" | "kts" => out.push(("kotlin", "tool")),
+        "sql" => out.push(("sqlite", "tool")),
+        "swift" => out.push(("swift", "tool")),
+        "html" => out.push(("html", "tool")),
+        _ => {}
+    }
+    out
 }
 
 fn collect_manifests(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -95,11 +201,15 @@ fn collect_manifests(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 
 fn make(name: &str, version: &str, ecosystem: &str, source: &str) -> DetectedTechnology {
     let version = version.trim().to_string();
-    let docs_url = match ecosystem {
-        "npm" => format!("https://www.npmjs.com/package/{name}/v/{version}"),
-        "cargo" => format!("https://docs.rs/{name}/{version}"),
-        "pypi" => format!("https://pypi.org/project/{name}/{version}/"),
-        "go" => format!("https://pkg.go.dev/{name}@{version}"),
+    let docs_url = match (ecosystem, version.is_empty()) {
+        ("npm", false) => format!("https://www.npmjs.com/package/{name}/v/{version}"),
+        ("npm", true) => format!("https://www.npmjs.com/package/{name}"),
+        ("cargo", false) => format!("https://docs.rs/{name}/{version}"),
+        ("cargo", true) => format!("https://docs.rs/{name}"),
+        ("pypi", false) => format!("https://pypi.org/project/{name}/{version}/"),
+        ("pypi", true) => format!("https://pypi.org/project/{name}/"),
+        ("go", false) => format!("https://pkg.go.dev/{name}@{version}"),
+        ("go", true) => format!("https://pkg.go.dev/{name}"),
         _ => String::new(),
     };
     DetectedTechnology {
@@ -443,6 +553,40 @@ mod tests {
         };
         assert_eq!(find("node"), Some("22.4"));
         assert_eq!(find("bun"), Some("1.3.2"));
+    }
+
+    #[test]
+    fn detects_languages_from_files_without_manifests() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+        std::fs::create_dir_all(dir.path().join(".github/workflows")).expect("mkdir");
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").expect("write");
+        std::fs::write(dir.path().join("src/app.ts"), "export {}").expect("write");
+        std::fs::write(dir.path().join("Dockerfile"), "FROM scratch").expect("write");
+        std::fs::write(dir.path().join(".github/workflows/ci.yml"), "on: push").expect("write");
+
+        let techs = detect_technologies(dir.path()).expect("detect");
+        let has = |n: &str| techs.iter().any(|t| t.name == n);
+        assert!(has("rust"), "{techs:?}");
+        assert!(has("typescript"), "{techs:?}");
+        assert!(has("docker"), "{techs:?}");
+        assert!(has("github actions"), "{techs:?}");
+        let rust = techs.iter().find(|t| t.name == "rust").expect("rust");
+        assert_eq!(rust.version, "");
+        assert_eq!(rust.source, "src/main.rs");
+    }
+
+    #[test]
+    fn manifests_win_over_file_signals() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").expect("write");
+        std::fs::write(dir.path().join("main.rs"), "fn main() {}").expect("write");
+        let techs = detect_technologies(dir.path()).expect("detect");
+        assert_eq!(
+            techs.iter().filter(|t| t.name == "rust").count(),
+            1,
+            "{techs:?}"
+        );
     }
 
     #[test]

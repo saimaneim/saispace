@@ -21,38 +21,195 @@ static ROTATE_SEQ: AtomicU64 = AtomicU64::new(0);
 pub struct HookPayload {
     #[serde(default)]
     hook_event_name: Option<String>,
+    /// Antigravity names the event in camelCase.
+    #[serde(default, rename = "hookEventName")]
+    hook_event_name_camel: Option<String>,
     #[serde(default)]
     prompt: Option<String>,
+    /// Antigravity's prompt in `PreInvocation`.
+    #[serde(default, rename = "lastUserInput")]
+    last_user_input: Option<String>,
     #[serde(default)]
     transcript_path: Option<String>,
+    /// Antigravity names the transcript in camelCase.
+    #[serde(default, rename = "transcriptPath")]
+    transcript_path_camel: Option<String>,
     #[serde(default)]
     session_id: Option<String>,
+    /// Cursor's stable id for the conversation (Claude Code sends `session_id`).
+    #[serde(default)]
+    conversation_id: Option<String>,
+    /// Antigravity's conversation id.
+    #[serde(default, rename = "conversationId")]
+    conversation_id_camel: Option<String>,
     #[serde(default)]
     stop_hook_active: Option<bool>,
+    /// Antigravity's flag for a turn already continued by a `Stop` hook.
+    #[serde(default, rename = "continuationActive")]
+    continuation_active: Option<bool>,
+    /// Cursor's follow-ups already sent by a `stop` hook.
+    #[serde(default)]
+    loop_count: Option<u64>,
+    /// Cursor identifies its hook payload with this version; Claude Code does not.
+    #[serde(default)]
+    cursor_version: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Cursor's workspace folders, the project root first.
+    #[serde(default)]
+    workspace_roots: Vec<String>,
+    /// Antigravity's mounted workspaces.
+    #[serde(default, rename = "workspacePaths")]
+    workspace_paths: Vec<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<serde_json::Value>,
     #[serde(default)]
     pub tool_response: Option<serde_json::Value>,
+    /// Cursor's tool result (a JSON string), where errors show up.
+    #[serde(default)]
+    pub tool_output: Option<serde_json::Value>,
     #[serde(default)]
     pub error: Option<serde_json::Value>,
+    /// Cursor's failure message for `postToolUseFailure`.
+    #[serde(default)]
+    pub error_message: Option<String>,
+}
+
+/// Which agent's hook schema the output must follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialect {
+    Claude,
+    Cursor,
+    Gemini,
+    Antigravity,
+    Copilot,
+}
+
+/// The dialect the installer asked for, so agents whose payloads look like
+/// Claude's (Gemini, Qwen, Copilot) can still answer with their own JSON.
+pub(crate) fn dialect_from_env() -> Option<Dialect> {
+    match std::env::var("SAISPACE_HOOK_DIALECT").as_deref() {
+        Ok("cursor") => Some(Dialect::Cursor),
+        Ok("gemini") => Some(Dialect::Gemini),
+        Ok("antigravity") => Some(Dialect::Antigravity),
+        Ok("copilot") => Some(Dialect::Copilot),
+        _ => None,
+    }
 }
 
 impl HookPayload {
+    /// Claude Code's event name, also for each agent's own spelling.
     #[must_use]
     pub fn event(&self) -> &str {
-        self.hook_event_name.as_deref().unwrap_or_default()
+        match self
+            .hook_event_name
+            .as_deref()
+            .or(self.hook_event_name_camel.as_deref())
+            .unwrap_or_default()
+        {
+            "sessionStart" => "SessionStart",
+            "beforeSubmitPrompt" | "BeforeAgent" | "PreInvocation" => "UserPromptSubmit",
+            "stop" | "AfterAgent" => "Stop",
+            "postToolUse" | "AfterTool" => "PostToolUse",
+            "postToolUseFailure" => "PostToolUseFailure",
+            other => other,
+        }
     }
 
     #[must_use]
     pub fn session(&self) -> Option<&str> {
         self.session_id
             .as_deref()
+            .or(self.conversation_id.as_deref())
+            .or(self.conversation_id_camel.as_deref())
             .map(str::trim)
             .filter(|id| is_single_normal_component(id))
+    }
+
+    /// The hook's project directory: `cwd`, or the agent's first workspace.
+    #[must_use]
+    pub fn project_dir(&self) -> Option<&str> {
+        self.cwd
+            .as_deref()
+            .filter(|dir| !dir.is_empty())
+            .or_else(|| {
+                self.workspace_roots
+                    .iter()
+                    .chain(&self.workspace_paths)
+                    .map(String::as_str)
+                    .find(|dir| !dir.is_empty())
+            })
+    }
+
+    #[must_use]
+    pub fn transcript(&self) -> Option<&str> {
+        self.transcript_path
+            .as_deref()
+            .or(self.transcript_path_camel.as_deref())
+            .filter(|path| !path.is_empty())
+    }
+
+    /// Whether a previous stop hook already continued this turn.
+    fn followed_up(&self) -> bool {
+        self.stop_hook_active
+            .or(self.continuation_active)
+            .unwrap_or(self.loop_count.is_some_and(|count| count > 0))
+    }
+
+    /// Whether the payload comes from Cursor, whose hooks answer a different schema.
+    #[must_use]
+    pub fn is_cursor(&self) -> bool {
+        self.cursor_version.is_some() || self.conversation_id.is_some()
+    }
+
+    /// The output schema to answer with.
+    #[must_use]
+    pub fn dialect(&self) -> Dialect {
+        dialect_from_env().unwrap_or_else(|| {
+            if self.is_cursor() {
+                Dialect::Cursor
+            } else if self.conversation_id_camel.is_some() {
+                Dialect::Antigravity
+            } else {
+                Dialect::Claude
+            }
+        })
+    }
+}
+
+/// The index as this agent reads it: plain text, or its JSON envelope.
+pub(crate) fn context_response(dialect: Dialect, text: &str) -> String {
+    match dialect {
+        Dialect::Claude => text.to_string(),
+        Dialect::Cursor => serde_json::json!({ "additional_context": text }).to_string(),
+        Dialect::Gemini => {
+            serde_json::json!({ "hookSpecificOutput": { "additionalContext": text } }).to_string()
+        }
+        Dialect::Antigravity => serde_json::json!({
+            "injectSteps": [{ "systemMessage": { "systemMessage": text } }]
+        })
+        .to_string(),
+        Dialect::Copilot => serde_json::json!({ "additionalContext": text }).to_string(),
+    }
+}
+
+fn reminder_response(dialect: Dialect, reminder: &str) -> String {
+    match dialect {
+        Dialect::Claude => reminder.to_string(),
+        // Cursor's prompt hook can only allow or block: the correction is counted.
+        Dialect::Cursor => serde_json::json!({ "continue": true }).to_string(),
+        Dialect::Gemini => {
+            serde_json::json!({ "hookSpecificOutput": { "additionalContext": reminder } })
+                .to_string()
+        }
+        Dialect::Antigravity => serde_json::json!({
+            "injectSteps": [{ "systemMessage": { "systemMessage": reminder } }]
+        })
+        .to_string(),
+        // Copilot drops command-hook output on prompt submission: allow it.
+        Dialect::Copilot => "{}".to_string(),
     }
 }
 
@@ -225,44 +382,41 @@ pub(crate) fn append_kpi_event(event: &serde_json::Value) {
 }
 
 fn handle_user_prompt(payload: &HookPayload) {
-    let Some(prompt) = payload.prompt.as_deref() else {
+    let Some(prompt) = payload
+        .prompt
+        .as_deref()
+        .or(payload.last_user_input.as_deref())
+    else {
         return;
     };
-    if is_correction(prompt) {
-        crate::out!("{CORRECTION_REMINDER}");
-        let mut event = serde_json::json!({
-            "ts": now_rfc3339(),
-            "event": "correction",
-        });
-        if let Some(session_id) = payload
-            .session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            && let Some(obj) = event.as_object_mut()
-        {
-            obj.insert(
-                "session_id".to_string(),
-                serde_json::Value::String(session_id.to_string()),
-            );
-        }
-        append_kpi_event(&event);
+    if !is_correction(prompt) {
+        return;
     }
+    crate::out!(
+        "{}",
+        reminder_response(payload.dialect(), CORRECTION_REMINDER)
+    );
+    let mut event = serde_json::json!({
+        "ts": now_rfc3339(),
+        "event": "correction",
+    });
+    if let (Some(session_id), Some(obj)) = (payload.session(), event.as_object_mut()) {
+        obj.insert(
+            "session_id".to_string(),
+            serde_json::Value::String(session_id.to_string()),
+        );
+    }
+    append_kpi_event(&event);
 }
 
 fn handle_stop(payload: &HookPayload) {
-    let Some(session_id) = payload
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| is_single_normal_component(id))
-    else {
+    let Some(session_id) = payload.session() else {
         return;
     };
     let Some(marker_path) = session_marker_path(Some(session_id)) else {
         return;
     };
-    let Some(transcript_path) = payload.transcript_path.as_deref().filter(|p| !p.is_empty()) else {
+    let Some(transcript_path) = payload.transcript() else {
         return;
     };
     let Some(jsonl) = read_tail(Path::new(transcript_path), TRANSCRIPT_TAIL_BYTES) else {
@@ -271,7 +425,7 @@ fn handle_stop(payload: &HookPayload) {
     let signals = analyze_transcript(&jsonl);
     let errors = repeated_errors(&jsonl);
     let unsaved_repeats = &errors.unsaved[..];
-    let can_block = !payload.stop_hook_active.unwrap_or(false) && !marker_path.exists();
+    let can_block = !payload.followed_up() && !marker_path.exists();
     let needs_block = (!signals.saved_after_last_correction
         && (signals.corrections > 0 || signals.failed_tools >= 3))
         || !unsaved_repeats.is_empty();
@@ -288,10 +442,17 @@ fn handle_stop(payload: &HookPayload) {
             .open(&marker_path)
             .is_ok()
     {
-        let output = serde_json::json!({
-            "decision": "block",
-            "reason": stop_reason(unsaved_repeats),
-        });
+        let reason = stop_reason(unsaved_repeats);
+        let output = match payload.dialect() {
+            Dialect::Claude | Dialect::Copilot => {
+                serde_json::json!({ "decision": "block", "reason": reason })
+            }
+            // Cursor continues with the reason as the next user message.
+            Dialect::Cursor => serde_json::json!({ "followup_message": reason }),
+            // Gemini rejects the response and retries with the reason.
+            Dialect::Gemini => serde_json::json!({ "decision": "deny", "reason": reason }),
+            Dialect::Antigravity => serde_json::json!({ "decision": "continue", "reason": reason }),
+        };
         if let Ok(line) = serde_json::to_string(&output) {
             crate::out!("{line}");
             blocked = true;

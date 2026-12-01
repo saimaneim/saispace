@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { cn } from "../lib/utils";
+import { Logo } from "./Logo";
 
 const ALIASES: Record<string, string> = {
   "react-dom": "react",
@@ -37,9 +38,36 @@ const ALIASES: Record<string, string> = {
   "@aws-sdk/client-s3": "aws",
   "class-variance-authority": "cva",
   claude: "claude ai",
-  "claude code": "claude ai",
+  "claude code": "claude code",
+  "claude desktop": "claude ai",
   opencode: "opencode",
-  antigravity: "gemini",
+  antigravity: "google antigravity",
+  "gemini-cli": "gemini",
+  "gemini cli": "gemini",
+  vscode: "visual studio code",
+  "vs code": "visual studio code",
+  mcp: "model context protocol",
+  "model context protocol": "model context protocol",
+  workers: "cloudflare workers",
+  wrangler: "cloudflare workers",
+  "cloudflare workers": "cloudflare workers",
+  cargo: "rust",
+  junie: "jetbrains",
+  "kilo-code": "kilo code",
+  "roo-code": "roo code",
+  tailwind: "tailwind css",
+  tailwindcss: "tailwind css",
+  "tailwind css": "tailwind css",
+  aws: "amazon web services",
+  "aws-sdk": "amazon web services",
+  "aws-cdk": "amazon web services",
+  "aws-cdk-lib": "amazon web services",
+  "aws-cdk-lib/aws-s3": "amazon web services",
+  amazonwebservices: "amazon web services",
+  "amazon web services": "amazon web services",
+  "next.js": "next.js",
+  nextjs: "next.js",
+  next: "next.js",
   oxlint: "oxc",
   "@xyflow/react": "react",
   vue: "vue",
@@ -160,6 +188,18 @@ function npmPackage(name: string): string | undefined {
     : undefined;
 }
 
+/** Brands whose logo an icon library does not ship: a tinted monogram still
+ * reads as the brand instead of a grey letter. */
+const BRAND_TONES: Record<string, string> = {
+  "amazon web services": "#ff9900",
+  aws: "#ff9900",
+  docker: "#2496ed",
+  python: "#3776ab",
+  go: "#00add8",
+  ruby: "#cc342d",
+  php: "#777bb4",
+};
+
 const memo = new Map<string, Promise<string | null>>();
 
 function loadIcon(query: string, pkg?: string): Promise<string | null> {
@@ -236,11 +276,26 @@ export function TechIcon({ name, className }: TechIconProps) {
     };
   }, [query, name]);
 
-  if (!src) {
+  // saispace has no logo upstream: draw the app icon instead of fetching.
+  if (query === "saispace") {
     return (
       <span
         className={cn(
-          "bg-elevated text-fog flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-xs font-semibold",
+          "bg-elevated flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md",
+          className,
+        )}
+      >
+        <Logo size={18} />
+      </span>
+    );
+  }
+  if (!src) {
+    const tone = BRAND_TONES[query];
+    return (
+      <span
+        style={tone ? { backgroundColor: tone, color: "#0b0b0c" } : undefined}
+        className={cn(
+          "bg-elevated text-fog flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-xs font-semibold",
           className,
         )}
       >
@@ -255,8 +310,10 @@ export function TechIcon({ name, className }: TechIconProps) {
       width={24}
       height={24}
       className={cn(
-        "h-6 w-6 flex-shrink-0 object-contain p-0.5",
-        dark && "bg-paper rounded-[5px] p-[3px]",
+        "h-7 w-7 flex-shrink-0 object-contain p-0.5",
+        // Near-black logos are drawn light instead of on a white tile, which
+        // broke the grid.
+        dark && "invert",
         className,
       )}
     />

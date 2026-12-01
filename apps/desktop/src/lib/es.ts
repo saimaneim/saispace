@@ -189,7 +189,7 @@ export const ES: Record<string, string> = {
   "No context files": "Sin ficheros de contexto",
   "No context files. Create an AGENTS.md from the sidebar.":
     "Sin ficheros de contexto. Crea un AGENTS.md desde la barra lateral.",
-  "No dependencies detected": "Sin dependencias detectadas",
+  "Nothing detected here": "Aquí no se ha detectado nada",
   "No description": "Sin descripción",
   "No duplicates": "Sin duplicados",
   "No folders": "Sin carpetas",
@@ -251,6 +251,7 @@ export const ES: Record<string, string> = {
   "Rules per technology": "Reglas por tecnología",
   "Rules ·": "Reglas ·",
   Runtime: "Entorno de ejecución",
+  Tools: "Herramientas",
   Save: "Guardar",
   "Save (Ctrl+S)": "Guardar (Ctrl+S)",
   "Save and switch": "Guardar y cambiar",

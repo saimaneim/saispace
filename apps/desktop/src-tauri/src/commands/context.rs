@@ -30,6 +30,9 @@ const ROOT_FILES: [(&str, ContextFileKind); 9] = [
 
 const WRITABLE_ROOT_FILES: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "DESIGN.md"];
 
+/// saispace's own bookkeeping, not context an agent reads.
+const SKIPPED_FILES: &[&str] = &[".agents/docs-map.toml"];
+
 const SCAN_DIRS: [(&str, ContextFileKind); 6] = [
     (".agents", ContextFileKind::AgentsDir),
     (".claude", ContextFileKind::Claude),
@@ -257,6 +260,9 @@ fn collect_dir(
             continue;
         }
         let relative = format!("{relative_dir}/{name}");
+        if SKIPPED_FILES.contains(&relative.as_str()) {
+            continue;
+        }
         let path = root.join(&relative);
         let is_symlink = entry
             .file_type()
@@ -490,6 +496,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn hides_saispace_config_from_the_context_list() {
+        let project = TempProject::new();
+        project.write(".agents/docs-map.toml", "[couple]");
+        project.write(".agents/notes.md", "agent reads this");
+        let listed: Vec<String> = scan_project(project.path())
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert!(
+            listed.contains(&".agents/notes.md".to_string()),
+            "{listed:?}"
+        );
+        assert!(
+            !listed.contains(&".agents/docs-map.toml".to_string()),
+            "{listed:?}"
+        );
     }
 
     #[test]

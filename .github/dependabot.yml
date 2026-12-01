@@ -21,8 +21,8 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
-  - package-ecosystem: bun
-    # apps/desktop/bun.lock is Bun's text lockfile (>=1.2).
+  - package-ecosystem: npm
+    # Bun project: Dependabot reads apps/desktop/bun.lock.
     directory: /apps/desktop
     schedule:
       interval: weekly
@@ -49,4 +49,3 @@ updates:
     groups:
       actions:
         patterns: ["*"]
-        update-types: [minor, patch]
