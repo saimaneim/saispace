@@ -1808,3 +1808,47 @@ fn a_hook_git_dir_does_not_redirect_memory_anchors() {
     let view = stdout(&sb.sai(&repo, &["memory", "get", &id]));
     assert!(view.contains("Anchors: src/main.rs (fresh)"), "{view}");
 }
+
+#[test]
+fn compact_context_pays_for_its_notice_out_of_the_budget() {
+    let sb = Sandbox::new("compact-budget");
+    let repo = sb.repo();
+    sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Deploy pipeline",
+            "--content",
+            &"deploy from main. ".repeat(400),
+            "--kind",
+            "decision",
+        ],
+    );
+    for budget in ["500", "10"] {
+        let out = sb.sai(
+            &repo,
+            &[
+                "memory",
+                "context",
+                "--source",
+                "compact",
+                "--max-bytes",
+                budget,
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let limit: usize = budget.parse().expect("budget");
+        // The CLI prints a trailing newline; nothing else may exceed the cap.
+        assert!(
+            out.stdout.len() <= limit + 1,
+            "budget {budget}: output is {} bytes",
+            out.stdout.len()
+        );
+    }
+}
