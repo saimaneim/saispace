@@ -98,6 +98,8 @@ sai setup cursor-hooks       # Cursor memory hooks (~/.cursor/hooks.json)
 sai setup gemini-cli-hooks   # Gemini CLI hooks (~/.gemini/settings.json)
 sai setup qwen-code-hooks    # Qwen Code hooks (~/.qwen/settings.json)
 sai setup antigravity-hooks  # Antigravity session index (~/.gemini/config/hooks.json)
+sai setup codex-hooks        # Codex hooks (~/.codex/hooks.json)
+sai setup copilot-cli-hooks  # GitHub Copilot CLI hooks (~/.copilot/hooks/saispace.json)
 sai setup opencode           # OpenCode plugin
 sai setup cursor             # any client in `sai setup --help`, backs up with .bak
 sai setup rules              # copy ~/.config/saispace/rules.md to every installed agent

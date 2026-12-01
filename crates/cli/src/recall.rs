@@ -220,6 +220,7 @@ pub async fn run(payload: HookPayload) {
         }),
         // Antigravity's tool hook only accepts an empty object: no recall there.
         Dialect::Antigravity => return,
+        Dialect::Copilot => serde_json::json!({ "additionalContext": context }),
     };
     let Ok(line) = serde_json::to_string(&output) else {
         return;

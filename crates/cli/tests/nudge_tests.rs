@@ -214,6 +214,19 @@ fn gemini_and_antigravity_reminders_follow_their_envelopes() {
         value["injectSteps"][0]["systemMessage"]["systemMessage"],
         CORRECTION_REMINDER
     );
+
+    // Copilot drops command output on prompt submission, so it just lets the
+    // prompt through while the correction is counted.
+    let copilot = sb.run_env(
+        &["memory", "nudge"],
+        Some(
+            r#"{"hook_event_name":"UserPromptSubmit","session_id":"cp-1","cwd":"/tmp","prompt":"No hagas eso, usa pnpm"}"#,
+        ),
+        &[("SAISPACE_HOOK_DIALECT", "copilot")],
+    );
+    assert!(copilot.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&copilot.stdout).expect("copilot json");
+    assert_eq!(value, serde_json::json!({}));
 }
 
 #[test]

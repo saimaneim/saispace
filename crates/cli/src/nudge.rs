@@ -84,15 +84,17 @@ pub enum Dialect {
     Cursor,
     Gemini,
     Antigravity,
+    Copilot,
 }
 
 /// The dialect the installer asked for, so agents whose payloads look like
-/// Claude's (Gemini, Qwen) can still answer with their own JSON.
+/// Claude's (Gemini, Qwen, Copilot) can still answer with their own JSON.
 pub(crate) fn dialect_from_env() -> Option<Dialect> {
     match std::env::var("SAISPACE_HOOK_DIALECT").as_deref() {
         Ok("cursor") => Some(Dialect::Cursor),
         Ok("gemini") => Some(Dialect::Gemini),
         Ok("antigravity") => Some(Dialect::Antigravity),
+        Ok("copilot") => Some(Dialect::Copilot),
         _ => None,
     }
 }
@@ -189,6 +191,7 @@ pub(crate) fn context_response(dialect: Dialect, text: &str) -> String {
             "injectSteps": [{ "systemMessage": { "systemMessage": text } }]
         })
         .to_string(),
+        Dialect::Copilot => serde_json::json!({ "additionalContext": text }).to_string(),
     }
 }
 
@@ -205,6 +208,8 @@ fn reminder_response(dialect: Dialect, reminder: &str) -> String {
             "injectSteps": [{ "systemMessage": { "systemMessage": reminder } }]
         })
         .to_string(),
+        // Copilot drops command-hook output on prompt submission: allow it.
+        Dialect::Copilot => "{}".to_string(),
     }
 }
 
@@ -439,7 +444,9 @@ fn handle_stop(payload: &HookPayload) {
     {
         let reason = stop_reason(unsaved_repeats);
         let output = match payload.dialect() {
-            Dialect::Claude => serde_json::json!({ "decision": "block", "reason": reason }),
+            Dialect::Claude | Dialect::Copilot => {
+                serde_json::json!({ "decision": "block", "reason": reason })
+            }
             // Cursor continues with the reason as the next user message.
             Dialect::Cursor => serde_json::json!({ "followup_message": reason }),
             // Gemini rejects the response and retries with the reason.

@@ -1134,6 +1134,25 @@ fn memory_context_speaks_gemini_and_antigravity() {
             .expect("systemMessage")
             .contains("Titulo dialectos")
     );
+
+    let copilot_input = format!(
+        r#"{{"hook_event_name":"SessionStart","session_id":"cp-1","cwd":"{}"}}"#,
+        repo.display()
+    );
+    let copilot = sai_with_stdin_env(
+        &sb,
+        &repo,
+        &["memory", "context"],
+        &copilot_input,
+        &[("SAISPACE_HOOK_DIALECT", "copilot")],
+    );
+    let value: serde_json::Value = serde_json::from_slice(&copilot.stdout).expect("copilot json");
+    assert!(
+        value["additionalContext"]
+            .as_str()
+            .expect("additionalContext")
+            .contains("Titulo dialectos")
+    );
 }
 
 fn seed_stale_memories(sb: &Sandbox, repo: &Path) {

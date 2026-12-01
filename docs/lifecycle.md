@@ -13,15 +13,16 @@ error trigger.
 
 `sai setup claude` installs the Claude Code hooks, `sai setup cursor-hooks`
 the Cursor ones (`~/.cursor/hooks.json`), `sai setup gemini-cli-hooks` and
-`sai setup qwen-code-hooks` the Gemini-style JSON hooks, and the OpenCode
+`sai setup qwen-code-hooks` the Gemini-style JSON hooks, `sai setup codex-hooks`
+Codex and `sai setup copilot-cli-hooks` GitHub Copilot CLI; the OpenCode
 plugin handles the same lifecycle events there. All of them write to the same
 database, so a lesson learned in one agent is available in the others.
 
-Cursor has no hook that adds context to a prompt, so its correction nudge is
-counted in `sai kpi` but not shown to the agent; lessons still come back after
-a tool error or a repeated failure. Antigravity's `PostToolUse` only accepts an
-empty object, so `sai setup antigravity-hooks` injects the index at session
-start and nothing after a tool.
+Cursor and Copilot have no command hook that adds context to a prompt, so their
+correction nudge is counted in `sai kpi` but not shown to the agent; lessons
+still come back after a tool error or a repeated failure. Antigravity's
+`PostToolUse` only accepts an empty object, so `sai setup antigravity-hooks`
+injects the index at session start and nothing after a tool.
 
 ## Memory kinds
 

@@ -250,6 +250,24 @@ fn gemini_after_tool_recalls_and_antigravity_stays_quiet() {
             .trim(),
         ""
     );
+
+    // Copilot reads `additionalContext` for tool events.
+    let copilot = serde_json::json!({
+        "hook_event_name": "PostToolUseFailure",
+        "session_id": "cp-2",
+        "cwd": cwd,
+        "tool_name": "Bash",
+        "tool_input": { "command": "pkill -f x" },
+        "error": "Exit code 144",
+    });
+    let out = sb.hook_env(&copilot, &[("SAISPACE_HOOK_DIALECT", "copilot")]);
+    let value: serde_json::Value = serde_json::from_str(out.trim()).expect("copilot json");
+    assert!(
+        value["additionalContext"]
+            .as_str()
+            .expect("additionalContext")
+            .contains("pkill -f se mata a sí mismo")
+    );
 }
 
 #[test]
