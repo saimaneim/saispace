@@ -4,7 +4,7 @@ Local project memory, static check engine and two-level plan for AI coding agent
 
 - **`sai`** — CLI for memories, `sai check`, goals/tasks, KPIs, benchmarks and stored secrets.
 - **`saispace-mcp`** — MCP server over stdio exposing the same database to agents.
-- **`sai tui`** — read-only terminal browser for memories, links, history and status.
+- **`sai tui`** — read-only terminal browser for memories, links, plan, history and status (EN/ES).
 - **Desktop app** — Tauri 2 application over the same database.
 
 The database lives at `~/.local/share/saispace/saispace.db` (override with `SAISPACE_DB_PATH`). Anything written from one interface is visible in the others. Projects are resolved from `SAISPACE_PROJECT`, `.saispace.toml`, or the git root (linked worktrees resolve to their main checkout).
@@ -23,7 +23,7 @@ The database lives at `~/.local/share/saispace/saispace.db` (override with `SAIS
 | Latency, 1,000 memories (release) | search p50 1.2 ms, save p50 4.4 ms, context p50 26 ms |
 | Storage | local SQLite (WAL mode); no server or account |
 | Credential handling | secret scrubbing before persistence; ChaCha20-Poly1305 vault |
-| Migration | `sai import engram` and `sai import claude-mem` keep topics and dates |
+| Migration | `sai import engram`, `sai import claude-mem` and `sai import claude-code` keep topics and dates |
 
 Benchmark metrics run against deterministic fixtures in `bench/fixtures/` and `bench/holdout/` without touching the user database. Run `sai bench` locally to verify on your hardware.
 
@@ -37,7 +37,10 @@ sai setup claude        # or any of: opencode, cursor, windsurf, vscode, codex, 
                         # claude-desktop, zed, cline, roo-code, kilo-code, amp, qwen-code, crush,
                         # kiro, junie, copilot-cli, droid, continue, lm-studio, manual
 sai doctor              # database, index, vault key and connected agents (read-only)
+sai demo                # 30-second tour on a throwaway database (never touches your saispace.db)
 ```
+
+Agents can follow [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md) to install and verify saispace on their own.
 
 ## Design and mechanics
 
@@ -97,14 +100,17 @@ bun test        # frontend end-to-end tests
 
 ## Benchmark
 
-`sai bench` evaluates correction detection (train + holdout), Stop hook accuracy, error-trigger recall, FTS5 search quality, duplicate detection, session index size, MCP schema surface and 1,000-memory latencies against `bench/fixtures/`.
+`sai bench` evaluates correction detection (train + holdout + false-positive rate), Stop hook accuracy, error-trigger recall, FTS5 search quality (`Recall@5`, `MRR`, `Precision@1`), duplicate detection, secret scrubbing precision/recall, session index size, MCP schema surface and 1,000-memory latencies against `bench/fixtures/`.
 
 ```sh
 sai bench              # summary table
 sai bench --json       # machine-readable report
 sai bench --compare    # compare against bench/history.jsonl (fails on regressions)
 sai bench --record     # append a baseline entry to bench/history.jsonl
+sai bench --external-longmemeval <PATH> [--json]   # opt-in LongMemEval-S run
 ```
+
+`--external-longmemeval` runs the retrieval stack against a local LongMemEval-S JSON file (the dataset is not in the repo): one isolated in-memory database per question and one note per haystack session (sessions over 15,000 characters become several notes, and hits are deduplicated by session before scoring). It scores the top 5 with `any-hit@5` and `recall-all@5`, reports p50/p95 query latency, questions evaluated and skipped items, and never records history, compares against a baseline or touches your database.
 
 ## Usage
 
@@ -128,7 +134,7 @@ $ sai rule add|list|show|rm # manage the rules in .agents/checks
 $ sai context src/app.ts    # rules and guides that apply to these files
 $ sai plan                  # goals and tasks; sai plan goal|task|done|complete
 $ sai secret list|request|set|run|rm   # stored secrets: agents use them with permission, never seeing the value
-$ sai tui                   # browse memories, links and status in the terminal (read-only)
+$ sai tui [--lang en|es]     # browse memories, links, plan, history and status (read-only)
 $ sai skills sync           # link .agents/skills into .claude/skills (Claude Code)
 $ sai setup opencode        # install the OpenCode plugin
 $ sai setup claude          # install the Claude Code memory hooks
@@ -142,6 +148,8 @@ $ sai memory purge <id> --yes    # irreversible, trace-free delete
 $ sai sync export | import  # share project memories through .saispace/sync/ (no personal notes, no secrets)
 $ sai import engram         # migrate memories and sessions from Engram (read-only)
 $ sai import claude-mem     # migrate observations and summaries from claude-mem (read-only)
+$ sai import claude-code [--path DIR] [--project NAME] [--dry-run]   # corrections, resolved errors and summaries from ~/.claude/projects (read-only; known credential formats and vault names are redacted, so review imported summaries before syncing)
+$ sai demo [--json]         # search, error recall and checks on a throwaway database
 $ sai export obsidian --out ~/vault   # notes with [[wikilinks]] from the memory graph
 $ sai kpi                   # daily memory and learning KPIs
 $ sai upgrade [--check]     # install latest GitHub release
@@ -156,7 +164,7 @@ Saving again with the same `--topic` updates the memory instead of creating a du
 Register the server with an MCP client, e.g. Claude Code:
 
 ```sh
-claude mcp add saispace -- saispace-mcp
+claude mcp add --scope user saispace -- saispace-mcp
 ```
 
 Or in a JSON client config:

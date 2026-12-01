@@ -1,0 +1,54 @@
+# Install saispace (for coding agents)
+
+Run these steps in order. Each one is safe to repeat.
+
+## 1. Install
+
+```sh
+curl -fsSL https://github.com/saimaneim/saispace/releases/latest/download/install.sh | sh
+# or: brew tap saimaneim/saispace https://github.com/saimaneim/saispace && brew install saimaneim/saispace/saispace
+sai --version
+```
+
+This installs `sai` (CLI) and `saispace-mcp` (MCP server). From a clone: `cargo install --path crates/cli` and `cargo install --path crates/mcp`.
+
+## 2. Connect your agent
+
+```sh
+sai setup <agent>
+```
+
+`<agent>` is one of: `claude`, `opencode`, `cursor`, `windsurf`, `vscode`, `codex`, `gemini-cli`, `antigravity`, `claude-desktop`, `zed`, `cline`, `roo-code`, `kilo-code`, `amp`, `qwen-code`, `crush`, `kiro`, `junie`, `copilot-cli`, `droid`, `continue`, `lm-studio`. For any other MCP client run `sai setup manual` and paste the printed config.
+
+`sai setup` backs up an existing config to `.bak` before changing it. `sai setup claude` installs memory hooks and `sai setup opencode` installs the plugin; neither registers the MCP server. For those two, also run:
+
+```sh
+# Claude Code: keep one user-scope entry, safe to repeat
+if claude mcp get saispace 2>/dev/null | grep -q 'Scope: User config'; then
+  claude mcp get saispace | grep -q 'Command:.*saispace-mcp' ||
+    echo "saispace is registered at user scope with another command; run: claude mcp remove saispace -s user" >&2
+else
+  claude mcp add --scope user saispace -- saispace-mcp
+fi
+sai setup manual                             # OpenCode: prints the MCP entry to paste into its config
+```
+
+Restart the agent afterwards so it loads the MCP server.
+
+## 3. Verify
+
+```sh
+sai doctor --json
+```
+
+Every entry in `checks` should have `"ok": true`. Fix any check with `"ok": false` before continuing.
+
+## 4. Optional
+
+```sh
+sai demo                    # 30-second tour on a throwaway database
+sai import claude-code      # seed memory from your past Claude Code sessions (read-only)
+sai init                    # pin this repo to a project name
+```
+
+Memory, plans and rules are then available to the agent through the MCP tools (`memory_context`, `search_memory`, `save_memory`) and `sai check`. Full documentation: [README.md](README.md).

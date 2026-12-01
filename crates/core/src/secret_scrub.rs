@@ -23,15 +23,21 @@ static TOKEN_SHAPES: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 
-/// `KEY=value`, `KEY: value` or `"KEY": "value"`; group 1 is the key, group 2
-/// the value.
+/// `KEY=value`, `KEY: value` or `"KEY": "value"`, single quotes included;
+/// group 1 is the key, group 2 the value.
 static ASSIGNMENT: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b([A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY)|[A-Z][A-Z0-9_]{2,})"?\s*[:=]\s*"?([^\s"'`,;]{8,})"#)
+    Regex::new(r#"(?i)["']?\b([A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY)|[A-Z][A-Z0-9_]{2,})["']?\s*[:=]\s*["']?([^\s"'`,;]{8,})"#)
         .ok()
 });
 
 static CREDENTIAL_NAME: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?i)(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY|ACCESS_KEY)$").ok()
+});
+
+/// `KEY=value` of any length, so a short secret is still found by
+/// [`has_credential_assignment`] even when [`scrub`] leaves it alone.
+static ANY_ASSIGNMENT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?i)["']?\b([A-Z_][A-Z0-9_]*)["']?\s*[:=]\s*["']?([^\s"'`,;]+)"#).ok()
 });
 
 /// Placeholders people write in docs; never worth redacting.
@@ -81,6 +87,25 @@ pub fn scrub(text: &str, vault_names: &[String]) -> (String, usize) {
     (assigned.into_owned(), count)
 }
 
+/// Whether `text` assigns a credential-named key any value, however short.
+/// [`scrub`] only redacts values of 8 characters or more, so a short one
+/// (`password=hunter2`) would otherwise be kept verbatim; callers that
+/// persist text where no redaction follows drop it instead.
+#[must_use]
+pub fn has_credential_assignment(text: &str, vault_names: &[String]) -> bool {
+    let (Some(assignment), Some(credential)) = (ANY_ASSIGNMENT.as_ref(), CREDENTIAL_NAME.as_ref())
+    else {
+        return false;
+    };
+    assignment.captures_iter(text).any(|caps: regex::Captures| {
+        let key = &caps[1];
+        let value = &caps[2];
+        (credential.is_match(key) || vault_names.iter().any(|n| n.eq_ignore_ascii_case(key)))
+            && !is_placeholder(value)
+            && value != REDACTED
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +152,23 @@ mod tests {
         let (out, n) = scrub("PASSWORD=[REDACTED]real_secret", &[]);
         assert_eq!(out, "PASSWORD=[REDACTED]");
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn finds_quoted_and_short_credential_assignments() {
+        for text in [
+            r#""password":"hunter2""#,
+            "password='hunter2'",
+            "PASSWORD=hunter2",
+            "db_password: hunter2",
+        ] {
+            assert!(has_credential_assignment(text, &[]), "{text}");
+        }
+        for text in ["PASSWORD=<tu clave>", "PASSWORD=****", "TIMEOUT=30000"] {
+            assert!(!has_credential_assignment(text, &[]), "{text}");
+        }
+        let (out, n) = scrub(r#"{"password": "hunter2secret"}"#, &[]);
+        assert!(!out.contains("hunter2secret"), "{out}");
+        assert_eq!(n, 1, "{out}");
     }
 }

@@ -254,6 +254,7 @@ fn observation_candidate(row: Observation) -> Candidate {
         topic_key: format!("claude-mem-obs-{}", row.id),
         created_at: at,
         updated_at: at,
+        triggers: Vec::new(),
     }
 }
 
@@ -296,6 +297,7 @@ fn summary_candidate(row: Summary) -> Candidate {
         topic_key: format!("claude-mem-summary-{}", row.id),
         created_at: at,
         updated_at: at,
+        triggers: Vec::new(),
     }
 }
 

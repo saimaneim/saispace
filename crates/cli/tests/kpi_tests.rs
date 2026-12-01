@@ -244,15 +244,214 @@ async fn context_auto_snapshots_and_kpi_reports_deltas() {
         .expect("lesson_conversion_7d");
     assert_eq!(conv_row["value"], 0.0);
 
+    let trig_row = metrics
+        .iter()
+        .find(|m| m["name"] == "trigger_coverage")
+        .expect("trigger_coverage");
+    assert!(
+        trig_row["value"].is_null(),
+        "empty lesson denominator stays null instead of false 0: {trig_row}"
+    );
+
     let text_out = sb.sai(&repo, &["kpi", "--global"], None);
     assert!(text_out.status.success());
     let text = String::from_utf8_lossy(&text_out.stdout);
     assert!(text.contains("Active memories"));
+    assert!(text.contains("Active preferences"));
     assert!(text.contains("✓"));
     assert!(text.contains("·"), "volumes move without a verdict");
 
     let missing_proj = sb.sai(&repo, &["kpi", "--project", "no-existe"], None);
     assert_eq!(missing_proj.status.code(), Some(2));
+}
+
+#[allow(clippy::too_many_lines)] // one end-to-end scenario reads best in one piece
+#[tokio::test]
+async fn kpi_reports_preferences_orphans_trigger_coverage_and_plan_tasks() {
+    let sb = KpiSandbox::new("new-metrics");
+    let db = Db::open(&sb.db_path()).await.expect("open db");
+    let project = db
+        .create_project(saispace_core::models::CreateProjectInput {
+            name: "metrics".into(),
+            path: sb.root.join("metrics").to_string_lossy().into_owned(),
+        })
+        .await
+        .expect("project");
+    let now = Utc::now();
+
+    let save = |kind: saispace_core::models::MemoryKind, title: &str| {
+        db.save_memory_at(
+            saispace_core::models::SaveMemoryInput {
+                project_id: Some(project.id),
+                project_name: None,
+                kind,
+                title: title.into(),
+                content: "Content".into(),
+                topic_key: None,
+            },
+            now - Duration::days(2),
+            Some(now - Duration::days(2)),
+        )
+    };
+
+    let bug = save(saispace_core::models::MemoryKind::Bugfix, "DNS failure")
+        .await
+        .expect("bugfix");
+    bug_for_triggers(&db, bug.id).await;
+    let discovery = save(saispace_core::models::MemoryKind::Discovery, "Cache quirk")
+        .await
+        .expect("discovery");
+    db.link_memories(
+        bug.id,
+        discovery.id,
+        saispace_core::models::MemoryRelation::Related,
+    )
+    .await
+    .expect("link");
+    let _preference = save(
+        saispace_core::models::MemoryKind::Preference,
+        "Always run tests",
+    )
+    .await
+    .expect("preference");
+    let _summary = save(
+        saispace_core::models::MemoryKind::SessionSummary,
+        "Last session",
+    )
+    .await
+    .expect("summary");
+    let _orphan = save(
+        saispace_core::models::MemoryKind::Decision,
+        "Unlinked decision",
+    )
+    .await
+    .expect("orphan decision");
+    let archived_target = save(
+        saispace_core::models::MemoryKind::Decision,
+        "Archived target",
+    )
+    .await
+    .expect("archived target");
+    let linked_only_to_archived = save(
+        saispace_core::models::MemoryKind::Decision,
+        "Orphan linked to archived",
+    )
+    .await
+    .expect("linked to archived");
+    db.link_memories(
+        linked_only_to_archived.id,
+        archived_target.id,
+        saispace_core::models::MemoryRelation::Related,
+    )
+    .await
+    .expect("link to archived");
+    sqlx::query("UPDATE memories SET superseded_by = ?1 WHERE id = ?2")
+        .bind(linked_only_to_archived.id)
+        .bind(archived_target.id)
+        .execute(db.pool())
+        .await
+        .expect("archive target");
+
+    let archived_goal = db
+        .create_goal_with_tasks(
+            project.id,
+            "Archived goal".into(),
+            None,
+            &["Ignored archived goal task".to_string()],
+        )
+        .await
+        .expect("archived goal");
+    sqlx::query("UPDATE goals SET status = 'archived' WHERE id = ?1")
+        .bind(archived_goal.goal.id)
+        .execute(db.pool())
+        .await
+        .expect("archive goal");
+
+    let open = db
+        .create_task(saispace_core::models::CreateTaskInput {
+            project_id: project.id,
+            title: "Keep this open".into(),
+            priority: None,
+            goal_id: None,
+        })
+        .await
+        .expect("open task");
+    assert_eq!(open.status, saispace_core::models::TaskStatus::Todo);
+    let cancelled = db
+        .create_task(saispace_core::models::CreateTaskInput {
+            project_id: project.id,
+            title: "Cancelled".into(),
+            priority: None,
+            goal_id: None,
+        })
+        .await
+        .expect("cancelled task");
+    let done_recent = db
+        .create_task(saispace_core::models::CreateTaskInput {
+            project_id: project.id,
+            title: "Done this week".into(),
+            priority: None,
+            goal_id: None,
+        })
+        .await
+        .expect("done recent");
+    let done_old = db
+        .create_task(saispace_core::models::CreateTaskInput {
+            project_id: project.id,
+            title: "Done long ago".into(),
+            priority: None,
+            goal_id: None,
+        })
+        .await
+        .expect("done old");
+
+    for (id, status, completed_at) in [
+        (cancelled.id, "cancelled", None::<chrono::DateTime<Utc>>),
+        (done_recent.id, "done", Some(now - Duration::days(3))),
+        (done_old.id, "done", Some(now - Duration::days(10))),
+    ] {
+        sqlx::query("UPDATE tasks SET status = ?2, completed_at = ?3 WHERE id = ?1")
+            .bind(id)
+            .bind(status)
+            .bind(completed_at)
+            .execute(db.pool())
+            .await
+            .expect("update task");
+    }
+
+    let out = sb.sai(&sb.repo(), &["kpi", "--global", "--json"], None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("kpi json");
+    let metrics = json["metrics"].as_array().expect("metrics array");
+    let value = |name: &str| {
+        metrics.iter().find(|m| m["name"] == name).map_or_else(
+            || panic!("missing metric {name}"),
+            |m| m["value"].as_f64().expect("numeric value"),
+        )
+    };
+
+    assert_eq!(
+        metrics
+            .iter()
+            .find(|m| m["name"] == "preferences_active")
+            .expect("preferences row")["label"],
+        "Active preferences"
+    );
+    assert_eq!(value("preferences_active"), 1.0);
+    assert_eq!(value("orphan_memories"), 2.0);
+    assert!((value("trigger_coverage") - 0.5).abs() < 1e-9);
+    assert_eq!(value("open_tasks"), 1.0);
+    assert_eq!(value("tasks_completed_7d"), 1.0);
+}
+
+async fn bug_for_triggers(db: &Db, id: uuid::Uuid) {
+    db.set_memory_triggers(id, &["error: econnrefused"])
+        .await
+        .expect("triggers");
 }
 
 #[tokio::test]

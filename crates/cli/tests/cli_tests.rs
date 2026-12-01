@@ -1441,3 +1441,100 @@ fn upgrade_command_and_update_alias_expose_help() {
         assert!(stdout(&out).contains("--check"), "{sub}");
     }
 }
+
+#[test]
+fn import_claude_code_cli_is_read_only_scoped_and_idempotent() {
+    let sb = Sandbox::new("import-claude-code");
+    let repo = sb.repo();
+    let projects = sb.root.join("claude-projects");
+    let session_dir = projects.join("-work-repo");
+    fs::create_dir_all(&session_dir).expect("mkdir projects");
+    let user = serde_json::json!({
+        "type": "user",
+        "timestamp": "2026-11-25T10:00:00.000Z",
+        "cwd": repo.display().to_string(),
+        "message": { "role": "user", "content": "No uses npm, siempre usa bun aqui" }
+    });
+    let transcript = format!(
+        "{}\n{user}\n",
+        r#"{"type":"summary","summary":"Wire the importer","leafUuid":"l1"}"#
+    );
+    fs::write(session_dir.join("s.jsonl"), &transcript).expect("write transcript");
+    let path = projects.to_str().expect("utf8 path");
+
+    let dry = sb.sai(
+        &repo,
+        &[
+            "import",
+            "claude-code",
+            "--path",
+            path,
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_report: serde_json::Value = serde_json::from_slice(&dry.stdout).expect("dry json");
+    assert_eq!(dry_report["dry_run"], true);
+    assert_eq!(dry_report["imported"], 2);
+
+    let wrong = sb.sai(
+        &repo,
+        &[
+            "import",
+            "claude-code",
+            "--path",
+            path,
+            "--project",
+            "nope",
+            "--json",
+        ],
+    );
+    let wrong_report: serde_json::Value = serde_json::from_slice(&wrong.stdout).expect("json");
+    assert_eq!(wrong_report["read"], 0);
+
+    let first = sb.sai(&repo, &["import", "claude-code", "--path", path]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(stdout(&first).contains("imported: 2"), "{}", stdout(&first));
+    let again = sb.sai(&repo, &["memory", "import-claude-code", "--path", path]);
+    assert!(stdout(&again).contains("imported: 0"), "{}", stdout(&again));
+    assert_eq!(
+        fs::read_to_string(session_dir.join("s.jsonl")).expect("read back"),
+        transcript,
+        "transcripts are never written"
+    );
+}
+
+#[test]
+fn demo_runs_on_a_throwaway_database() {
+    let sb = Sandbox::new("demo");
+    let out = sb.sai(&sb.repo(), &["demo", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("demo json");
+    assert_eq!(report["memories_seeded"], 3);
+    let steps = report["steps"].as_array().expect("steps");
+    let names: Vec<&str> = steps.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert_eq!(names, ["search", "trigger recall", "check"]);
+    assert!(
+        steps
+            .iter()
+            .all(|s| !s["results"].as_array().expect("results").is_empty()),
+        "{report}"
+    );
+    assert!(
+        !sb.root.join("db/saispace.db").exists(),
+        "the demo must not create or touch the real database"
+    );
+}

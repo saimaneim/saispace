@@ -2,14 +2,18 @@
 //! private current-thread runtime, so the event loop stays synchronous.
 
 use crate::TuiError;
-use crate::app::{Detail, PendingConflict, StatusInfo};
-use saispace_core::{CoreError, CoreResult, Db, Memory, MemoryScope, Project, SearchKind};
+use crate::app::{Detail, KpiValue, PendingConflict, StatusInfo};
+use saispace_core::{
+    CoreError, CoreResult, Db, Memory, MemoryScope, Plan, PlanFilter, Project, SearchKind,
+    TechRule, TimelineDay,
+};
 use std::path::{Path, PathBuf};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
 const LIST_LIMIT: i64 = 200;
 const SEARCH_LIMIT: i64 = 50;
+const CONFLICT_LIMIT: usize = 20;
 const TIMELINE_DAYS: usize = 7;
 
 /// Inputs for the status view's doctor run.
@@ -76,16 +80,25 @@ impl Loader {
         self.project.as_ref()
     }
 
-    fn scope(&self) -> MemoryScope {
-        MemoryScope::for_project(self.project.as_ref().map(|p| p.id))
+    pub fn set_project(&mut self, project: Option<Project>) {
+        self.project = project;
+    }
+
+    /// Every project, in the same order the desktop overview shows them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the projects cannot be loaded.
+    pub fn projects(&self) -> CoreResult<Vec<Project>> {
+        self.runtime.block_on(self.db.list_projects())
     }
 
     /// # Errors
     ///
     /// Returns an error if the memories cannot be loaded.
-    pub fn recent(&self) -> CoreResult<Vec<Memory>> {
+    pub fn recent(&self, scope: MemoryScope) -> CoreResult<Vec<Memory>> {
         self.runtime
-            .block_on(self.db.recent_memories(self.scope(), LIST_LIMIT))
+            .block_on(self.db.recent_memories(scope, LIST_LIMIT))
     }
 
     /// Full-text search, the same one `sai memory search` runs, limited to
@@ -94,16 +107,16 @@ impl Loader {
     /// # Errors
     ///
     /// Returns an error if the search fails.
-    pub fn search(&self, query: &str) -> CoreResult<Vec<Memory>> {
+    pub fn search(&self, query: &str, scope: MemoryScope) -> CoreResult<Vec<Memory>> {
         self.runtime.block_on(async {
             let hits = match self
                 .db
-                .search_scoped(query, self.scope(), Some(SEARCH_LIMIT))
+                .search_scoped(query, scope, Some(SEARCH_LIMIT))
                 .await
             {
                 Ok(hits) => hits,
                 Err(CoreError::Validation(_)) => {
-                    return self.db.recent_memories(self.scope(), LIST_LIMIT).await;
+                    return self.db.recent_memories(scope, LIST_LIMIT).await;
                 }
                 Err(err) => return Err(err),
             };
@@ -147,10 +160,33 @@ impl Loader {
         })
     }
 
+    /// The project's plan with the default filter: active goals only.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the doctor or the statistics fail.
-    pub fn status(&self) -> CoreResult<StatusInfo> {
+    /// Returns an error if the plan cannot be loaded.
+    pub fn plan(&self, project_id: Uuid) -> CoreResult<Plan> {
+        self.runtime
+            .block_on(self.db.get_plan(project_id, PlanFilter::default()))
+    }
+
+    /// The project's full history grouped by day.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the history cannot be loaded.
+    pub fn history(&self, project_id: Uuid) -> CoreResult<Vec<TimelineDay>> {
+        self.runtime
+            .block_on(self.db.project_timeline(project_id, &chrono::Local))
+    }
+
+    /// Doctor checks, memory statistics, open conflicts, a KPI summary and
+    /// the stored tech rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the doctor, the statistics or the KPIs fail.
+    pub fn status(&self, scope: MemoryScope) -> CoreResult<StatusInfo> {
         self.runtime.block_on(async {
             let checks = match &self.doctor {
                 Some(t) => {
@@ -167,12 +203,31 @@ impl Loader {
                 None => Vec::new(),
             };
             let stats = self.db.memory_usage_stats().await?;
-            let conflicts = pending_conflicts(&self.db, self.scope()).await?;
+            let conflicts = pending_conflicts(&self.db, scope).await?;
+            let report = self.db.compute_kpis(chrono::Utc::now()).await?;
+            let (metrics, kpis_all_projects) = match scope {
+                MemoryScope::Project(pid) => {
+                    let key = pid.to_string();
+                    match report.projects.into_iter().find(|p| p.scope == key) {
+                        Some(project_snap) => (project_snap.metrics, false),
+                        None => (report.global.metrics, true),
+                    }
+                }
+                MemoryScope::All | MemoryScope::GlobalOnly => (report.global.metrics, true),
+            };
+            let kpis = metrics
+                .into_iter()
+                .map(|(name, value)| KpiValue { name, value })
+                .collect();
+            let tech_rules: Vec<TechRule> = self.db.list_tech_rules(None).await?;
             Ok(StatusInfo {
                 checks,
                 total_memories: stats.total,
                 never_used: stats.never_used,
                 conflicts,
+                kpis,
+                kpis_all_projects,
+                tech_rules,
             })
         })
     }
@@ -181,7 +236,7 @@ impl Loader {
 /// Memories that contradict each other, shown as their titles.
 async fn pending_conflicts(db: &Db, scope: MemoryScope) -> CoreResult<Vec<PendingConflict>> {
     Ok(db
-        .memory_conflicts(scope, 20)
+        .memory_conflicts(scope, CONFLICT_LIMIT)
         .await?
         .into_iter()
         .map(|c| PendingConflict {

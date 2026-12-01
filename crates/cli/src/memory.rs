@@ -1,6 +1,7 @@
 use crate::{CliError, CliResult};
 use clap::Subcommand;
 use saispace_core::db::import::{EngramImportOptions, ImportReport};
+use saispace_core::db::import_claude_code::{ClaudeCodeImportOptions, default_claude_code_path};
 use saispace_core::db::import_claude_mem::{ClaudeMemImportOptions, default_claude_mem_path};
 use saispace_core::memory_render::{
     excerpt, kind_label, render_compact_notice, render_context_within, render_memory,
@@ -236,6 +237,10 @@ pub enum MemoryCommand {
         about = "Import claude-mem observations and session summaries (idempotent, read-only)"
     )]
     ImportClaudeMem(ClaudeMemImportArgs),
+    #[command(
+        about = "Import corrections, resolved errors and summaries from Claude Code transcripts (idempotent, read-only)"
+    )]
+    ImportClaudeCode(ClaudeCodeImportArgs),
     #[command(about = "Link orphan memories to a project")]
     Link {
         project_name: String,
@@ -283,6 +288,21 @@ pub struct ClaudeMemImportArgs {
         help = "Only the claude-mem project with this name (case-insensitive)",
         long
     )]
+    project: Option<String>,
+    #[arg(help = "Compute the report without writing anything to saispace", long)]
+    dry_run: bool,
+    #[arg(help = "JSON output", long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+pub struct ClaudeCodeImportArgs {
+    #[arg(
+        help = "Directory with the transcripts, or one .jsonl file (default $CLAUDE_CONFIG_DIR/projects or ~/.claude/projects)",
+        long = "path"
+    )]
+    path: Option<PathBuf>,
+    #[arg(help = "Only the project with this name (case-insensitive)", long)]
     project: Option<String>,
     #[arg(help = "Compute the report without writing anything to saispace", long)]
     dry_run: bool,
@@ -1173,6 +1193,24 @@ async fn import_claude_mem(db: &Db, args: ClaudeMemImportArgs) -> CliResult<()> 
     print_import_report(&report, args.json)
 }
 
+async fn import_claude_code(db: &Db, args: ClaudeCodeImportArgs) -> CliResult<()> {
+    let source = if let Some(path) = args.path {
+        path
+    } else {
+        let home = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from);
+        default_claude_code_path(home.as_deref())
+            .ok_or_else(|| CliError::Usage("HOME is not set".to_string()))?
+    };
+    let options = ClaudeCodeImportOptions {
+        project: args.project,
+        dry_run: args.dry_run,
+    };
+    let report = db.import_claude_code(&source, &options).await?;
+    print_import_report(&report, args.json)
+}
+
 /// Sets (`Some`) or clears (`None`) a memory's expiry and prints it.
 async fn set_until(db: &Db, id: Uuid, until: Option<&str>) -> CliResult<()> {
     let at = until
@@ -1338,6 +1376,7 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
         } => tidy(&db, apply, days, all, json).await?,
         MemoryCommand::ImportEngram(args) => import_engram(&db, args).await?,
         MemoryCommand::ImportClaudeMem(args) => import_claude_mem(&db, args).await?,
+        MemoryCommand::ImportClaudeCode(args) => import_claude_code(&db, args).await?,
         MemoryCommand::Orphans => list_orphans(&db).await?,
         MemoryCommand::Link { project_name, path } => {
             link_orphans(&db, &project_name, path).await?;

@@ -526,7 +526,7 @@ fn match_ignored_tag_end(rest_after_lt: &str, unclosed_mask: u8) -> TagSkip {
     TagSkip::Matched(0)
 }
 
-fn strip_ignored_tags(prompt: &str) -> String {
+pub(crate) fn strip_ignored_tags(prompt: &str) -> String {
     let mut out = String::with_capacity(prompt.len());
     let mut pos = 0;
     let mut unclosed_mask = 0u8;
@@ -837,14 +837,14 @@ fn is_memory_save_tool(name: &str, input: Option<&Value>) -> bool {
     false
 }
 
-fn is_synthetic_text(text: &str) -> bool {
+pub(crate) fn is_synthetic_text(text: &str) -> bool {
     let trimmed = text.trim_start();
     trimmed.starts_with('<') || SYNTHETIC_PREFIXES.iter().any(|p| trimmed.starts_with(p))
 }
 
 /// `is_error` when present; otherwise results whose text starts like an
 /// error (some harnesses omit the flag).
-fn is_failed_result(block: &Value, entry: &Value) -> bool {
+pub(crate) fn is_failed_result(block: &Value, entry: &Value) -> bool {
     if let Some(flag) = block.get("is_error").and_then(Value::as_bool) {
         return flag;
     }
@@ -972,7 +972,7 @@ pub struct RepeatedErrors {
     pub unsaved: Vec<(String, usize)>,
 }
 
-fn failed_result_text(block: &Value, entry: &Value) -> Option<String> {
+pub(crate) fn failed_result_text(block: &Value, entry: &Value) -> Option<String> {
     let content = block.get("content");
     content
         .and_then(Value::as_str)

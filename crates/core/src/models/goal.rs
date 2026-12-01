@@ -13,10 +13,11 @@ pub enum GoalStatus {
 }
 
 /// Which goals a plan query returns. Archived goals stay out of every filter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum PlanFilter {
+    #[default]
     Active,
     Completed,
     All,

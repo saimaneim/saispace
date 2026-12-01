@@ -42,6 +42,51 @@ impl Db {
         Ok(patterns)
     }
 
+    /// Adds triggers to a memory that has none, so a list edited by hand is
+    /// never replaced. The check and the inserts share one transaction: a
+    /// concurrent edit either lands first (and is kept) or its own write
+    /// fails, instead of being overwritten. Returns the patterns written,
+    /// empty when the memory already had triggers.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error for an invalid trigger (too generic, too
+    /// short, unknown host) or when the memory does not exist.
+    pub async fn add_memory_triggers_if_none<S: AsRef<str> + Sync>(
+        &self,
+        memory_id: Uuid,
+        triggers: &[S],
+    ) -> CoreResult<Vec<String>> {
+        let patterns = normalize_triggers(triggers).map_err(CoreError::Validation)?;
+        if patterns.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.get_memory(memory_id).await?;
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+        let (existing,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM memory_triggers WHERE memory_id = ?1")
+                .bind(memory_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if existing > 0 {
+            tx.rollback().await?;
+            return Ok(Vec::new());
+        }
+        for pattern in &patterns {
+            sqlx::query(
+                "INSERT INTO memory_triggers (memory_id, pattern, created_at) VALUES (?1, ?2, ?3)",
+            )
+            .bind(memory_id)
+            .bind(pattern)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(patterns)
+    }
+
     /// # Errors
     ///
     /// Returns an error if the triggers cannot be loaded.

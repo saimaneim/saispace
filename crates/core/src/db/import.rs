@@ -5,7 +5,7 @@ use crate::db::Db;
 use crate::db::memory::{MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_TITLE_CHARS};
 use crate::error::{CoreError, CoreResult};
 use crate::models::{MemoryKind, SaveMemoryInput};
-use crate::secret_scrub::scrub;
+use crate::secret_scrub::{has_credential_assignment, scrub};
 use crate::topic_key::normalize_topic_key;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Serialize;
@@ -71,6 +71,8 @@ pub(crate) struct Candidate {
     /// `None` when the source has no usable date: such a row never replaces one
     /// already in saispace.
     pub(crate) updated_at: Option<DateTime<Utc>>,
+    /// Recall triggers set after the memory is stored (error signatures).
+    pub(crate) triggers: Vec<String>,
 }
 
 pub(crate) fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
@@ -218,6 +220,7 @@ fn observation_candidate(row: Observation) -> Candidate {
         topic_key,
         created_at: parse_optional_time(row.created_at.as_deref()),
         updated_at,
+        triggers: Vec::new(),
     }
 }
 
@@ -240,6 +243,7 @@ fn session_candidate(row: Session) -> Candidate {
         topic_key: format!("engram-session-{}", row.id),
         created_at: started,
         updated_at,
+        triggers: Vec::new(),
     }
 }
 
@@ -271,11 +275,22 @@ pub(crate) async fn open_read_only(path: &Path, tool: &str) -> CoreResult<Sqlite
 
 #[derive(sqlx::FromRow)]
 struct ExistingMemory {
+    id: Uuid,
     project_id: Option<Uuid>,
     kind: String,
     title: String,
     content: String,
     updated_at: DateTime<Utc>,
+}
+
+/// Candidate triggers with the ones that carry a credential dropped: an
+/// imported trigger is never a secret lifted from a transcript.
+fn importable_triggers(candidate_triggers: &[String], vault_names: &[String]) -> Vec<String> {
+    candidate_triggers
+        .iter()
+        .filter(|t| scrub(t, vault_names).1 == 0 && !has_credential_assignment(t, vault_names))
+        .cloned()
+        .collect()
 }
 
 /// Where a candidate lands in saispace: a registered project (matched by
@@ -411,6 +426,30 @@ impl Db {
         Ok(spellings)
     }
 
+    /// Adds the candidate's triggers to a memory that has none, in one
+    /// transaction, so a list edited by hand is never replaced. Triggers
+    /// that carry a credential are dropped, and a failure is reported
+    /// instead of hidden: the next run retries.
+    async fn install_triggers(
+        &self,
+        memory_id: Uuid,
+        candidate_triggers: &[String],
+        source: &str,
+        vault_names: &[String],
+        report: &mut ImportReport,
+    ) {
+        let triggers = importable_triggers(candidate_triggers, vault_names);
+        if triggers.is_empty() {
+            return;
+        }
+        if let Err(err) = self.add_memory_triggers_if_none(memory_id, &triggers).await {
+            report
+                .skipped
+                .push(format!("{source}: triggers not set: {err}"));
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // one linear pipeline: normalize, dedupe, compare, store
     async fn import_candidate(
         &self,
         candidate: Candidate,
@@ -450,7 +489,7 @@ impl Db {
         }
 
         let existing: Option<ExistingMemory> = sqlx::query_as(
-            "SELECT project_id, kind, title, content, updated_at FROM memories
+            "SELECT id, project_id, kind, title, content, updated_at FROM memories
              WHERE project_name = ?1 AND topic_key = ?2",
         )
         .bind(&project_name)
@@ -463,6 +502,17 @@ impl Db {
                 && existing.title == title
                 && existing.content == content
             {
+                // A previous run may have stored the memory but not its triggers.
+                if !report.dry_run {
+                    self.install_triggers(
+                        existing.id,
+                        &candidate.triggers,
+                        &candidate.source,
+                        vault_names,
+                        report,
+                    )
+                    .await;
+                }
                 report.omitted += 1;
                 return Ok(());
             }
@@ -496,7 +546,16 @@ impl Db {
                 .save_memory_if_newer(input, candidate.updated_at, candidate.created_at)
                 .await
             {
-                Ok(Some(_)) => {}
+                Ok(Some(memory)) => {
+                    self.install_triggers(
+                        memory.id,
+                        &candidate.triggers,
+                        &candidate.source,
+                        vault_names,
+                        report,
+                    )
+                    .await;
+                }
                 Ok(None) => {
                     report.skipped.push(format!(
                         "{}: edited later in saispace, kept",
@@ -521,7 +580,23 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_time;
+    use super::{importable_triggers, parse_time};
+
+    #[test]
+    fn short_credential_assignments_never_become_triggers() {
+        let short = vec![
+            "login failed password=hunter2".to_string(),
+            r#""password":"hunter2""#.to_string(),
+            "password='hunter2'".to_string(),
+        ];
+        let kept = importable_triggers(&short, &[]);
+        assert_eq!(kept.len(), 0, "{kept:?}");
+        let benign = vec!["Permission denied (publickey)".to_string()];
+        assert_eq!(
+            importable_triggers(&benign, &[]),
+            vec!["Permission denied (publickey)"]
+        );
+    }
 
     #[test]
     fn parses_engram_timestamps_with_and_without_fraction() {
