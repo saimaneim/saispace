@@ -57,6 +57,12 @@ fn file_options(options: SqliteConnectOptions) -> SqliteConnectOptions {
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5))
         .pragma("journal_size_limit", "67108864")
+        // WAL with NORMAL is crash-safe for this use (a lost last transaction
+        // on power loss, never a corrupt file) and drops an fsync per write.
+        .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
+        // 16 MiB of page cache: the index and the hottest rows stay in memory
+        // instead of going through a syscall per page.
+        .pragma("cache_size", "-16000")
 }
 
 #[derive(Debug, Clone)]

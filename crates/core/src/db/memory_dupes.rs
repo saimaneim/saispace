@@ -215,8 +215,80 @@ fn collect_candidates(
     (per_row, borderline_indices)
 }
 
+/// Pair indexes (a, b) of look-alikes, best first. Pure: the caller brings
+/// the headers and, for borderline pairs, the content.
+fn rank_pairs(
+    rows: &[DupeHeaderRow],
+    contents: &HashMap<Uuid, String>,
+    limit: usize,
+) -> Vec<(usize, usize)> {
+    if limit == 0 || rows.len() < 2 {
+        return Vec::new();
+    }
+    let (word_ids, inverted) = build_word_index(rows);
+    let (per_row_candidates, borderline_indices) = collect_candidates(rows, &word_ids, &inverted);
+    let content_tokens: HashMap<usize, HashSet<String>> = borderline_indices
+        .into_iter()
+        .filter_map(|idx| {
+            let content = contents.get(&rows[idx].id)?;
+            Some((idx, memory_tokens(&rows[idx].title, content)))
+        })
+        .collect();
+    let mut candidate_pairs = Vec::new();
+    let mut seen = HashSet::new();
+    for (i, candidates) in per_row_candidates.iter().enumerate() {
+        let mut matched = 0_usize;
+        for cand in candidates {
+            let (j, is_match) = match *cand {
+                CandidateKind::Confirmed(j) => (j, true),
+                CandidateKind::Borderline(j) => {
+                    let ok = match (content_tokens.get(&i), content_tokens.get(&j)) {
+                        (Some(ta), Some(tb)) => combined_overlap_matches(ta, tb),
+                        _ => false,
+                    };
+                    (j, ok)
+                }
+            };
+            if !is_match {
+                continue;
+            }
+            matched += 1;
+            if seen.insert(pair_key(rows[i].id, rows[j].id)) {
+                let (a_idx, b_idx) = order_pair_indices(rows, i, j);
+                candidate_pairs.push(CandidatePair {
+                    a_idx,
+                    b_idx,
+                    a_updated: rows[a_idx].updated_at,
+                    a_created: rows[a_idx].created_at,
+                    b_updated: rows[b_idx].updated_at,
+                    a_id: rows[a_idx].id,
+                });
+            }
+            if matched >= PER_MEMORY_MATCH_CAP {
+                break;
+            }
+        }
+    }
+    candidate_pairs.sort_by(|p1, p2| {
+        p2.a_updated
+            .cmp(&p1.a_updated)
+            .then_with(|| p2.a_created.cmp(&p1.a_created))
+            .then_with(|| p2.b_updated.cmp(&p1.b_updated))
+            .then_with(|| p1.a_id.cmp(&p2.a_id))
+    });
+    candidate_pairs.truncate(limit);
+    candidate_pairs
+        .into_iter()
+        .map(|pair| (pair.a_idx, pair.b_idx))
+        .collect()
+}
+
 impl Db {
-    async fn fetch_dupe_headers(&self, scope: MemoryScope) -> CoreResult<Vec<DupeHeaderRow>> {
+    async fn fetch_dupe_headers(
+        &self,
+        scope: MemoryScope,
+        max_rows: usize,
+    ) -> CoreResult<Vec<DupeHeaderRow>> {
         let (mode, project_id) = match scope {
             MemoryScope::All => (0, None),
             MemoryScope::GlobalOnly => (1, None),
@@ -237,10 +309,12 @@ impl Db {
                    OR (project_id IS NULL AND project_name = '')
                    OR (?1 = 2 AND project_id = ?2))
             ORDER BY updated_at DESC, created_at DESC, id DESC
+            LIMIT ?3
             ",
         )
         .bind(mode)
         .bind(project_id)
+        .bind(i64::try_from(max_rows).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
@@ -296,108 +370,78 @@ impl Db {
         scope: MemoryScope,
         limit: usize,
     ) -> CoreResult<Vec<DuplicatePair>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
+        self.duplicate_pairs_capped(scope, limit, usize::MAX).await
+    }
 
-        let rows = self.fetch_dupe_headers(scope).await?;
+    /// Like [`Self::duplicate_pairs`], looking only at the newest `max_rows`
+    /// memories: a hint for the session context does not need the whole DB.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the memories cannot be read.
+    pub async fn duplicate_pairs_capped(
+        &self,
+        scope: MemoryScope,
+        limit: usize,
+        max_rows: usize,
+    ) -> CoreResult<Vec<DuplicatePair>> {
+        let rows = self.fetch_dupe_headers(scope, max_rows).await?;
         if rows.len() < 2 {
             return Ok(Vec::new());
         }
-
         let (word_ids, inverted) = build_word_index(&rows);
-        let (per_row_candidates, borderline_indices) =
-            collect_candidates(&rows, &word_ids, &inverted);
-
-        let content_tokens: HashMap<usize, HashSet<String>> = if borderline_indices.is_empty() {
+        let (_, borderline_indices) = collect_candidates(&rows, &word_ids, &inverted);
+        let ids: Vec<Uuid> = borderline_indices.iter().map(|&idx| rows[idx].id).collect();
+        let contents = if ids.is_empty() {
             HashMap::new()
         } else {
-            let ids: Vec<Uuid> = borderline_indices.iter().map(|&idx| rows[idx].id).collect();
-            let contents = self.fetch_contents_map(&ids).await?;
-            borderline_indices
-                .into_iter()
-                .filter_map(|idx| {
-                    let content = contents.get(&rows[idx].id)?;
-                    Some((idx, memory_tokens(&rows[idx].title, content)))
-                })
-                .collect()
+            self.fetch_contents_map(&ids).await?
         };
-
-        let mut candidate_pairs = Vec::new();
-        let mut seen = HashSet::new();
-
-        for (i, candidates) in per_row_candidates.iter().enumerate() {
-            let mut matched = 0_usize;
-            for cand in candidates {
-                let (j, is_match) = match *cand {
-                    CandidateKind::Confirmed(j) => (j, true),
-                    CandidateKind::Borderline(j) => {
-                        let ok = match (content_tokens.get(&i), content_tokens.get(&j)) {
-                            (Some(ta), Some(tb)) => combined_overlap_matches(ta, tb),
-                            _ => false,
-                        };
-                        (j, ok)
-                    }
-                };
-                if !is_match {
-                    continue;
-                }
-                matched += 1;
-                let key = pair_key(rows[i].id, rows[j].id);
-                if seen.insert(key) {
-                    let (a_idx, b_idx) = order_pair_indices(&rows, i, j);
-                    candidate_pairs.push(CandidatePair {
-                        a_idx,
-                        b_idx,
-                        a_updated: rows[a_idx].updated_at,
-                        a_created: rows[a_idx].created_at,
-                        b_updated: rows[b_idx].updated_at,
-                        a_id: rows[a_idx].id,
-                    });
-                }
-                if matched >= PER_MEMORY_MATCH_CAP {
-                    break;
-                }
-            }
-        }
-
-        candidate_pairs.sort_by(|p1, p2| {
-            p2.a_updated
-                .cmp(&p1.a_updated)
-                .then_with(|| p2.a_created.cmp(&p1.a_created))
-                .then_with(|| p2.b_updated.cmp(&p1.b_updated))
-                .then_with(|| p1.a_id.cmp(&p2.a_id))
-        });
-        candidate_pairs.truncate(limit);
-
-        if candidate_pairs.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut needed_ids = Vec::with_capacity(candidate_pairs.len() * 2);
-        let mut id_set = HashSet::with_capacity(candidate_pairs.len() * 2);
-        for pair in &candidate_pairs {
-            for idx in [pair.a_idx, pair.b_idx] {
-                let id = rows[idx].id;
-                if id_set.insert(id) {
-                    needed_ids.push(id);
-                }
-            }
-        }
-
+        let pairs = rank_pairs(&rows, &contents, limit);
+        let needed_ids: Vec<Uuid> = pairs
+            .iter()
+            .flat_map(|(a, b)| [rows[*a].id, rows[*b].id])
+            .collect();
         let memories = self.fetch_memories_map(&needed_ids).await?;
-        let mut pairs = Vec::with_capacity(candidate_pairs.len());
-        for pair in candidate_pairs {
-            if let (Some(a), Some(b)) = (
-                memories.get(&rows[pair.a_idx].id),
-                memories.get(&rows[pair.b_idx].id),
-            ) {
-                pairs.push(DuplicatePair {
+        Ok(pairs
+            .into_iter()
+            .filter_map(|(a_idx, b_idx)| {
+                Some(DuplicatePair {
+                    a: memories.get(&rows[a_idx].id)?.clone(),
+                    b: memories.get(&rows[b_idx].id)?.clone(),
+                })
+            })
+            .collect())
+    }
+
+    /// The same look-alike hint, computed from memories already in memory.
+    /// The session context loads them anyway, so this saves a second scan.
+    #[must_use]
+    pub fn duplicate_hints(&self, memories: &[Memory], limit: usize) -> Vec<DuplicatePair> {
+        let rows: Vec<DupeHeaderRow> = memories
+            .iter()
+            .filter(|m| m.kind != crate::models::MemoryKind::SessionSummary)
+            .map(|m| DupeHeaderRow {
+                id: m.id,
+                project_id: m.project_id,
+                project_name: m.project_name.clone(),
+                title: m.title.clone(),
+                created_at: m.created_at,
+                updated_at: m.updated_at,
+            })
+            .collect();
+        let contents: HashMap<Uuid, String> =
+            memories.iter().map(|m| (m.id, m.content.clone())).collect();
+        rank_pairs(&rows, &contents, limit)
+            .into_iter()
+            .filter_map(|(a_idx, b_idx)| {
+                let a = memories.iter().find(|m| m.id == rows[a_idx].id)?;
+                let b = memories.iter().find(|m| m.id == rows[b_idx].id)?;
+                Some(DuplicatePair {
                     a: a.clone(),
                     b: b.clone(),
-                });
-            }
-        }
-        Ok(pairs)
+                })
+            })
+            .collect()
     }
 }

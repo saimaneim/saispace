@@ -16,6 +16,8 @@ pub const MAX_MEMORY_CONTENT_CHARS: usize = 20_000;
 /// Duplicate pairs listed at session start: enough to prompt a merge,
 /// few enough not to cost much.
 pub(crate) const MAX_CONSOLIDATE_HINTS: usize = 3;
+/// Contexte the session context looks at when hinting duplicates.
+const CONTEXT_DUPE_ROWS: usize = 200;
 
 pub(crate) const MEMORY_COLUMNS: &str = "id, project_id, NULLIF(project_name, '') AS project_name, kind, title, content, NULLIF(topic_key, '') AS topic_key, pinned, created_at, updated_at, last_used_at, use_count, superseded_by, superseded_at, scope";
 
@@ -588,8 +590,13 @@ impl Db {
         scope: MemoryScope,
         limit: i64,
     ) -> CoreResult<MemoryContext> {
-        let dupes = self.duplicate_pairs(scope, MAX_CONSOLIDATE_HINTS).await?;
-        self.memory_context_with_dupes(scope, limit, &dupes).await
+        // The context loads the newest memories anyway: the look-alike hint
+        // comes from that same batch instead of a second scan of the history.
+        let recent = self
+            .recent_memories(scope, i64::try_from(CONTEXT_DUPE_ROWS).unwrap_or(200))
+            .await?;
+        let dupes = self.duplicate_hints(&recent, MAX_CONSOLIDATE_HINTS);
+        Ok(self.memory_context_with_memories(scope, limit, &dupes, recent))
     }
 
     /// # Errors
@@ -601,9 +608,27 @@ impl Db {
         limit: i64,
         dupes: &[crate::db::DuplicatePair],
     ) -> CoreResult<MemoryContext> {
+        let recent = self.recent_memories(scope, 200).await?;
+        Ok(self.memory_context_with_memories(scope, limit, dupes, recent))
+    }
+
+    /// The context from memories already loaded, so a caller that has them
+    /// (the CLI, the MCP server) does not query the same rows twice.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the memories cannot be loaded.
+    #[must_use]
+    pub fn memory_context_with_memories(
+        &self,
+        _scope: MemoryScope,
+        limit: i64,
+        dupes: &[crate::db::DuplicatePair],
+        recent: Vec<Memory>,
+    ) -> MemoryContext {
         let limit = usize::try_from(limit.clamp(1, 100)).unwrap_or(1);
         let mut context = MemoryContext::default();
-        for memory in self.recent_memories(scope, 200).await? {
+        for memory in recent {
             match memory.kind {
                 MemoryKind::Preference => context.preferences.push(memory),
                 _ if memory.pinned => context.pinned.push(memory),
@@ -626,7 +651,7 @@ impl Db {
                 b_title: pair.b.title.clone(),
             })
             .collect();
-        Ok(context)
+        context
     }
 
     /// Memories in the same scope whose title shares words with `memory`'s
