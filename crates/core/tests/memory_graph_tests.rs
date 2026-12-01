@@ -289,3 +289,37 @@ async fn only_the_latest_session_summaries_stay_active() {
         .expect("context");
     assert_eq!(context.last_session.map(|m| m.id), Some(newest));
 }
+
+#[tokio::test]
+async fn a_topic_past_the_first_batch_still_links() {
+    let (db, project) = setup().await;
+    let target = db
+        .save_memory(SaveMemoryInput {
+            topic_key: Some("late-topic".into()),
+            ..input(
+                project,
+                MemoryKind::Discovery,
+                "Tema tardío",
+                "sin relación",
+            )
+        })
+        .await
+        .expect("target");
+    // More invented tokens than one lookup batch, all plain words that look
+    // like topic keys, so the real one sits past the old 32-token cap.
+    let noise = (0..250)
+        .map(|i| format!("invented-token-{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let summary = db
+        .save_memory(input(
+            project,
+            MemoryKind::SessionSummary,
+            "Sesión larga",
+            &format!("{noise} y por fin late-topic."),
+        ))
+        .await
+        .expect("summary");
+    let links = db.memory_links(summary.id).await.expect("links");
+    assert!(links.iter().any(|link| link.id == target.id), "no link");
+}

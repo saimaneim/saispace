@@ -78,7 +78,10 @@ fn file_options(options: SqliteConnectOptions) -> SqliteConnectOptions {
 /// optimisation, not data.
 pub async fn truncate_wal(path: &std::path::Path) {
     use sqlx::Connection as _;
-    let options = file_options(SqliteConnectOptions::new().filename(path));
+    // Never wait for a lock: the log is an optimisation and the command is
+    // about to exit, so a contended truncation is simply skipped.
+    let options = file_options(SqliteConnectOptions::new().filename(path))
+        .busy_timeout(std::time::Duration::ZERO);
     let Ok(mut connection) = sqlx::SqliteConnection::connect_with(&options).await else {
         return;
     };

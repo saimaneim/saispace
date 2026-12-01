@@ -70,9 +70,10 @@ process rebuilds its index by scanning the file.
 
 What is left is the engine, not dead code: an FTS5 search with `bm25` over
 every match costs 1-2 ms with 1,000 memories, and starting the process costs
-~3.9 ms. A hundred-fold gain on these paths would need a different search
-engine or a resident daemon; `--compare` fails on regressions, so these numbers
-are the floor to defend, not a target to beat.
+~3.9 ms. A hundred-fold gain on these paths would need a different search engine or a
+resident daemon. Latency metrics are informational: `--compare` gates quality
+ratios and index size, not these timings, so they are a reference point rather
+than a regression gate.
 
 ## Daily KPIs
 

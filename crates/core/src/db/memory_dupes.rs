@@ -222,14 +222,34 @@ fn rank_pairs(
     contents: &HashMap<Uuid, String>,
     limit: usize,
 ) -> Vec<(usize, usize)> {
+    let (word_ids, inverted) = build_word_index(rows);
+    let (per_row_candidates, borderline_indices) = collect_candidates(rows, &word_ids, &inverted);
+    rank_candidates(
+        rows,
+        contents,
+        limit,
+        &per_row_candidates,
+        &borderline_indices,
+    )
+}
+
+/// Ranks candidates that are already built: `duplicate_pairs_capped` needs
+/// the borderline rows to fetch their contents, so rebuilding the index and
+/// the candidates for it doubled that work.
+fn rank_candidates(
+    rows: &[DupeHeaderRow],
+    contents: &HashMap<Uuid, String>,
+    limit: usize,
+    per_row_candidates: &[Vec<CandidateKind>],
+    borderline_indices: &HashSet<usize>,
+) -> Vec<(usize, usize)> {
     if limit == 0 || rows.len() < 2 {
         return Vec::new();
     }
-    let (word_ids, inverted) = build_word_index(rows);
-    let (per_row_candidates, borderline_indices) = collect_candidates(rows, &word_ids, &inverted);
     let content_tokens: HashMap<usize, HashSet<String>> = borderline_indices
-        .into_iter()
+        .iter()
         .filter_map(|idx| {
+            let idx = *idx;
             let content = contents.get(&rows[idx].id)?;
             Some((idx, memory_tokens(&rows[idx].title, content)))
         })
@@ -390,14 +410,21 @@ impl Db {
             return Ok(Vec::new());
         }
         let (word_ids, inverted) = build_word_index(&rows);
-        let (_, borderline_indices) = collect_candidates(&rows, &word_ids, &inverted);
+        let (per_row_candidates, borderline_indices) =
+            collect_candidates(&rows, &word_ids, &inverted);
         let ids: Vec<Uuid> = borderline_indices.iter().map(|&idx| rows[idx].id).collect();
         let contents = if ids.is_empty() {
             HashMap::new()
         } else {
             self.fetch_contents_map(&ids).await?
         };
-        let pairs = rank_pairs(&rows, &contents, limit);
+        let pairs = rank_candidates(
+            &rows,
+            &contents,
+            limit,
+            &per_row_candidates,
+            &borderline_indices,
+        );
         let needed_ids: Vec<Uuid> = pairs
             .iter()
             .flat_map(|(a, b)| [rows[*a].id, rows[*b].id])

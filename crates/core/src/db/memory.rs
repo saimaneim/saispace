@@ -16,9 +16,10 @@ pub const MAX_MEMORY_CONTENT_CHARS: usize = 20_000;
 /// Duplicate pairs listed at session start: enough to prompt a merge,
 /// few enough not to cost much.
 pub(crate) const MAX_CONSOLIDATE_HINTS: usize = 3;
-/// Preferences, pinned memories and session summaries per context: past
-/// this the budget cuts them anyway.
-const CONTEXT_SPECIAL_ROWS: usize = 40;
+/// Preferences and pinned memories loaded per context, each with its own
+/// bound: the byte budget still trims what is rendered, but a pile of newer
+/// pinned memories must not hide the preferences.
+const CONTEXT_SPECIAL_ROWS: usize = 200;
 
 pub(crate) const MEMORY_COLUMNS: &str = "id, project_id, NULLIF(project_name, '') AS project_name, kind, title, content, NULLIF(topic_key, '') AS topic_key, pinned, created_at, updated_at, last_used_at, use_count, superseded_by, superseded_at, scope";
 
@@ -629,13 +630,26 @@ impl Db {
         scope: MemoryScope,
         limit: i64,
     ) -> CoreResult<(Vec<Memory>, Vec<Memory>)> {
-        let special = self
-            .scoped_context_rows(
-                scope,
-                "kind = 'preference' OR pinned = 1 OR kind = 'session_summary'",
-                i64::try_from(CONTEXT_SPECIAL_ROWS).unwrap_or(40),
-            )
+        // Each category gets its own bound: one shared limit let newer pinned
+        // memories push out every preference, or vice versa.
+        let bound = i64::try_from(CONTEXT_SPECIAL_ROWS).unwrap_or(40);
+        let mut special = self
+            .scoped_context_rows(scope, "kind = 'preference'", bound)
             .await?;
+        // A preference is reported as a preference even when pinned.
+        special.extend(
+            self.scoped_context_rows(
+                scope,
+                "pinned = 1 AND kind <> 'preference' AND kind <> 'session_summary'",
+                bound,
+            )
+            .await?,
+        );
+        // Only the newest summary is shown.
+        special.extend(
+            self.scoped_context_rows(scope, "kind = 'session_summary'", 1)
+                .await?,
+        );
         let recent = self
             .scoped_context_rows(
                 scope,

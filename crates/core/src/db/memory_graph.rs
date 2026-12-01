@@ -21,6 +21,8 @@ const SHORT_ID_LEN: usize = 8;
 /// Topic keys shorter than this, or without a dash, are too generic to
 /// count as a reference when they appear in another memory's text.
 const MIN_TOPIC_REF_LEN: usize = 6;
+/// Topic tokens looked up per query: stays well under SQLite's parameter cap.
+const TOPIC_LOOKUP_BATCH: usize = 200;
 
 /// Last 8 hex digits of the id: the random tail of a `UUIDv7`, so unique in
 /// practice. Prints 28 characters fewer than the full id in every listing.
@@ -234,13 +236,16 @@ impl Db {
         // lowercase slug: look up the hyphenated tokens instead of scanning
         // every topic in the project on each save.
         let lower = text.to_lowercase();
-        let candidates: Vec<String> = lower
+        let mut candidates: Vec<String> = lower
             .split(|c: char| !(c.is_alphanumeric() || c == '-'))
             .filter(|token| token.len() >= MIN_TOPIC_REF_LEN && token.contains('-'))
-            .take(32)
             .map(str::to_string)
             .collect();
-        if !candidates.is_empty() {
+        candidates.sort();
+        candidates.dedup();
+        // Every token is looked up, in bounded batches: a long text can name
+        // more than SQLite's parameter limit, and the 33rd topic still counts.
+        for batch in candidates.chunks(TOPIC_LOOKUP_BATCH) {
             let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
                 "SELECT id, topic_key FROM memories
                  WHERE topic_key <> '' AND superseded_by IS NULL AND id <> ",
@@ -249,7 +254,7 @@ impl Db {
             query.push(" AND (project_id IS ");
             query.push_bind(memory.project_id);
             query.push(" OR (project_id IS NULL AND project_name = '')) AND topic_key IN (");
-            for (index, candidate) in candidates.iter().enumerate() {
+            for (index, candidate) in batch.iter().enumerate() {
                 if index > 0 {
                     query.push(", ");
                 }
