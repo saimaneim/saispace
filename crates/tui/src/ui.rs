@@ -99,11 +99,11 @@ fn timeline_label(kind: TimelineKind, lang: Lang) -> &'static str {
     }
 }
 
-fn timeline_item_label(item: &TimelineItem, lang: Lang) -> &str {
+fn timeline_item_label(item: &TimelineItem, lang: Lang) -> String {
     let Some(raw) = item.label.as_deref().filter(|s| !s.is_empty()) else {
-        return timeline_label(item.kind, lang);
+        return timeline_label(item.kind, lang).to_string();
     };
-    match lang {
+    let label = match lang {
         Lang::En => raw,
         Lang::Es => match raw {
             "New" => "nuevo",
@@ -122,7 +122,9 @@ fn timeline_item_label(item: &TimelineItem, lang: Lang) -> &str {
             "Note" => "nota",
             other => other,
         },
-    }
+    };
+    // Kind fallbacks are lowercase, so labels are too: one column, one case.
+    label.to_lowercase()
 }
 
 #[must_use]
@@ -212,15 +214,35 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         spans.push(Span::raw("  "));
     }
     if let Some(project) = &app.project {
-        spans.push(Span::styled(project.name.clone(), dim()));
+        spans.push(Span::styled(format!("· {}", project.name), dim()));
     }
     if app.global {
         spans.push(Span::styled(
-            tr(app.lang, "  global only", "  solo global"),
+            tr(app.lang, "  · global only", "  · solo global"),
             dim(),
         ));
     }
     frame.render_widget(Line::from(spans), area);
+}
+
+/// Clips `text` to `width` characters, ending in `…` when it had to cut.
+fn fit(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let mut out: String = text.chars().take(width).collect();
+    if text.chars().count() > width {
+        out.pop();
+        out.push('…');
+    }
+    out
+}
+
+/// Fits `text` into exactly `width` characters so the next column lines up.
+fn pad(text: &str, width: usize) -> String {
+    let fitted = fit(text, width);
+    let used = fitted.chars().count();
+    format!("{fitted}{}", " ".repeat(width.saturating_sub(used)))
 }
 
 fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -236,24 +258,55 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         frame.render_widget(Line::from(line), search);
     }
     if app.memories.is_empty() {
-        let text = if app.query.is_empty() {
-            tr(app.lang, "No memories", "Sin memorias")
+        if app.query.is_empty() {
+            let hint = Line::from(vec![
+                Span::styled(tr(app.lang, "Save one with ", "Guarda una con "), dim()),
+                Span::raw("sai memory save"),
+            ]);
+            frame.render_widget(
+                Paragraph::new(Text::from(vec![
+                    Line::styled(tr(app.lang, "No memories", "Sin memorias"), Style::new()),
+                    hint,
+                ])),
+                rows,
+            );
         } else {
-            tr(app.lang, "No results", "Sin resultados")
-        };
-        frame.render_widget(Line::styled(text, dim()), rows);
+            frame.render_widget(
+                Line::styled(tr(app.lang, "No results", "Sin resultados"), dim()),
+                rows,
+            );
+        }
         return;
     }
+
+    // The list reserves two columns for the `› ` marker; the title column is
+    // padded so every preview starts at the same place.
+    let content = usize::from(rows.width).saturating_sub(2);
+    let kind_width = 13;
+    let show_preview = content >= kind_width + 18 + 2 + 14;
+    let title_width = if show_preview {
+        (content - kind_width - 2 - 14).clamp(16, 44)
+    } else {
+        content.saturating_sub(kind_width)
+    };
+    let preview_width = content.saturating_sub(kind_width + title_width + 2);
+
     let items: Vec<ListItem> = app
         .memories
         .iter()
         .map(|m| {
             let preview = m.content.lines().next().unwrap_or_default();
-            ListItem::new(Line::from(vec![
-                Span::styled(format!("{:<13}", kind_label(m.kind, app.lang)), dim()),
-                Span::raw(m.title.clone()),
-                Span::styled(format!("  {preview}"), dim()),
-            ]))
+            let mut spans = vec![
+                Span::styled(pad(kind_label(m.kind, app.lang), kind_width), dim()),
+                Span::raw(pad(&m.title, title_width)),
+            ];
+            if show_preview && preview_width > 0 {
+                spans.push(Span::styled(
+                    format!("  {}", fit(preview, preview_width)),
+                    dim(),
+                ));
+            }
+            ListItem::new(Line::from(spans))
         })
         .collect();
     let list = List::new(items)
