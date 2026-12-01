@@ -19,7 +19,7 @@ sai bench              # summary table
 sai bench --json       # machine-readable report
 sai bench --compare    # compare against bench/history.jsonl (fails on regressions)
 sai bench --record     # append a baseline entry to bench/history.jsonl
-sai bench --dataset longmemeval-s|longmemeval-m|locomo --input <PATH> [--json]
+sai bench --dataset longmemeval-s|longmemeval-m|locomo --input <PATH> [--limit N] [--json]
 sai bench --external-longmemeval <PATH> [--json]   # same as --dataset longmemeval-s
 ```
 
@@ -31,7 +31,10 @@ or MCP surface grows more than 3%; CI runs it on every push.
 `--dataset` runs the retrieval stack against a local JSON file; the datasets
 are not in the repo, so the path is always passed with `--input`.
 `--external-longmemeval <PATH>` still works as an alias for
-`--dataset longmemeval-s`.
+`--dataset longmemeval-s`. `--limit N` keeps the first N questions (or the
+first N conversations for LoCoMo), which is the practical way to try
+LongMemEval-M: its full file is 2.7 GB and each question indexes ~1.5M
+tokens.
 
 None of these record history, compare against a baseline or touch your
 database.
@@ -93,6 +96,46 @@ in-memory database per question, retrieval only (not question answering):
 | recall-all@5 | 0.756 |
 | query latency p50 | 4.83 ms |
 | query latency p95 | 6.23 ms |
+
+## Measured: LongMemEval-M (first 10 questions)
+
+The full file is 2.7 GB and one question indexes about 1.5M tokens, so this
+run was taken from the first ten questions extracted from the published
+`longmemeval_m` file:
+
+| Metric | Value |
+|---|---|
+| any-hit@5 | 1.000 |
+| recall-all@5 | 1.000 |
+| query latency p50 | 46.5 ms |
+| query latency p95 | 67.1 ms |
+| indexing p50 per question | 937 ms |
+| database after the last haystack | 29.2 MB |
+
+The ten questions are the easiest part of the file, so treat the quality as
+an upper bound until the whole set runs. Latency is honest: each question
+indexes ~5,000 turns, and search pays for ranking and snippet work over the
+matches (see "Where the time goes").
+
+## Measured: LoCoMo
+
+Run on 2026-12-01 against the published `locomo10.json` (10 conversations,
+1,536 questions with evidence plus 446 adversarial, 4 skipped for having no
+evidence), retrieval only, one in-memory database per conversation:
+
+| Category | N | any-hit@5 | recall-all@5 | any-hit@10 | recall-all@10 |
+|---|---|---|---|---|---|
+| all | 1,536 | 0.486 | 0.398 | 0.558 | 0.460 |
+| multi-hop | 282 | 0.333 | 0.035 | 0.408 | 0.071 |
+| temporal | 321 | 0.564 | 0.511 | 0.637 | 0.567 |
+| open-domain | 92 | 0.261 | 0.130 | 0.326 | 0.174 |
+| single-hop | 841 | 0.532 | 0.505 | 0.601 | 0.570 |
+| adversarial | 446 | 0.518 | 0.504 | 0.574 | 0.538 |
+
+Query latency p50 3.7 ms, p95 4.3 ms. Multi-hop questions name several
+pieces of evidence, so recall-all is naturally low when every memory is a
+single turn; the adversarial row is there for completeness and never joins
+the aggregate.
 
 ## Daily KPIs
 

@@ -253,3 +253,27 @@ fn dataset_and_input_must_come_together() {
     let message = String::from_utf8_lossy(&unknown.stderr).into_owned();
     assert!(message.contains("longmemeval-m"), "{message}");
 }
+
+#[test]
+fn limit_keeps_the_run_short() {
+    let sb = BenchSandbox::new("dataset-limit");
+    let fixture = sb.root.join("locomo.json");
+    fs::write(&fixture, LOCOMO_FIXTURE).expect("write");
+    let out = sb.sai(&[
+        "bench",
+        "--dataset",
+        "locomo",
+        "--input",
+        fixture.to_str().expect("path"),
+        "--limit",
+        "1",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["conversations"], 1);
+}

@@ -69,6 +69,12 @@ pub struct BenchArgs {
     pub dataset: Option<String>,
     #[arg(long, value_name = "PATH", help = "JSON file of the --dataset")]
     pub input: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Only the first N questions (LongMemEval) or conversations (LoCoMo)"
+    )]
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1322,7 +1328,7 @@ pub fn run(args: &BenchArgs) -> CliResult<ExitCode> {
         } else {
             cwd.join(input)
         };
-        return bench_external::run(dataset, &path, args.json);
+        return bench_external::run(dataset, &path, args.json, args.limit);
     }
     if args.input.is_some() {
         return Err(CliError::Usage(format!(
@@ -1336,7 +1342,12 @@ pub fn run(args: &BenchArgs) -> CliResult<ExitCode> {
         } else {
             cwd.join(external)
         };
-        return bench_external::run(bench_external::Dataset::LongMemEvalS, &path, args.json);
+        return bench_external::run(
+            bench_external::Dataset::LongMemEvalS,
+            &path,
+            args.json,
+            args.limit,
+        );
     }
     let root = find_root(&cwd);
     let fixtures_dir = match &args.fixtures {
@@ -1564,6 +1575,7 @@ mod tests {
             external_longmemeval: None,
             dataset: None,
             input: None,
+            limit: None,
         };
         assert_eq!(
             apply_history_and_compare(&no_hist, &report, &history).expect("no hist"),
@@ -1578,6 +1590,7 @@ mod tests {
             external_longmemeval: None,
             dataset: None,
             input: None,
+            limit: None,
         };
         assert_eq!(
             apply_history_and_compare(&record, &report, &history).expect("record"),

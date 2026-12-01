@@ -218,9 +218,15 @@ fn conversation_turns(conversation: &Value) -> Vec<Turn> {
     let mut turns = Vec::new();
     match conversation {
         Value::Object(object) => {
+            // The published file stores each session as a list of turns and
+            // keeps `session_N_date_time` next to it.
             let mut sessions: Vec<(&String, &Value)> = object
                 .iter()
-                .filter(|(key, value)| key.starts_with("session_") && value.is_object())
+                .filter(|(key, value)| {
+                    key.starts_with("session_")
+                        && !key.ends_with("_date_time")
+                        && (value.is_object() || value.is_array())
+                })
                 .collect();
             sessions.sort_by_key(|(key, _)| session_key(key));
             if sessions.is_empty() {
@@ -496,11 +502,14 @@ fn print_table(report: &LocomoReport) {
 }
 
 /// Runs the `LoCoMo` evaluation: one in-memory database per conversation.
-pub fn run(path: &Path, json: bool) -> CliResult<ExitCode> {
+pub fn run(path: &Path, json: bool, limit: Option<usize>) -> CliResult<ExitCode> {
     let content = fs::read_to_string(path).map_err(|err| {
         CliError::Usage(format!("cannot read LoCoMo file {}: {err}", path.display()))
     })?;
-    let conversations = parse_file(&content).map_err(CliError::Usage)?;
+    let mut conversations = parse_file(&content).map_err(CliError::Usage)?;
+    if let Some(limit) = limit {
+        conversations.truncate(limit.max(1));
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -553,6 +562,19 @@ mod tests {
         ]
       },
       {
+        "sample_id": "conv-3",
+        "conversation": {
+          "session_1_date_time": "4 May 2023",
+          "session_1": [
+            {"speaker": "Dora", "dia_id": "D1:1", "text": "I start the new job on Monday."}
+          ],
+          "session_2": [
+            {"speaker": "Eva", "dia_id": "D2:1", "text": "The new job is downtown."}
+          ]
+        },
+        "qa": []
+      },
+      {
         "sample_id": "conv-2",
         "conversation": [
           {"date_time": "2 May 2023", "turns": [
@@ -566,7 +588,7 @@ mod tests {
     #[test]
     fn parses_the_published_session_shape_and_keeps_dia_ids() {
         let conversations = parse_file(FIXTURE).expect("parse");
-        assert_eq!(conversations.len(), 2);
+        assert_eq!(conversations.len(), 3);
         let first = &conversations[0];
         assert_eq!(first.id, "conv-1");
         let ids: Vec<&str> = first.turns.iter().map(|t| t.dia_id.as_str()).collect();
@@ -578,12 +600,28 @@ mod tests {
         assert_eq!(first.questions[3].evidence.len(), 0);
     }
 
+    fn by_id<'a>(conversations: &'a [super::Conversation], id: &str) -> &'a super::Conversation {
+        conversations
+            .iter()
+            .find(|conversation| conversation.id == id)
+            .expect("conversation")
+    }
+
     #[test]
     fn parses_a_list_of_sessions_too() {
         let conversations = parse_file(FIXTURE).expect("parse");
-        let second = &conversations[1];
+        let second = by_id(&conversations, "conv-2");
         assert_eq!(second.turns.len(), 1);
         assert_eq!(second.turns[0].dia_id, "D1:1");
+    }
+
+    #[test]
+    fn published_sessions_are_lists_of_turns() {
+        let conversations = parse_file(FIXTURE).expect("parse");
+        let published = by_id(&conversations, "conv-3");
+        assert_eq!(published.turns.len(), 2);
+        assert_eq!(published.turns[0].dia_id, "D1:1");
+        assert_eq!(published.turns[1].dia_id, "D2:1");
     }
 
     #[test]

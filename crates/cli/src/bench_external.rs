@@ -73,11 +73,11 @@ impl Dataset {
 }
 
 /// Dispatches an external dataset run: no recording, no comparison.
-pub fn run(dataset: Dataset, path: &Path, json: bool) -> CliResult<ExitCode> {
+pub fn run(dataset: Dataset, path: &Path, json: bool, limit: Option<usize>) -> CliResult<ExitCode> {
     match dataset {
-        Dataset::LongMemEvalS => run_longmemeval(Dataset::LongMemEvalS, path, json),
-        Dataset::LongMemEvalM => run_longmemeval(Dataset::LongMemEvalM, path, json),
-        Dataset::Locomo => super::bench_locomo::run(path, json),
+        Dataset::LongMemEvalS => run_longmemeval(Dataset::LongMemEvalS, path, json, limit),
+        Dataset::LongMemEvalM => run_longmemeval(Dataset::LongMemEvalM, path, json, limit),
+        Dataset::Locomo => super::bench_locomo::run(path, json, limit),
     }
 }
 
@@ -388,7 +388,12 @@ fn print_table(report: &LongMemEvalReport, label: &str) {
 /// (hundreds of sessions, ~1.5M tokens per haystack) indexes into one file
 /// database reused across questions, so the run reports the size a haystack
 /// leaves on disk.
-fn run_longmemeval(dataset: Dataset, path: &Path, json: bool) -> CliResult<ExitCode> {
+fn run_longmemeval(
+    dataset: Dataset,
+    path: &Path,
+    json: bool,
+    limit: Option<usize>,
+) -> CliResult<ExitCode> {
     let content = fs::read_to_string(path).map_err(|err| {
         CliError::Usage(format!(
             "cannot read {} file {}: {err}",
@@ -396,7 +401,7 @@ fn run_longmemeval(dataset: Dataset, path: &Path, json: bool) -> CliResult<ExitC
             path.display()
         ))
     })?;
-    let items: Vec<LongMemEvalItem> = serde_json::from_str(&content).map_err(|err| {
+    let mut items: Vec<LongMemEvalItem> = serde_json::from_str(&content).map_err(|err| {
         CliError::Usage(format!(
             "invalid {} JSON in {}: {err}",
             dataset.name(),
@@ -409,6 +414,9 @@ fn run_longmemeval(dataset: Dataset, path: &Path, json: bool) -> CliResult<ExitC
             dataset.name(),
             path.display()
         )));
+    }
+    if let Some(limit) = limit {
+        items.truncate(limit.max(1));
     }
 
     let large = dataset == Dataset::LongMemEvalM;
