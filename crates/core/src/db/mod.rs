@@ -50,6 +50,22 @@ pub use memory_stale::StaleReport;
 
 /// Shared settings for file databases: WAL so the app, `sai` and the MCP read
 /// while one writes, and a capped WAL so it never grows without bound.
+/// A migration race with another process: the database was locked, or its
+/// version row was written between our check and our insert.
+fn retryable_migration(err: &sqlx::migrate::MigrateError) -> bool {
+    retryable_open(&err.to_string())
+}
+
+/// A race with another process holding the database's write lock.
+fn retryable_open(message: &str) -> bool {
+    message.contains("database is locked")
+        || message.contains("database table is locked")
+        || message.contains("UNIQUE constraint failed: _sqlx_migrations")
+        // The other process applied the same ALTER between our check and ours.
+        || message.contains("duplicate column name")
+        || message.contains("already exists")
+}
+
 fn file_options(options: SqliteConnectOptions) -> SqliteConnectOptions {
     options
         .create_if_missing(true)
@@ -128,14 +144,32 @@ impl Db {
                 CoreError::Validation(format!("cannot create {}: {e}", parent.display()))
             })?;
         }
-        let options = file_options(SqliteConnectOptions::new().filename(path));
-        let pool = SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await?;
-        let db = Self { pool };
-        db.migrate().await?;
-        Ok(db)
+        // Several agents can open a fresh database at the same time: setting
+        // WAL or migrating needs a write lock, and the losers must wait for
+        // the winner instead of dying.
+        let mut attempt = 0_u32;
+        loop {
+            let options = file_options(SqliteConnectOptions::new().filename(path));
+            let opened = async {
+                let pool = SqlitePoolOptions::new()
+                    .max_connections(5)
+                    .connect_with(options)
+                    .await?;
+                let db = Self { pool };
+                db.migrate().await?;
+                Ok::<Self, CoreError>(db)
+            }
+            .await;
+            match opened {
+                Ok(db) => return Ok(db),
+                Err(err) if attempt < 5 && retryable_open(&err.to_string()) => {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(u64::from(attempt) * 150))
+                        .await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     /// Opens an existing database without creating, migrating or writing it.
@@ -180,8 +214,22 @@ impl Db {
         // Migrations are additive, so unknown applied ones are safe to skip.
         let mut migrator = sqlx::migrate!("./migrations");
         migrator.set_ignore_missing(true);
-        migrator.run(&self.pool).await?;
-        Ok(())
+        // Agents open the same database at the same time (Claude, OpenCode,
+        // the app on a fresh machine). SQLite serialises the writes, so the
+        // loser of the race sees a busy database or a duplicate version:
+        // retry until the winner is done and the schema is in place.
+        let mut attempt = 0_u32;
+        loop {
+            match migrator.run(&self.pool).await {
+                Ok(()) => return Ok(()),
+                Err(err) if attempt < 5 && retryable_migration(&err) => {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(u64::from(attempt) * 100))
+                        .await;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
     }
 
     /// Resolves a full UUID or a unique hex suffix (the 8-digit short id
