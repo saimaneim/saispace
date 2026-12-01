@@ -23,7 +23,7 @@ sai setup <agent>
 `sai setup` backs up an existing config to `.bak` before changing it. `sai setup claude` installs memory hooks and `sai setup opencode` installs the plugin; neither registers the MCP server. For those two, also run:
 
 ```sh
-claude mcp add saispace -- saispace-mcp      # Claude Code
+claude mcp add --scope user saispace -- saispace-mcp      # Claude Code
 sai setup manual                             # OpenCode: prints the MCP entry to paste into its config
 ```
 

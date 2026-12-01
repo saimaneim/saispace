@@ -209,3 +209,36 @@ async fn credentials_never_become_triggers() {
     let triggers = db.memory_triggers(fix.id).await.expect("triggers");
     assert_eq!(triggers.len(), 0, "{triggers:?}");
 }
+
+#[tokio::test]
+async fn reimport_keeps_triggers_edited_by_hand() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = write_session(
+        dir.path(),
+        &[
+            r#"{"type":"user","cwd":"/nonexistent/work/epsilon","timestamp":"2026-11-24T10:00:00.000Z","message":{"role":"user","content":"hello there"}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"deploy now"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"deploy refused: stale lockfile detected"}]}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"deploy again"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}}"#,
+        ],
+    );
+    let db = Db::open(&dir.path().join("s.db")).await.expect("db");
+    let options = ClaudeCodeImportOptions::default();
+    db.import_claude_code(&root, &options).await.expect("first");
+    let memories = db
+        .recent_memories(MemoryScope::All, 10)
+        .await
+        .expect("memories");
+    let fix = memories
+        .iter()
+        .find(|m| m.kind == MemoryKind::Bugfix)
+        .expect("bugfix");
+    db.set_memory_triggers(fix.id, &["lockfile mismatch detected"])
+        .await
+        .expect("edit triggers");
+
+    db.import_claude_code(&root, &options).await.expect("again");
+    let triggers = db.memory_triggers(fix.id).await.expect("triggers");
+    assert_eq!(triggers, ["lockfile mismatch detected"]);
+}

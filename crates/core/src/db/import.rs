@@ -446,6 +446,33 @@ impl Db {
         }
     }
 
+    /// For an unchanged memory: installs triggers only when it has none, so
+    /// a list edited by hand after the first import is never replaced.
+    async fn install_missing_triggers(
+        &self,
+        memory_id: Uuid,
+        candidate: &Candidate,
+        vault_names: &[String],
+        report: &mut ImportReport,
+    ) {
+        let has_triggers = !self
+            .memory_triggers(memory_id)
+            .await
+            .unwrap_or_default()
+            .is_empty();
+        if candidate.triggers.is_empty() || has_triggers {
+            return;
+        }
+        self.install_triggers(
+            memory_id,
+            &candidate.triggers,
+            &candidate.source,
+            vault_names,
+            report,
+        )
+        .await;
+    }
+
     #[allow(clippy::too_many_lines)] // one linear pipeline: normalize, dedupe, compare, store
     async fn import_candidate(
         &self,
@@ -501,14 +528,8 @@ impl Db {
             {
                 // A previous run may have stored the memory but not its triggers.
                 if !report.dry_run {
-                    self.install_triggers(
-                        existing.id,
-                        &candidate.triggers,
-                        &candidate.source,
-                        vault_names,
-                        report,
-                    )
-                    .await;
+                    self.install_missing_triggers(existing.id, &candidate, vault_names, report)
+                        .await;
                 }
                 report.omitted += 1;
                 return Ok(());
