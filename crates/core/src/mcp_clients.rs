@@ -264,8 +264,8 @@ impl McpClient {
                 let root = serde_json::from_str::<serde_json::Value>(&text)
                     .or_else(|_| serde_json::from_str(&strip_jsonc(&text)));
                 root.is_ok_and(|root| {
-                    self.servers_key()
-                        .split('.')
+                    self.servers_path()
+                        .iter()
                         .try_fold(&root, |value, part| value.get(part))
                         .is_some_and(|servers| servers.get(SERVER_NAME).is_some())
                 })
@@ -332,10 +332,16 @@ pub fn yaml_map_has_server(text: &str, name: &str) -> bool {
     text.lines().any(|line| {
         if line.starts_with("mcp_servers:") {
             inside = true;
-        } else if inside && !line.starts_with(' ') && !line.trim().is_empty() {
+            return false;
+        }
+        if inside && !line.trim().is_empty() && !line.starts_with(' ') {
             inside = false;
         }
+        // Only a direct child of the mapping, not a nested key that happens
+        // to carry the same name (`other.env.saispace`).
         inside
+            && line.starts_with("  ")
+            && !line.starts_with("   ")
             && line
                 .trim_start()
                 .strip_prefix(name)
@@ -432,6 +438,55 @@ mod tests {
                 client.agent_name()
             );
         }
+    }
+
+    #[test]
+    fn wiring_checks_match_where_setup_writes() {
+        let overrides = [
+            "HERMES_HOME",
+            "OPENCLAW_CONFIG_PATH",
+            "OPENCLAW_HOME",
+            "DSH_HOME",
+            "XDG_CONFIG_HOME",
+            "APPDATA",
+        ];
+        if overrides.iter().any(|var| std::env::var_os(var).is_some()) {
+            return;
+        }
+        let home = tempfile::tempdir().expect("tempdir");
+        let write = |relative: &str, body: &str| {
+            let path = home.path().join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(path, body).expect("write");
+        };
+        write(
+            ".config/amp/settings.json",
+            r#"{"amp.mcpServers": {"saispace": {"command": "saispace-mcp"}}}"#,
+        );
+        assert!(McpClient::Amp.is_wired(home.path()), "amp literal key");
+        write(
+            ".openclaw/openclaw.json",
+            r#"{"mcp": {"servers": {"saispace": {"command": "saispace-mcp"}}}}"#,
+        );
+        assert!(McpClient::Openclaw.is_wired(home.path()), "nested key");
+        write(
+            ".hermes/config.yaml",
+            "mcp_servers:\n  saispace:\n    command: saispace-mcp\n",
+        );
+        assert!(McpClient::Hermes.is_wired(home.path()), "yaml map");
+        write(
+            ".dsh/cordis.patch.yml",
+            "- insert:\n    - id: mcp-saispace\n      name: x\n      config:\n        serverName: saispace\n",
+        );
+        assert!(
+            McpClient::DeepseekHarness.is_wired(home.path()),
+            "patch row"
+        );
+        write(
+            ".grok/config.toml",
+            "[mcp_servers.saispace]\ncommand = \"saispace-mcp\"\n",
+        );
+        assert!(McpClient::Grok.is_wired(home.path()), "toml table");
     }
 
     #[test]

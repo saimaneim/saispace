@@ -53,40 +53,101 @@ fn toml_block(client: Client, command: &str) -> String {
 /// Hermes blocks are marked so an uninstall removes exactly what it added.
 const HERMES_MARK: &str = "# saispace-mcp: added by `sai setup hermes`";
 
+/// A YAML scalar that survives spaces, `#` and quotes in a path.
+fn yaml_scalar(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
 fn hermes_block(client: Client, command: &str) -> String {
     format!(
-        "{HERMES_MARK}\nmcp_servers:\n  {SERVER}:\n    command: {command}\n    args: []\n    env:\n      SAISPACE_AGENT_NAME: {}\n",
+        "{HERMES_MARK}\nmcp_servers:\n  {SERVER}:\n    command: {}\n    args: []\n    env:\n      SAISPACE_AGENT_NAME: {}\n",
+        yaml_scalar(command),
         client.agent_name()
     )
 }
 
 fn dsh_block(client: Client, command: &str) -> String {
     format!(
-        "- insert:\n    - id: mcp-{SERVER}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: {SERVER}\n        transport: stdio\n        command: {command}\n        args: []\n        env:\n          SAISPACE_AGENT_NAME: {}\n",
+        "- insert:\n    - id: mcp-{SERVER}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: {SERVER}\n        transport: stdio\n        command: {}\n        args: []\n        env:\n          SAISPACE_AGENT_NAME: {}\n",
+        yaml_scalar(command),
         client.agent_name()
     )
 }
 
-/// `text` without the `DeepSeek Harness` insert row for saispace.
+/// `text` without the `DeepSeek Harness` row for saispace, keeping every
+/// sibling plugin in the same `insert` and every later patch operation.
 fn without_dsh_block(text: &str) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let Some(row) = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("- id: mcp-saispace"))
+    else {
+        return text.to_string();
+    };
+    let indent = lines[row].len() - lines[row].trim_start().len();
+    let mut end = row + 1;
+    while end < lines.len() {
+        let line = lines[end];
+        let line_indent = line.len() - line.trim_start().len();
+        if !line.trim().is_empty() && line_indent <= indent {
+            break;
+        }
+        end += 1;
+    }
     let mut out = String::new();
-    let mut skipping = false;
-    for line in text.split_inclusive('\n') {
-        if line.starts_with("- insert:") {
-            skipping = false;
-        }
-        if !skipping && line.contains("id: mcp-saispace") {
-            if let Some(start) = out.rfind("- insert:") {
-                out.truncate(start);
-            }
-            skipping = true;
-            continue;
-        }
-        if !skipping {
-            out.push_str(line);
+    out.push_str(&lines[..row].concat());
+    out.push_str(&lines[end..].concat());
+    // An `insert` left without rows is not valid any more: drop its header.
+    let header = out.rfind("- insert:\n");
+    if let Some(header) = header {
+        let after = &out[header + "- insert:\n".len()..];
+        if !after.starts_with("    - ") {
+            out = format!("{}{}", &out[..header], after);
         }
     }
     out
+}
+
+/// A config file as text: only a missing file counts as empty.
+fn read_text(path: &Path) -> CliResult<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn has_top_level_mcp_servers(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_end();
+        line == "mcp_servers:" || line == "\"mcp_servers\":" || line == "'mcp_servers':"
+    })
+}
+
+/// `text` without the Hermes block saispace added, keeping whatever came after.
+fn without_hermes_block(text: &str) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let Some(mark) = lines.iter().position(|line| line.starts_with(HERMES_MARK)) else {
+        return text.to_string();
+    };
+    let mut end = mark + 1;
+    // The block opens with the `mcp_servers:` header, then indented rows.
+    if end < lines.len() && lines[end].trim_end() == "mcp_servers:" {
+        end += 1;
+    }
+    while end < lines.len() {
+        let line = lines[end];
+        if line.trim().is_empty() {
+            end += 1;
+            continue;
+        }
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        if !indented {
+            break;
+        }
+        end += 1;
+    }
+    format!("{}{}", lines[..mark].concat(), lines[end..].concat())
 }
 
 /// The `servers` object for `key`, creating the parent objects it needs.
@@ -193,40 +254,38 @@ pub(crate) fn plan_install(client: Client, path: &Path, command: &str) -> CliRes
             ])
         }
         ConfigFormat::YamlMap => {
-            let current = fs::read_to_string(path).unwrap_or_default();
-            if current.lines().any(|line| line.starts_with("mcp_servers:")) {
-                if saispace_core::mcp_clients::yaml_map_has_server(&current, SERVER) {
-                    return Ok(Vec::new());
-                }
+            let current = read_text(path)?;
+            let block = hermes_block(client, command);
+            if has_top_level_mcp_servers(&current) && !current.contains(HERMES_MARK) {
                 return Err(CliError::Usage(format!(
                     "{} already has a top-level `mcp_servers:` block: add this under it by hand\n{}",
                     path.display(),
-                    hermes_block(client, command)
-                        .lines()
-                        .skip(1)
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                    block.lines().skip(2).collect::<Vec<_>>().join("\n")
                 )));
             }
-            let mut next = current.trim_end().to_string();
+            let mut next = without_hermes_block(&current).trim_end().to_string();
             if !next.is_empty() {
                 next.push('\n');
             }
-            next.push_str(&hermes_block(client, command));
+            next.push_str(&block);
+            if next == current {
+                return Ok(Vec::new());
+            }
             Ok(vec![
                 Step::write(path, next, format!("adds mcp_servers.{SERVER}")).with_backup_of(path),
             ])
         }
         ConfigFormat::YamlPatch => {
-            let current = fs::read_to_string(path).unwrap_or_default();
-            if current.contains("id: mcp-saispace") {
-                return Ok(Vec::new());
-            }
-            let mut next = current.trim_end().to_string();
+            let current = read_text(path)?;
+            let block = dsh_block(client, command);
+            let mut next = without_dsh_block(&current).trim_end().to_string();
             if !next.is_empty() {
                 next.push('\n');
             }
-            next.push_str(&dsh_block(client, command));
+            next.push_str(&block);
+            if next == current {
+                return Ok(Vec::new());
+            }
             Ok(vec![
                 Step::write(path, next, "adds the saispace MCP client row").with_backup_of(path),
             ])
@@ -281,13 +340,9 @@ pub(crate) fn plan_uninstall(client: Client, path: &Path) -> CliResult<Vec<Step>
         }
         ConfigFormat::YamlMap => {
             let current = fs::read_to_string(path)?;
-            let start = current.find(HERMES_MARK);
-            let Some(start) = start else {
+            let next = without_hermes_block(&current);
+            if next == current {
                 return Ok(Vec::new());
-            };
-            let mut next = current[..start].trim_end().to_string();
-            if !next.is_empty() {
-                next.push('\n');
             }
             Ok(vec![
                 Step::write(path, next, format!("removes mcp_servers.{SERVER}"))
@@ -479,6 +534,63 @@ mod tests {
         let text = fs::read_to_string(&dsh).expect("read");
         assert!(!text.contains("mcp-saispace"), "{text}");
         assert!(text.contains("id: otre"), "{text}");
+    }
+
+    #[test]
+    fn yaml_blocks_refresh_and_keep_siblings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hermes = dir.path().join("config.yaml");
+        fs::write(&hermes, "theme: dark\n").expect("seed");
+        install(Client::Hermes, &hermes, "/old/saispace-mcp").expect("install");
+        install(Client::Hermes, &hermes, "/new/saispace-mcp").expect("reinstall");
+        let text = fs::read_to_string(&hermes).expect("read");
+        assert_eq!(text.matches("mcp_servers:").count(), 1, "{text}");
+        assert!(text.contains("/new/saispace-mcp"), "{text}");
+        assert!(!text.contains("/old/saispace-mcp"), "{text}");
+        // Something added after the block survives an uninstall.
+        fs::write(&hermes, format!("{text}model: hermes-4\n")).expect("append");
+        uninstall(Client::Hermes, &hermes).expect("uninstall");
+        let text = fs::read_to_string(&hermes).expect("read");
+        assert!(!text.contains("mcp_servers"), "{text}");
+        assert!(text.contains("model: hermes-4"), "{text}");
+        assert!(text.contains("theme: dark"), "{text}");
+
+        let dsh = dir.path().join("cordis.patch.yml");
+        fs::write(
+            &dsh,
+            "- insert:\n    - id: mcp-otro\n      name: otro\n    - id: mcp-saispace\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        command: old\n",
+        )
+        .expect("seed");
+        install(Client::DeepseekHarness, &dsh, "/new/saispace-mcp").expect("install");
+        let text = fs::read_to_string(&dsh).expect("read");
+        assert!(text.contains("id: mcp-otro"), "sibling kept: {text}");
+        assert!(text.contains("/new/saispace-mcp"), "{text}");
+        assert_eq!(text.matches("mcp-saispace").count(), 1, "{text}");
+        uninstall(Client::DeepseekHarness, &dsh).expect("uninstall");
+        let text = fs::read_to_string(&dsh).expect("read");
+        assert!(!text.contains("mcp-saispace"), "{text}");
+        assert!(text.contains("id: mcp-otro"), "{text}");
+    }
+
+    #[test]
+    fn yaml_command_paths_with_spaces_and_hashes_survive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hermes = dir.path().join("config.yaml");
+        install(Client::Hermes, &hermes, "/home/me/My # Tools/saispace-mcp").expect("install");
+        let text = fs::read_to_string(&hermes).expect("read");
+        assert!(
+            text.contains("'/home/me/My # Tools/saispace-mcp'"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_quoted_mcp_servers_key_still_counts_as_existing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hermes = dir.path().join("config.yaml");
+        fs::write(&hermes, "\"mcp_servers\":\n  otro:\n    command: x\n").expect("seed");
+        let err = install(Client::Hermes, &hermes, "saispace-mcp").expect_err("refuses");
+        assert!(err.to_string().contains("mcp_servers"), "{err}");
     }
 
     #[test]
