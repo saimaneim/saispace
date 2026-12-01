@@ -3,40 +3,53 @@ use std::path::{Path, PathBuf};
 
 /// # Errors
 ///
-/// Returns an error if `HOME` is not set and no explicit path is configured.
+/// Returns an error if no explicit path is configured and the platform's data
+/// folder cannot be resolved (no `APPDATA` on Windows, no `HOME` elsewhere).
 pub fn default_db_path() -> CoreResult<PathBuf> {
     if let Some(value) = std::env::var_os("SAISPACE_DB_PATH").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(value));
     }
-    let home = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| CoreError::Validation("HOME is not set".to_string()))?;
-    Ok(data_dir(&home).join("saispace.db"))
+    Ok(data_dir()?.join("saispace.db"))
 }
 
 /// saispace's data folder for this platform. A database written by an older
 /// build at `~/.local/share/saispace` keeps being used, so an upgrade never
 /// starts from an empty one.
-fn data_dir(home: &Path) -> PathBuf {
-    let legacy = home.join(".local/share/saispace");
-    let dir = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/saispace")
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA")
+fn data_dir() -> CoreResult<PathBuf> {
+    let home = || {
+        std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
-            .map_or_else(|| home.join("AppData/Roaming"), PathBuf::from)
-            .join("saispace")
+            .map(PathBuf::from)
+            .ok_or_else(|| CoreError::Validation("HOME is not set".to_string()))
+    };
+    let dir = if cfg!(windows) {
+        match env_dir("APPDATA") {
+            Some(appdata) => appdata.join("saispace"),
+            None => home()?.join("AppData/Roaming/saispace"),
+        }
+    } else if cfg!(target_os = "macos") {
+        home()?.join("Library/Application Support/saispace")
     } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map_or_else(|| home.join(".local/share"), PathBuf::from)
+        env_dir("XDG_DATA_HOME")
+            .map_or_else(|| home().map(|h| h.join(".local/share")), Ok)?
             .join("saispace")
     };
-    if !dir.exists() && legacy.join("saispace.db").exists() {
-        return legacy;
+    // A database from the old layout wins over an empty new folder.
+    if !dir.join("saispace.db").exists()
+        && let Ok(home) = home()
+    {
+        let legacy = home.join(".local/share/saispace");
+        if legacy.join("saispace.db").exists() {
+            return Ok(legacy);
+        }
     }
-    dir
+    Ok(dir)
+}
+
+fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 #[must_use]
