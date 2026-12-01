@@ -24,6 +24,14 @@ still come back after a tool error or a repeated failure. Antigravity's
 `PostToolUse` only accepts an empty object, so `sai setup antigravity-hooks`
 injects the index at session start and nothing after a tool.
 
+## Versioning
+
+Merging or replacing a memory never deletes it: the old row keeps its content
+and points at the memory that replaced it (`superseded_by` + `superseded_at`),
+so it leaves search and the session context but stays readable with
+`sai memory get` and `sai memory search --include-superseded`. Only
+`sai memory purge` removes a row.
+
 ## Memory kinds
 
 `decision`, `architecture`, `bugfix`, `pattern`, `config`, `discovery`,

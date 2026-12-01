@@ -34,6 +34,8 @@ pub struct SaveMemoryParams {
     pub expires_at: Option<String>,
     /// Not exported by `sai sync`.
     pub personal: Option<bool>,
+    /// Id of the memory this replaces (kept for audit, leaves search).
+    pub supersedes: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -385,18 +387,22 @@ impl SaiSpaceServer {
             Ok(at) => at,
             Err(err) => return format_error(&err),
         };
-        let mut saved = match self
-            .db
-            .save_memory(SaveMemoryInput {
-                project_id,
-                project_name: None,
-                kind,
-                title: params.title,
-                content: params.content,
-                topic_key: params.topic_key,
-            })
-            .await
-        {
+        let input = SaveMemoryInput {
+            project_id,
+            project_name: None,
+            kind,
+            title: params.title,
+            content: params.content,
+            topic_key: params.topic_key,
+        };
+        let saved = match params.supersedes.as_deref() {
+            Some(raw) => match self.db.resolve_memory_id(raw).await {
+                Ok(old) => self.db.save_memory_superseding(input, old).await,
+                Err(err) => return format_error(&err),
+            },
+            None => self.db.save_memory(input).await,
+        };
+        let mut saved = match saved {
             Ok(memory) => memory,
             Err(err) => return format_error(&err),
         };

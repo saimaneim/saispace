@@ -177,6 +177,7 @@ const METRIC_LABELS: &[(&str, &str)] = &[
     ),
     ("dupes_precision", "Duplicate precision"),
     ("dupes_recall", "Duplicate recall"),
+    ("versioning_clean", "Superseded memories excluded"),
     ("secret_scrub_precision", "Secret scrub precision"),
     ("secret_scrub_recall", "Secret scrub recall"),
     ("index_bytes", "Index size"),
@@ -833,6 +834,57 @@ async fn measure_scaled_latencies(fixtures: &Fixtures) -> CliResult<(f64, f64, f
     ))
 }
 
+/// A replaced memory must leave search, context and listings, and stay
+/// reachable with `--include-superseded`. Deterministic, no fixtures needed.
+async fn score_versioning() -> CliResult<f64> {
+    let (db, project_id) = setup_bench_db("versioning", "/bench/versioning").await?;
+    let save = |title: &str, topic: &str| SaveMemoryInput {
+        project_id: Some(project_id),
+        project_name: None,
+        kind: MemoryKind::Decision,
+        title: title.to_string(),
+        content: "Deploy from the release branch.".to_string(),
+        topic_key: Some(topic.to_string()),
+    };
+    let old = db
+        .save_memory(save("Deploy pipeline v1", "deploy/pipeline"))
+        .await?;
+    db.set_memory_triggers(old.id, &["release branch missing"])
+        .await?;
+    let new = db
+        .save_memory_superseding(save("Deploy pipeline v2", "deploy/current"), old.id)
+        .await?;
+
+    let visible = db
+        .search_scoped(
+            "deploy pipeline",
+            MemoryScope::Project(project_id),
+            Some(10),
+        )
+        .await?;
+    let visible_ids: Vec<Uuid> = visible.iter().map(|h| h.id).collect();
+    let audit = db
+        .search_scoped_with(
+            "deploy pipeline",
+            MemoryScope::Project(project_id),
+            Some(10),
+            true,
+        )
+        .await?;
+    let audit_ids: Vec<Uuid> = audit.iter().map(|h| h.id).collect();
+    let recent = db
+        .recent_memories(MemoryScope::Project(project_id), 10)
+        .await?;
+    let triggers = db.memory_triggers(new.id).await?;
+
+    let clean = visible_ids == [new.id]
+        && audit_ids.contains(&old.id)
+        && audit_ids.contains(&new.id)
+        && !recent.iter().any(|m| m.id == old.id)
+        && triggers == ["release branch missing"];
+    Ok(if clean { 1.0 } else { 0.0 })
+}
+
 async fn evaluate_all(fixtures: &Fixtures, root: &Path) -> CliResult<BenchReport> {
     let (corr_p, corr_r, corr_f1) = score_corrections(&fixtures.corrections);
     let stop_acc = score_stop_hook(&fixtures.transcripts);
@@ -842,6 +894,7 @@ async fn evaluate_all(fixtures: &Fixtures, root: &Path) -> CliResult<BenchReport
     let (recall_at_5, mean_reciprocal_rank, top1_accuracy) =
         score_search(&db, project_id, &fixtures.queries, &id_to_key).await?;
     let (dupes_p, dupes_r) = score_dupes(&db, project_id, &fixtures.dupes, &id_to_key).await?;
+    let versioning_clean = score_versioning().await?;
     let (index_bytes, index_tokens_est) = measure_index_size(&db, project_id).await?;
     let (ctx_ms, search_ms, save_ms) = measure_scaled_latencies(fixtures).await?;
 
@@ -882,6 +935,10 @@ async fn evaluate_all(fixtures: &Fixtures, root: &Path) -> CliResult<BenchReport
     );
     metrics.insert("dupes_precision".to_string(), ratio_metric(dupes_p));
     metrics.insert("dupes_recall".to_string(), ratio_metric(dupes_r));
+    metrics.insert(
+        "versioning_clean".to_string(),
+        ratio_metric(versioning_clean),
+    );
     metrics.insert("index_bytes".to_string(), size_metric(index_bytes, "bytes"));
     metrics.insert(
         "index_tokens_est".to_string(),

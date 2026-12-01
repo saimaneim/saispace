@@ -46,6 +46,11 @@ pub enum MemoryCommand {
         until: Option<String>,
         #[arg(help = "Personal note: never shared by `sai sync export`", long)]
         personal: bool,
+        #[arg(
+            help = "Memory this one replaces: it stays for audit but leaves search and context",
+            long
+        )]
+        supersedes: Option<String>,
     },
     #[command(about = "List recent project and global memories")]
     List {
@@ -58,6 +63,8 @@ pub enum MemoryCommand {
         all: bool,
         #[arg(help = "Maximum memories to show", long, default_value_t = 50)]
         limit: i64,
+        #[arg(help = "Include memories replaced by a newer one", long)]
+        include_superseded: bool,
         #[arg(help = "JSON output", long)]
         json: bool,
     },
@@ -108,6 +115,8 @@ pub enum MemoryCommand {
         all: bool,
         #[arg(help = "Maximum results", long, default_value_t = 10)]
         limit: i64,
+        #[arg(help = "Include memories replaced by a newer one", long)]
+        include_superseded: bool,
         #[arg(help = "JSON output", long)]
         json: bool,
     },
@@ -430,18 +439,29 @@ pub fn run(cmd: MemoryCommand) -> CliResult<()> {
     runtime()?.block_on(run_async(cmd))
 }
 
-async fn save(
-    db: &Db,
+struct SaveRequest {
     title: String,
     content: String,
-    kind: &str,
+    kind: String,
     topic: Option<String>,
     global: bool,
-    triggers: &[String],
-) -> CliResult<Uuid> {
+    triggers: Vec<String>,
+    supersedes: Option<Uuid>,
+}
+
+async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
+    let SaveRequest {
+        title,
+        content,
+        kind,
+        topic,
+        global,
+        triggers,
+        supersedes,
+    } = request;
     // Validate before saving, so a bad trigger never leaves a half-saved memory.
-    saispace_core::recall::normalize_triggers(triggers).map_err(CliError::Usage)?;
-    let kind = MemoryKind::parse(kind)
+    saispace_core::recall::normalize_triggers(&triggers).map_err(CliError::Usage)?;
+    let kind = MemoryKind::parse(&kind)
         .ok_or_else(|| CliError::Usage(format!("unknown memory kind '{kind}'")))?;
     let content = if content == "-" {
         std::io::read_to_string(std::io::stdin())?
@@ -484,8 +504,15 @@ async fn save(
     })
     .await?;
     print_memory_line(&saved);
+    // Replacing a topic updates that row, so only a different id is archived.
+    if let Some(old) = supersedes
+        && old != saved.id
+    {
+        db.supersede_memory(old, saved.id).await?;
+        crate::out!("replaced {} (kept for audit)", short_id(old));
+    }
     if !triggers.is_empty() {
-        let set = db.set_memory_triggers(saved.id, triggers).await?;
+        let set = db.set_memory_triggers(saved.id, &triggers).await?;
         crate::out!("triggers: {}", set.join(" · "));
     }
     let linked: Vec<String> = db
@@ -521,7 +548,14 @@ async fn save(
     Ok(saved.id)
 }
 
-async fn list(db: &Db, kind: Option<String>, all: bool, limit: i64, json: bool) -> CliResult<()> {
+async fn list(
+    db: &Db,
+    kind: Option<String>,
+    all: bool,
+    limit: i64,
+    include_superseded: bool,
+    json: bool,
+) -> CliResult<()> {
     let target_kind = match kind.as_deref() {
         Some(raw) => Some(
             MemoryKind::parse(raw)
@@ -536,7 +570,9 @@ async fn list(db: &Db, kind: Option<String>, all: bool, limit: i64, json: bool) 
         MemoryScope::for_project(project.as_ref().map(|p| p.id))
     };
     let fetch_limit = if target_kind.is_some() { 200 } else { limit };
-    let mut memories = db.recent_memories(scope, fetch_limit).await?;
+    let mut memories = db
+        .recent_memories_with(scope, fetch_limit, include_superseded)
+        .await?;
     if let Some(target) = target_kind {
         memories.retain(|m| m.kind == target);
         let max = usize::try_from(limit.max(0)).unwrap_or(0);
@@ -581,13 +617,22 @@ async fn touch_memories_or_warn(db: &Db, ids: &[Uuid]) {
     }
 }
 
-async fn search(db: &Db, query: &str, all: bool, limit: i64, json: bool) -> CliResult<()> {
+async fn search(
+    db: &Db,
+    query: &str,
+    all: bool,
+    limit: i64,
+    include_superseded: bool,
+    json: bool,
+) -> CliResult<()> {
     let scope = if all {
         MemoryScope::All
     } else {
         MemoryScope::for_project(current_project(db, false).await?.map(|p| p.id))
     };
-    let hits = db.search_scoped(query, scope, Some(limit)).await?;
+    let hits = db
+        .search_scoped_with(query, scope, Some(limit), include_superseded)
+        .await?;
     let memory_ids: Vec<Uuid> = hits
         .iter()
         .filter(|h| h.kind == SearchKind::Memory)
@@ -1270,12 +1315,29 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             triggers,
             until,
             personal,
+            supersedes,
         } => {
             // Parse first so a bad date never leaves a half-saved memory.
             if let Some(raw) = &until {
                 saispace_core::db::memory_expiry::parse_until(raw, chrono::Utc::now())?;
             }
-            let id = save(&db, title, content, &kind, topic, global, &triggers).await?;
+            let supersedes = match supersedes {
+                Some(raw) => Some(db.resolve_memory_id(&raw).await?),
+                None => None,
+            };
+            let id = save(
+                &db,
+                SaveRequest {
+                    title,
+                    content,
+                    kind,
+                    topic,
+                    global,
+                    triggers,
+                    supersedes,
+                },
+            )
+            .await?;
             // Saving again on a topic without --until makes the fact durable.
             set_until(&db, id, until.as_deref()).await?;
             if personal {
@@ -1286,8 +1348,9 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             kind,
             all,
             limit,
+            include_superseded,
             json,
-        } => list(&db, kind, all, limit, json).await?,
+        } => list(&db, kind, all, limit, include_superseded, json).await?,
         MemoryCommand::Edit {
             id,
             title,
@@ -1339,8 +1402,9 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             query,
             all,
             limit,
+            include_superseded,
             json,
-        } => search(&db, &query, all, limit, json).await?,
+        } => search(&db, &query, all, limit, include_superseded, json).await?,
         MemoryCommand::Context {
             limit,
             json,

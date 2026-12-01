@@ -19,6 +19,7 @@ sai memory save --kind decision --topic architecture/storage \
 90f0ad12  2026-11-25  [Decision] SQLite as single store  (saispace)
 
 sai memory search "sqlite"      # id, kind, title
+sai memory search "sqlite" --include-superseded   # audit replaced versions too
 sai memory get 90f0ad12         # short id (last 8 hex digits) or full id; shows links
 sai memory context              # memory index for the current project
 sai memory connect 90f0ad12 1ae0c0f3 --relation depends_on
@@ -31,6 +32,28 @@ sai memory save --personal …    # personal note: never exported
 Saving again with the same `--topic` updates the memory instead of creating a
 duplicate. Mentioning another memory's id or `topic_key` in the content creates
 a link, and only the latest 3 session summaries per project remain active.
+
+### Versioning
+
+```sh
+sai memory save --title "Deploy from staging" --content - \
+    --topic deploy/staging --supersedes 90f0ad12
+```
+
+`--supersedes` keeps the old memory and marks it replaced (its date included):
+it leaves search, context and listings but stays retrievable with
+`--include-superseded` and `sai memory get`, so the history is auditable.
+Triggers move to the replacement when it has none, so a lesson keeps firing.
+A memory can only be replaced once, and both sides must share project and
+visibility.
+
+### Ranking
+
+Results combine FTS5 relevance with a soft recency factor (relevance halves
+every 90 days without use, with a floor of 0.75, so age decides ties but never
+buries a good memory). Pinned memories, preferences and host lessons
+(`env:<host>`) are exempt. At most two memories of one topic take the visible
+top-K; the rest follow after other topics, so one subject cannot fill the list.
 
 The session context is capped at 8,000 bytes (`--max-bytes` or
 `SAISPACE_CONTEXT_BYTES`), filled in order: preferences, host lessons,

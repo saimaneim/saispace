@@ -38,6 +38,7 @@ fn memory(title: &str, content: &str) -> Memory {
         last_used_at: None,
         use_count: 0,
         superseded_by: None,
+        superseded_at: None,
         scope: Visibility::Project,
     }
 }

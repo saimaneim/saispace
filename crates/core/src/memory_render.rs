@@ -311,10 +311,15 @@ pub fn render_memory(m: &Memory, links: &[MemoryLink]) -> String {
         m.topic_key
             .as_deref()
             .map_or_else(String::new, |t| format!(" · topic {t}")),
-        m.superseded_by.map_or_else(String::new, |by| format!(
-            " · archived: merged into {}",
-            short_id(by)
-        )),
+        m.superseded_by
+            .map_or_else(String::new, |by| match m.superseded_at {
+                Some(at) => format!(
+                    " · archived: replaced by {} on {}",
+                    short_id(by),
+                    at.format("%Y-%m-%d")
+                ),
+                None => format!(" · archived: replaced by {}", short_id(by)),
+            }),
         m.content.trim()
     );
     if !links.is_empty() {
@@ -417,6 +422,7 @@ mod tests {
                 last_used_at: None,
                 use_count: 0,
                 superseded_by: None,
+                superseded_at: None,
                 scope: Visibility::Project,
             });
         }
@@ -477,6 +483,7 @@ mod tests {
             last_used_at: None,
             use_count: 0,
             superseded_by: None,
+            superseded_at: None,
             scope: Visibility::Project,
         }
     }
@@ -519,6 +526,7 @@ mod tests {
         let survivor = memory("Superviviente", "x");
         let mut archived = memory("Vieja", "y");
         archived.superseded_by = Some(survivor.id);
+        archived.superseded_at = Some(Utc::now());
         let links = vec![MemoryLink {
             id: survivor.id,
             title: survivor.title.clone(),
@@ -528,7 +536,10 @@ mod tests {
             archived: false,
         }];
         let rendered = render_memory(&archived, &links);
-        assert!(rendered.contains(&format!("archived: merged into {}", short_id(survivor.id))));
+        assert!(
+            rendered.contains(&format!("archived: replaced by {}", short_id(survivor.id))),
+            "{rendered}"
+        );
         assert!(rendered.contains(&format!(
             "- absorbed by Superviviente [{}]",
             short_id(survivor.id)

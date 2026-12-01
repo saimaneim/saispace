@@ -1659,3 +1659,90 @@ fn demo_runs_on_a_throwaway_database() {
         "the demo must not create or touch the real database"
     );
 }
+
+#[test]
+fn supersedes_archives_the_old_memory_and_keeps_it_searchable() {
+    let sb = Sandbox::new("supersedes");
+    let repo = sb.repo();
+    let first = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Deploy pipeline v1",
+            "--content",
+            "Deploy from the main branch.",
+            "--kind",
+            "decision",
+            "--topic",
+            "deploy/pipeline",
+        ],
+    );
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let old = short(stdout(&first).split_whitespace().next().expect("id"));
+
+    let second = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Deploy pipeline v2",
+            "--content",
+            "Deploy from the staging branch.",
+            "--kind",
+            "decision",
+            "--topic",
+            "deploy/staging",
+            "--supersedes",
+            &old,
+        ],
+    );
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+
+    let visible = stdout(&sb.sai(&repo, &["memory", "search", "deploy"]));
+    assert!(visible.contains("Deploy pipeline v2"), "{visible}");
+    assert!(!visible.contains("Deploy pipeline v1"), "{visible}");
+
+    let audit = stdout(&sb.sai(
+        &repo,
+        &["memory", "search", "deploy", "--include-superseded"],
+    ));
+    assert!(audit.contains("Deploy pipeline v1"), "{audit}");
+    assert!(audit.contains("Deploy pipeline v2"), "{audit}");
+
+    let old_view = stdout(&sb.sai(&repo, &["memory", "get", &old]));
+    assert!(old_view.contains("archived: replaced by"), "{old_view}");
+
+    let again = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Deploy pipeline v3",
+            "--content",
+            "Deploy from the release branch.",
+            "--topic",
+            "deploy/release",
+            "--supersedes",
+            &old,
+        ],
+    );
+    assert_eq!(
+        again.status.code(),
+        Some(2),
+        "twice superseded is a usage error"
+    );
+    let err = String::from_utf8_lossy(&again.stderr);
+    assert!(err.contains("already superseded"), "{err}");
+}
