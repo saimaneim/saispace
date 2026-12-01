@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.12](https://github.com/saimaneim/saispace/compare/v0.1.11...v0.1.12) (2026-12-01)
+
+
+### Bug Fixes
+
+* **desktop:** bump the Tauri crate to match @tauri-apps/api 2.13 ([5049a0f](https://github.com/saimaneim/saispace/commit/5049a0f0fc8f734b9b1eea3acf78b7df4dd1fad4))
+
 ## [0.1.11](https://github.com/saimaneim/saispace/compare/v0.1.10...v0.1.11) (2026-12-01)
 
 
