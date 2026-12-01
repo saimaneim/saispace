@@ -5,7 +5,7 @@ use crate::db::Db;
 use crate::db::memory::{MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_TITLE_CHARS};
 use crate::error::{CoreError, CoreResult};
 use crate::models::{MemoryKind, SaveMemoryInput};
-use crate::secret_scrub::scrub;
+use crate::secret_scrub::{has_credential_assignment, scrub};
 use crate::topic_key::normalize_topic_key;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Serialize;
@@ -288,7 +288,7 @@ struct ExistingMemory {
 fn importable_triggers(candidate_triggers: &[String], vault_names: &[String]) -> Vec<String> {
     candidate_triggers
         .iter()
-        .filter(|t| scrub(t, vault_names).1 == 0)
+        .filter(|t| scrub(t, vault_names).1 == 0 && !has_credential_assignment(t, vault_names))
         .cloned()
         .collect()
 }
@@ -426,10 +426,10 @@ impl Db {
         Ok(spellings)
     }
 
-    /// Sets the candidate's triggers on a stored memory when they differ.
-    /// A failed lookup is reported and nothing is written: an empty list
-    /// must never stand in for "unknown", or the next write would wipe a
-    /// hand-edited list.
+    /// Adds the candidate's triggers to a memory that has none, in one
+    /// transaction, so a list edited by hand is never replaced. Triggers
+    /// that carry a credential are dropped, and a failure is reported
+    /// instead of hidden: the next run retries.
     async fn install_triggers(
         &self,
         memory_id: Uuid,
@@ -442,38 +442,10 @@ impl Db {
         if triggers.is_empty() {
             return;
         }
-        match self.memory_triggers(memory_id).await {
-            Ok(current) if current == triggers => {}
-            Ok(_) => {
-                if let Err(err) = self.set_memory_triggers(memory_id, &triggers).await {
-                    report
-                        .skipped
-                        .push(format!("{source}: triggers not set: {err}"));
-                }
-            }
-            Err(err) => report
-                .skipped
-                .push(format!("{source}: triggers not checked: {err}")),
-        }
-    }
-
-    /// For an unchanged memory: adds triggers only when it has none, in one
-    /// transaction, so a list edited meanwhile is never replaced.
-    async fn install_missing_triggers(
-        &self,
-        memory_id: Uuid,
-        candidate: &Candidate,
-        vault_names: &[String],
-        report: &mut ImportReport,
-    ) {
-        let triggers = importable_triggers(&candidate.triggers, vault_names);
-        if triggers.is_empty() {
-            return;
-        }
         if let Err(err) = self.add_memory_triggers_if_none(memory_id, &triggers).await {
             report
                 .skipped
-                .push(format!("{}: triggers not set: {err}", candidate.source));
+                .push(format!("{source}: triggers not set: {err}"));
         }
     }
 
@@ -532,8 +504,14 @@ impl Db {
             {
                 // A previous run may have stored the memory but not its triggers.
                 if !report.dry_run {
-                    self.install_missing_triggers(existing.id, &candidate, vault_names, report)
-                        .await;
+                    self.install_triggers(
+                        existing.id,
+                        &candidate.triggers,
+                        &candidate.source,
+                        vault_names,
+                        report,
+                    )
+                    .await;
                 }
                 report.omitted += 1;
                 return Ok(());
@@ -602,7 +580,19 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_time;
+    use super::{importable_triggers, parse_time};
+
+    #[test]
+    fn short_credential_assignments_never_become_triggers() {
+        let short = vec!["login failed password=hunter2".to_string()];
+        let kept = importable_triggers(&short, &[]);
+        assert_eq!(kept.len(), 0, "{kept:?}");
+        let benign = vec!["Permission denied (publickey)".to_string()];
+        assert_eq!(
+            importable_triggers(&benign, &[]),
+            vec!["Permission denied (publickey)"]
+        );
+    }
 
     #[test]
     fn parses_engram_timestamps_with_and_without_fraction() {

@@ -34,6 +34,11 @@ static CREDENTIAL_NAME: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?i)(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY|ACCESS_KEY)$").ok()
 });
 
+/// `KEY=value` of any length, so a short secret is still found by
+/// [`has_credential_assignment`] even when [`scrub`] leaves it alone.
+static ANY_ASSIGNMENT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?i)\b([A-Z_][A-Z0-9_]*)\s*[:=]\s*"?([^\s"'`,;]+)"#).ok());
+
 /// Placeholders people write in docs; never worth redacting.
 fn is_placeholder(value: &str) -> bool {
     let v = value.trim_matches(|c| c == '<' || c == '>' || c == '$' || c == '{' || c == '}');
@@ -79,6 +84,25 @@ pub fn scrub(text: &str, vault_names: &[String]) -> (String, usize) {
         caps[0].replacen(value, REDACTED, 1)
     });
     (assigned.into_owned(), count)
+}
+
+/// Whether `text` assigns a credential-named key any value, however short.
+/// [`scrub`] only redacts values of 8 characters or more, so a short one
+/// (`password=hunter2`) would otherwise be kept verbatim; callers that
+/// persist text where no redaction follows drop it instead.
+#[must_use]
+pub fn has_credential_assignment(text: &str, vault_names: &[String]) -> bool {
+    let (Some(assignment), Some(credential)) = (ANY_ASSIGNMENT.as_ref(), CREDENTIAL_NAME.as_ref())
+    else {
+        return false;
+    };
+    assignment.captures_iter(text).any(|caps: regex::Captures| {
+        let key = &caps[1];
+        let value = &caps[2];
+        (credential.is_match(key) || vault_names.iter().any(|n| n.eq_ignore_ascii_case(key)))
+            && !is_placeholder(value)
+            && value != REDACTED
+    })
 }
 
 #[cfg(test)]
