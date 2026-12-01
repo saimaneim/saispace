@@ -200,6 +200,8 @@ fn locomo_prints_a_table_without_json() {
     assert!(text.contains("LoCoMo retrieval"), "{text}");
     assert!(text.contains("single-hop"), "{text}");
     assert!(text.contains("adversarial"), "{text}");
+    assert!(text.contains("any-hit@10"), "{text}");
+    assert!(text.contains("recall-all@10"), "{text}");
 }
 
 #[test]

@@ -455,43 +455,57 @@ fn print_table(report: &LocomoReport) {
     crate::out!("LoCoMo retrieval · {}", report.file);
     crate::out!("");
     crate::out!(
-        "{:<14} {:>7} {:>10} {:>12}",
+        "{:<14} {:>6} {:>9} {:>11} {:>10} {:>12}",
         "Category",
         "N",
         "any-hit@5",
-        "recall-all@5"
+        "recall-all@5",
+        "any-hit@10",
+        "recall-all@10"
     );
-    crate::out!("{}", "─".repeat(46));
-    crate::out!(
-        "{:<14} {:>7} {:>10} {:>12}",
+    crate::out!("{}", "─".repeat(66));
+    let row = |category: &str, questions: usize, any5: f64, all5: f64, any10: f64, all10: f64| {
+        crate::out!(
+            "{:<14} {:>6} {:>9} {:>11} {:>10} {:>12}",
+            category,
+            questions,
+            format!("{any5:.3}"),
+            format!("{all5:.3}"),
+            format!("{any10:.3}"),
+            format!("{all10:.3}")
+        );
+    };
+    row(
         "all",
         report.questions,
-        format!("{:.3}", report.any_hit_at_5),
-        format!("{:.3}", report.recall_all_at_5)
+        report.any_hit_at_5,
+        report.recall_all_at_5,
+        report.any_hit_at_10,
+        report.recall_all_at_10,
     );
     for bucket in &report.categories {
-        crate::out!(
-            "{:<14} {:>7} {:>10} {:>12}",
+        row(
             bucket.category,
             bucket.questions,
-            format!("{:.3}", bucket.any_hit_at_5),
-            format!("{:.3}", bucket.recall_all_at_5)
+            bucket.any_hit_at_5,
+            bucket.recall_all_at_5,
+            bucket.any_hit_at_10,
+            bucket.recall_all_at_10,
         );
     }
     crate::out!("");
-    crate::out!(
-        "{:<14} {:>7} {:>10} {:>12}",
+    row(
         "adversarial",
         report.adversarial.questions,
-        format!("{:.3}", report.adversarial.any_hit_at_5),
-        format!("{:.3}", report.adversarial.recall_all_at_5)
+        report.adversarial.any_hit_at_5,
+        report.adversarial.recall_all_at_5,
+        report.adversarial.any_hit_at_10,
+        report.adversarial.recall_all_at_10,
     );
     crate::out!("");
-    let row = |label: &str, value: String| crate::out!("{:<16} {:>10}", label, value);
-    row("any-hit@10", format!("{:.3}", report.any_hit_at_10));
-    row("recall-all@10", format!("{:.3}", report.recall_all_at_10));
-    row("latency p50", format!("{:.2} ms", report.latency_ms_p50));
-    row("latency p95", format!("{:.2} ms", report.latency_ms_p95));
+    let latency = |label: &str, value: String| crate::out!("{:<16} {:>10}", label, value);
+    latency("latency p50", format!("{:.2} ms", report.latency_ms_p50));
+    latency("latency p95", format!("{:.2} ms", report.latency_ms_p95));
     crate::out!("");
     crate::out!(
         "{} conversations, {} questions scored, {} skipped (no evidence)",

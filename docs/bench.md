@@ -129,10 +129,10 @@ evidence), retrieval only, one in-memory database per conversation:
 |---|---|---|---|---|---|
 | all | 1,536 | 0.486 | 0.398 | 0.558 | 0.460 |
 | multi-hop | 282 | 0.333 | 0.035 | 0.408 | 0.071 |
-| temporal | 321 | 0.564 | 0.511 | 0.637 | 0.567 |
-| open-domain | 92 | 0.261 | 0.130 | 0.326 | 0.174 |
-| single-hop | 841 | 0.532 | 0.505 | 0.601 | 0.570 |
-| adversarial | 446 | 0.518 | 0.504 | 0.574 | 0.538 |
+| temporal | 321 | 0.564 | 0.511 | 0.642 | 0.576 |
+| open-domain | 92 | 0.261 | 0.130 | 0.304 | 0.152 |
+| single-hop | 841 | 0.532 | 0.505 | 0.604 | 0.579 |
+| adversarial | 446 | 0.518 | 0.504 | 0.596 | 0.583 |
 
 Query latency p50 3.7 ms, p95 4.3 ms. Multi-hop questions name several
 pieces of evidence, so recall-all is naturally low when every memory is a

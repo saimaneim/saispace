@@ -103,9 +103,10 @@ buries a good memory). Pinned memories, preferences and host lessons
 (`env:<host>`) are exempt. At most two memories of one topic take the visible
 top-K; the rest follow after other topics, so one subject cannot fill the list.
 
-The session context is capped at 8,000 bytes by default; `--max-bytes` (or
-`SAISPACE_CONTEXT_BYTES`) sets an exact cap, so a hook that asks for 80 bytes
-gets at most 80. It is filled in order: preferences, host lessons,
+The session context is capped at 8,000 bytes by default. `--max-bytes` (or
+`SAISPACE_CONTEXT_BYTES`) requests a size, but the renderer never goes below a
+1,000-byte budget, so a request for 80 bytes still produces around 1,000. It
+is filled in order: preferences, host lessons,
 temporary facts, pinned memories, active plan tasks, last session summary and
 recent titles.
 

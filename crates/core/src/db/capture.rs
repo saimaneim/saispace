@@ -69,17 +69,14 @@ impl Commit {
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        // A Git hook exports these; without clearing them `-C` is ignored
-        // and the wrong repository is read.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .output()
-        .ok()?;
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args(args);
+    // A Git hook exports these; without clearing them `-C` is ignored and the
+    // wrong repository is read. GIT_COMMON_DIR and friends count too.
+    for var in crate::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    let out = command.output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
