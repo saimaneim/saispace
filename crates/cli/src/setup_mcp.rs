@@ -41,12 +41,79 @@ fn json_entry(client: Client, command: &str) -> Value {
     entry
 }
 
-fn toml_block(command: &str) -> String {
+fn toml_block(client: Client, command: &str) -> String {
     let quoted = |s: &str| serde_json::to_string(s).unwrap_or_default();
     format!(
-        "[mcp_servers.{SERVER}]\ncommand = {}\nargs = []\nenv = {{ SAISPACE_AGENT_NAME = \"codex\" }}\n",
-        quoted(command)
+        "[mcp_servers.{SERVER}]\ncommand = {}\nargs = []\nenv = {{ SAISPACE_AGENT_NAME = \"{}\" }}\n",
+        quoted(command),
+        client.agent_name()
     )
+}
+
+/// Hermes blocks are marked so an uninstall removes exactly what it added.
+const HERMES_MARK: &str = "# saispace-mcp: added by `sai setup hermes`";
+
+fn hermes_block(client: Client, command: &str) -> String {
+    format!(
+        "{HERMES_MARK}\nmcp_servers:\n  {SERVER}:\n    command: {command}\n    args: []\n    env:\n      SAISPACE_AGENT_NAME: {}\n",
+        client.agent_name()
+    )
+}
+
+fn dsh_block(client: Client, command: &str) -> String {
+    format!(
+        "- insert:\n    - id: mcp-{SERVER}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: {SERVER}\n        transport: stdio\n        command: {command}\n        args: []\n        env:\n          SAISPACE_AGENT_NAME: {}\n",
+        client.agent_name()
+    )
+}
+
+/// `text` without the `DeepSeek Harness` insert row for saispace.
+fn without_dsh_block(text: &str) -> String {
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("- insert:") {
+            skipping = false;
+        }
+        if !skipping && line.contains("id: mcp-saispace") {
+            if let Some(start) = out.rfind("- insert:") {
+                out.truncate(start);
+            }
+            skipping = true;
+            continue;
+        }
+        if !skipping {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// The `servers` object for `key`, creating the parent objects it needs.
+fn servers_object<'a>(
+    root: &'a mut Value,
+    parts: &[&str],
+) -> Result<&'a mut Map<String, Value>, String> {
+    let Some((last, parents)) = parts.split_last() else {
+        return Err(String::from("no servers key"));
+    };
+    let mut current = root
+        .as_object_mut()
+        .ok_or_else(|| String::from("is not a JSON object"))?;
+    for part in parents {
+        let next = current
+            .entry((*part).to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        current = next
+            .as_object_mut()
+            .ok_or_else(|| format!("«{part}» is not an object"))?;
+    }
+    let servers = current
+        .entry((*last).to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    servers
+        .as_object_mut()
+        .ok_or_else(|| format!("«{last}» is not an object"))
 }
 
 /// `text` without the `[mcp_servers.saispace]` table (and its subtables).
@@ -97,53 +164,93 @@ pub fn uninstall(client: Client, path: &Path) -> CliResult<bool> {
 ///
 /// Returns an error if the file is not valid JSON/an object or cannot be read.
 pub(crate) fn plan_install(client: Client, path: &Path, command: &str) -> CliResult<Vec<Step>> {
-    if client.format() == ConfigFormat::Toml {
-        // Only a missing file counts as empty: any other read error must not
-        // end with the user's config replaced by the saispace block alone.
-        let current = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(err) => return Err(err.into()),
-        };
-        let stripped = without_toml_block(&current);
-        let mut next = stripped.trim_end().to_string();
-        if !next.is_empty() {
-            next.push_str("\n\n");
+    match client.format() {
+        ConfigFormat::Toml => {
+            // Only a missing file counts as empty: any other read error must
+            // not end with the user's config replaced by the saispace block alone.
+            let current = match fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(err) => return Err(err.into()),
+            };
+            let stripped = without_toml_block(&current);
+            let mut next = stripped.trim_end().to_string();
+            if !next.is_empty() {
+                next.push_str("\n\n");
+            }
+            next.push_str(&toml_block(client, command));
+            if next == current {
+                return Ok(Vec::new());
+            }
+            let verb = if stripped == current {
+                "adds"
+            } else {
+                "updates"
+            };
+            Ok(vec![
+                Step::write(path, next, format!("{verb} [mcp_servers.{SERVER}]"))
+                    .with_backup_of(path),
+            ])
         }
-        next.push_str(&toml_block(command));
-        if next == current {
-            return Ok(Vec::new());
+        ConfigFormat::YamlMap => {
+            let current = fs::read_to_string(path).unwrap_or_default();
+            if current.lines().any(|line| line.starts_with("mcp_servers:")) {
+                if saispace_core::mcp_clients::yaml_map_has_server(&current, SERVER) {
+                    return Ok(Vec::new());
+                }
+                return Err(CliError::Usage(format!(
+                    "{} already has a top-level `mcp_servers:` block: add this under it by hand\n{}",
+                    path.display(),
+                    hermes_block(client, command)
+                        .lines()
+                        .skip(1)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )));
+            }
+            let mut next = current.trim_end().to_string();
+            if !next.is_empty() {
+                next.push('\n');
+            }
+            next.push_str(&hermes_block(client, command));
+            Ok(vec![
+                Step::write(path, next, format!("adds mcp_servers.{SERVER}")).with_backup_of(path),
+            ])
         }
-        let verb = if stripped == current {
-            "adds"
-        } else {
-            "updates"
-        };
-        return Ok(vec![
-            Step::write(path, next, format!("{verb} [mcp_servers.{SERVER}]")).with_backup_of(path),
-        ]);
+        ConfigFormat::YamlPatch => {
+            let current = fs::read_to_string(path).unwrap_or_default();
+            if current.contains("id: mcp-saispace") {
+                return Ok(Vec::new());
+            }
+            let mut next = current.trim_end().to_string();
+            if !next.is_empty() {
+                next.push('\n');
+            }
+            next.push_str(&dsh_block(client, command));
+            Ok(vec![
+                Step::write(path, next, "adds the saispace MCP client row").with_backup_of(path),
+            ])
+        }
+        ConfigFormat::Json => {
+            let mut root = read_settings_object(path)?;
+            let entry = json_entry(client, command);
+            let key = client.servers_key();
+            let parts = client.servers_path();
+            let servers = servers_object(&mut root, &parts)
+                .map_err(|err| CliError::Usage(format!("{}: {err}", path.display())))?;
+            let verb = match servers.get(SERVER) {
+                Some(current) if current == &entry => return Ok(Vec::new()),
+                Some(_) => "updates",
+                None => "adds",
+            };
+            servers.insert(SERVER.to_string(), entry);
+            Ok(vec![json_step(
+                path,
+                &root,
+                format!("{verb} {key}.{SERVER}"),
+            )?])
+        }
     }
-    let mut root = read_settings_object(path)?;
-    let entry = json_entry(client, command);
-    let key = client.servers_key();
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| CliError::Usage(format!("{} is not a JSON object", path.display())))?;
-    let servers = obj.entry(key).or_insert_with(|| Value::Object(Map::new()));
-    let servers = servers
-        .as_object_mut()
-        .ok_or_else(|| CliError::Usage(format!("{}: «{key}» is not an object", path.display())))?;
-    let verb = match servers.get(SERVER) {
-        Some(current) if current == &entry => return Ok(Vec::new()),
-        Some(_) => "updates",
-        None => "adds",
-    };
-    servers.insert(SERVER.to_string(), entry);
-    Ok(vec![json_step(
-        path,
-        &root,
-        format!("{verb} {key}.{SERVER}"),
-    )?])
 }
 
 /// The change [`uninstall`] makes, without touching the disk.
@@ -155,39 +262,103 @@ pub(crate) fn plan_uninstall(client: Client, path: &Path) -> CliResult<Vec<Step>
     if !path.exists() {
         return Ok(Vec::new());
     }
-    if client.format() == ConfigFormat::Toml {
-        let current = fs::read_to_string(path)?;
-        let stripped = without_toml_block(&current);
-        if stripped == current {
-            return Ok(Vec::new());
+    match client.format() {
+        ConfigFormat::Toml => {
+            let current = fs::read_to_string(path)?;
+            let stripped = without_toml_block(&current);
+            if stripped == current {
+                return Ok(Vec::new());
+            }
+            // Drop the blank line `install` put before the block.
+            let next = match stripped.strip_suffix("\n\n") {
+                Some(rest) => format!("{rest}\n"),
+                None => stripped,
+            };
+            Ok(vec![
+                Step::write(path, next, format!("removes [mcp_servers.{SERVER}]"))
+                    .with_backup_of(path),
+            ])
         }
-        // Drop the blank line `install` put before the block.
-        let next = match stripped.strip_suffix("\n\n") {
-            Some(rest) => format!("{rest}\n"),
-            None => stripped,
-        };
-        return Ok(vec![
-            Step::write(path, next, format!("removes [mcp_servers.{SERVER}]")).with_backup_of(path),
-        ]);
+        ConfigFormat::YamlMap => {
+            let current = fs::read_to_string(path)?;
+            let start = current.find(HERMES_MARK);
+            let Some(start) = start else {
+                return Ok(Vec::new());
+            };
+            let mut next = current[..start].trim_end().to_string();
+            if !next.is_empty() {
+                next.push('\n');
+            }
+            Ok(vec![
+                Step::write(path, next, format!("removes mcp_servers.{SERVER}"))
+                    .with_backup_of(path),
+            ])
+        }
+        ConfigFormat::YamlPatch => {
+            let current = fs::read_to_string(path)?;
+            let next = without_dsh_block(&current);
+            if next == current {
+                return Ok(Vec::new());
+            }
+            Ok(vec![
+                Step::write(path, next, "removes the saispace MCP client row").with_backup_of(path),
+            ])
+        }
+        ConfigFormat::Json => {
+            let mut root = read_settings_object(path)?;
+            let key = client.servers_key();
+            let parts = client.servers_path();
+            let Some(servers) = navigate_mut(&mut root, &parts) else {
+                return Ok(Vec::new());
+            };
+            let Some(servers) = servers.as_object_mut() else {
+                return Ok(Vec::new());
+            };
+            if servers.remove(SERVER).is_none() {
+                return Ok(Vec::new());
+            }
+            let empty = servers.is_empty();
+            if empty {
+                remove_key(&mut root, &parts);
+            }
+            Ok(vec![json_step(
+                path,
+                &root,
+                format!("removes {key}.{SERVER}"),
+            )?])
+        }
     }
-    let mut root = read_settings_object(path)?;
-    let key = client.servers_key();
-    let Some(servers) = root.get_mut(key).and_then(Value::as_object_mut) else {
-        return Ok(Vec::new());
+}
+
+/// The object at `parts`, if every step exists.
+fn navigate_mut<'a>(root: &'a mut Value, parts: &[&str]) -> Option<&'a mut Value> {
+    let mut current = root;
+    for part in parts {
+        current = current.get_mut(*part)?;
+    }
+    Some(current)
+}
+
+/// Removes `parts` (the server map) when it was left empty, dropping the
+/// parent objects that only existed to hold it.
+fn remove_key(root: &mut Value, parts: &[&str]) {
+    let Some((last, parents)) = parts.split_last() else {
+        return;
     };
-    if servers.remove(SERVER).is_none() {
-        return Ok(Vec::new());
-    }
-    if servers.is_empty()
-        && let Some(obj) = root.as_object_mut()
+    let Some(parent) = navigate_mut(root, parents) else {
+        return;
+    };
+    let Some(object) = parent.as_object_mut() else {
+        return;
+    };
+    object.remove(*last);
+    if !parents.is_empty()
+        && object.is_empty()
+        && let Some(grand) = navigate_mut(root, &parents[..parents.len() - 1])
+        && let Some(grand) = grand.as_object_mut()
     {
-        obj.remove(key);
+        grand.remove(parents[parents.len() - 1]);
     }
-    Ok(vec![json_step(
-        path,
-        &root,
-        format!("removes {key}.{SERVER}"),
-    )?])
 }
 
 /// Snippets to paste into any other MCP client.
@@ -202,8 +373,8 @@ pub fn manual(command: &str) -> String {
     }))
     .unwrap_or_default();
     format!(
-        "JSON (Cursor, Windsurf, Claude Desktop, Gemini and most others):\n{json}\n\nTOML (Codex):\n{}",
-        toml_block(command)
+        "JSON (Cursor, Windsurf, Claude Desktop, Gemini and most others):\n{json}\n\nTOML (Codex, Grok):\n{}",
+        toml_block(Client::Codex, command)
     )
 }
 
@@ -263,6 +434,51 @@ mod tests {
             assert_eq!(entry["command"], "saispace-mcp", "{}", client.label());
             assert_eq!(entry["type"].as_str(), transport, "{}", client.label());
         }
+    }
+
+    #[test]
+    fn openclaw_nests_servers_and_grok_writes_toml() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let openclaw = dir.path().join("openclaw.json");
+        fs::write(&openclaw, r#"{"theme":"dark"}"#).expect("seed");
+        assert!(install(Client::Openclaw, &openclaw, "saispace-mcp").expect("install"));
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(&openclaw).expect("read")).expect("json");
+        assert_eq!(v["mcp"]["servers"]["saispace"]["command"], "saispace-mcp");
+        assert_eq!(v["theme"], "dark");
+
+        let grok = dir.path().join("config.toml");
+        fs::write(&grok, "model = \"grok-4\"\n").expect("seed");
+        assert!(install(Client::Grok, &grok, "saispace-mcp").expect("install"));
+        let text = fs::read_to_string(&grok).expect("read");
+        assert!(text.contains("[mcp_servers.saispace]"), "{text}");
+        assert!(text.contains("SAISPACE_AGENT_NAME = \"grok\""), "{text}");
+        assert!(text.contains("model = \"grok-4\""), "{text}");
+    }
+
+    #[test]
+    fn hermes_and_deepseek_get_their_own_yaml() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hermes = dir.path().join("config.yaml");
+        fs::write(&hermes, "theme: dark\n").expect("seed");
+        assert!(install(Client::Hermes, &hermes, "saispace-mcp").expect("install"));
+        let text = fs::read_to_string(&hermes).expect("read");
+        assert!(text.contains("mcp_servers:"), "{text}");
+        assert!(text.contains("saispace:"), "{text}");
+        assert!(text.contains("theme: dark"), "{text}");
+        uninstall(Client::Hermes, &hermes).expect("uninstall");
+        assert_eq!(fs::read_to_string(&hermes).expect("read"), "theme: dark\n");
+
+        let dsh = dir.path().join("cordis.patch.yml");
+        fs::write(&dsh, "- insert:\n    - id: otre\n      name: x\n").expect("seed");
+        assert!(install(Client::DeepseekHarness, &dsh, "saispace-mcp").expect("install"));
+        let text = fs::read_to_string(&dsh).expect("read");
+        assert!(text.contains("id: mcp-saispace"), "{text}");
+        assert!(text.contains("id: otre"), "{text}");
+        uninstall(Client::DeepseekHarness, &dsh).expect("uninstall");
+        let text = fs::read_to_string(&dsh).expect("read");
+        assert!(!text.contains("mcp-saispace"), "{text}");
+        assert!(text.contains("id: otre"), "{text}");
     }
 
     #[test]

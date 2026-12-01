@@ -67,28 +67,30 @@ pub async fn run(
     home: Option<&Path>,
     deep: bool,
 ) -> CoreResult<DoctorReport> {
-    let mut checks = Vec::new();
     // A fresh machine has no database yet: that is a healthy start, not an
-    // error, so doctor reports it and goes on with the agent checks.
-    if !db_path.exists() {
-        checks.push(check(
-            "database",
-            true,
-            "not created yet: the first save creates it (sai demo uses a throwaway one)",
-        ));
-        checks.push(vault_key_check(&vault_key_path_for(db_path)));
-        if let Some(home) = home {
-            checks.extend(integration_checks(home));
+    // error, so doctor reports it and goes on with the agent checks. Any
+    // other read error (a folder it cannot traverse) is a failed check.
+    match fs::metadata(db_path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(fresh_report(version, db_path, home));
         }
-        return Ok(DoctorReport {
-            version: version.to_string(),
-            db_path: db_path.display().to_string(),
-            db_bytes: 0,
-            wal_bytes: 0,
-            project: None,
-            checks,
-        });
+        Err(err) => {
+            return Ok(DoctorReport {
+                version: version.to_string(),
+                db_path: db_path.display().to_string(),
+                db_bytes: 0,
+                wal_bytes: 0,
+                project: None,
+                checks: vec![check(
+                    "database",
+                    false,
+                    format!("cannot inspect {}: {err}", db_path.display()),
+                )],
+            });
+        }
     }
+    let mut checks = Vec::new();
     let db = Db::open_read_only(db_path).await?;
     let pool = db.pool();
 
@@ -166,6 +168,27 @@ pub async fn run(
         project,
         checks,
     })
+}
+
+/// The report of a machine that has not saved anything yet.
+fn fresh_report(version: &str, db_path: &Path, home: Option<&Path>) -> DoctorReport {
+    let mut checks = vec![check(
+        "database",
+        true,
+        "not created yet: the first save creates it (sai demo uses a throwaway one)",
+    )];
+    checks.push(vault_key_check(&vault_key_path_for(db_path)));
+    if let Some(home) = home {
+        checks.extend(integration_checks(home));
+    }
+    DoctorReport {
+        version: version.to_string(),
+        db_path: db_path.display().to_string(),
+        db_bytes: 0,
+        wal_bytes: 0,
+        project: None,
+        checks,
+    }
 }
 
 /// Conflicts counted at most this far: past it the number stops helping.

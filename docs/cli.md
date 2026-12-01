@@ -138,9 +138,18 @@ The `-hooks` variants install the memory lifecycle hooks where the client
 supports them instead of only registering the MCP server: `cursor-hooks`,
 `gemini-cli-hooks`, `qwen-code-hooks`, `antigravity-hooks` and `codex-hooks`.
 
-Clients newer than the list write `~/.<name>/mcp.json`; `HERMES_HOME`,
-`OPENCLAW_HOME`, `DEEPSEEK_HOME`, `DEVIN_HOME`, `PI_HOME`, `MANUS_HOME` and
-`GROK_HOME` move that file when the client keeps it elsewhere.
+Each client gets the file it really reads:
+
+- `hermes` → `~/.hermes/config.yaml` (`HERMES_HOME`)
+- `openclaw` → `~/.openclaw/openclaw.json`, under `mcp.servers` (`OPENCLAW_HOME`, `OPENCLAW_CONFIG_PATH`)
+- `deepseek-harness` → `~/.dsh/cordis.patch.yml` as a `@deepseek-ai/dsh-mcp-client` row (`DSH_HOME`)
+- `devin` → `~/.config/devin/mcp_config.json` (`%APPDATA%\devin` on Windows)
+- `pi` → `~/.pi/agent/mcp.json` (`PI_CODING_AGENT_DIR`)
+- `manus` → `~/.manus/mcp.json` (`MANUS_HOME`)
+- `grok` → `~/.grok/config.toml`, a `[mcp_servers.saispace]` table (`GROK_HOME`)
+
+Hermes refuses to touch a `config.yaml` that already has its own
+`mcp_servers:` block and prints the row to paste instead of guessing.
 
 ## Diagnostics and upkeep
 
