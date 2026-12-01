@@ -12,6 +12,9 @@ fn commit(dir: &std::path::Path, message: &str, file: &str) {
         let status = Command::new("git")
             .args(args)
             .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@e.com")
             .env("GIT_COMMITTER_NAME", "t")
@@ -30,6 +33,11 @@ fn repo() -> tempfile::TempDir {
         Command::new("git")
             .args(["init", "-q"])
             .current_dir(dir.path())
+            // Git exports these to hooks; inheriting them would init and
+            // commit into the repository running the tests.
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .status()
             .expect("git")
             .success()
@@ -143,4 +151,15 @@ async fn a_failing_rule_is_counted_and_explained_by_its_memory() {
             .as_deref(),
         Some("Unwrap panics on empty rows")
     );
+}
+
+#[tokio::test]
+async fn reads_every_commit_of_a_short_history() {
+    let repo = repo();
+    commit(repo.path(), "fix: one", "a.rs");
+    commit(repo.path(), "feat: two", "b.rs");
+    let commits = saispace_core::db::capture::recent_commits(repo.path(), 10).expect("log");
+    assert_eq!(commits.len(), 2, "{commits:#?}");
+    assert_eq!(commits[0].subject, "feat: two");
+    assert_eq!(commits[1].subject, "fix: one");
 }

@@ -34,6 +34,11 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .arg(root)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Under a Git hook these point at the hook's repository, which would
+        // override `-C` and anchor files to the wrong repo.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .output()
         .ok()?;
     output
