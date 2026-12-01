@@ -1170,12 +1170,18 @@ async fn context(
     } else {
         // The compact notice is printed on top, so it is paid for out of the
         // budget instead of pushing the output past --max-bytes.
+        // The compact notice is printed on top, so it is paid for out of the
+        // budget and the complete text is capped again: a tiny budget must not
+        // be overrun by the notice itself.
         let notice = is_compact.then(render_compact_notice);
         let reserve = notice.as_ref().map_or(0, |text| text.len() + 1);
         let index =
             render_context_within(project.as_ref(), &context, budget.saturating_sub(reserve));
         let text = match notice {
-            Some(notice) => format!("{notice}\n{}", index.trim_end()),
+            Some(notice) => {
+                let composed = format!("{notice}\n{}", index.trim_end());
+                saispace_core::memory_render::cap_bytes(&composed, budget)
+            }
             None => index.trim_end().to_string(),
         };
         // Each agent reads the index in its own shape; Claude is plain text.

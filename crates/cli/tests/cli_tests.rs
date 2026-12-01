@@ -1997,4 +1997,26 @@ fn compact_context_pays_for_its_notice_out_of_the_budget() {
         "compact output is {} bytes",
         out.stdout.len()
     );
+    // Even a budget smaller than the notice obeys the cap.
+    let tiny = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "context",
+            "--source",
+            "compact",
+            "--max-bytes",
+            "10",
+        ],
+    );
+    assert!(
+        tiny.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tiny.stderr)
+    );
+    assert!(
+        tiny.stdout.len() <= 11,
+        "tiny compact output is {} bytes",
+        tiny.stdout.len()
+    );
 }

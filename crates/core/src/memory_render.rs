@@ -293,6 +293,18 @@ fn cap_context(text: String, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text;
     }
+    cap_bytes(&text, max_bytes)
+}
+
+/// `text` cut to at most `max_bytes`, on a character boundary.
+///
+/// The CLI composes the compact notice around the index, so it needs the same
+/// cut for the complete output.
+#[must_use]
+pub fn cap_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
     let mut cut = max_bytes.min(text.len());
     while cut > 0 && !text.is_char_boundary(cut) {
         cut -= 1;
