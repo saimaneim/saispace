@@ -65,6 +65,7 @@ const SAME_IN_SPANISH = new Set([
   "Plugins",
   "Global",
   "Checks",
+  "Tech",
   "MIT",
   "stack",
   "dup.",

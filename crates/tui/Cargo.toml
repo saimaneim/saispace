@@ -16,6 +16,7 @@ crossterm = "0.29"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache", "unstable-rendered-line-info"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+unicode-width = "0.2"
 uuid = { workspace = true }
 
 [lints]

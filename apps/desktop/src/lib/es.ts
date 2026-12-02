@@ -185,6 +185,7 @@ export const ES: Record<string, string> = {
   "New task for {title}": "Nueva tarea para {title}",
   Next: "Siguiente",
   "No activity yet": "Sin actividad registrada",
+  "No active goals": "Sin objetivos activos",
   "No content": "Sin contenido",
   "No context files": "Sin ficheros de contexto",
   "No context files. Create an AGENTS.md from the sidebar.":

@@ -1169,8 +1169,6 @@ async fn context(
         crate::out!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         // The compact notice is printed on top, so it is paid for out of the
-        // budget instead of pushing the output past --max-bytes.
-        // The compact notice is printed on top, so it is paid for out of the
         // budget and the complete text is capped again: a tiny budget must not
         // be overrun by the notice itself.
         let notice = is_compact.then(render_compact_notice);

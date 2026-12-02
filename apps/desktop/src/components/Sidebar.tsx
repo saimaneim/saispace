@@ -77,6 +77,7 @@ function ProjectRow({
         {...handleProps}
         onClick={() => onSelect(p.id)}
         aria-current={isSelected ? "page" : undefined}
+        title={p.name}
         className={cn(
           "focus-visible:ring-accent/40 relative flex h-10 w-full items-center gap-2.5 rounded-md px-3 text-left text-sm transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
           isSelected || floating
@@ -86,6 +87,12 @@ function ProjectRow({
           floating && "cursor-grabbing",
         )}
       >
+        {isSelected && (
+          <span
+            aria-hidden="true"
+            className="bg-accent absolute top-1/2 left-1 h-4 w-0.5 -translate-y-1/2 rounded-full"
+          />
+        )}
         <ProjectIcon projectId={p.id} name={p.name} />
         <span className="flex-1 truncate">{p.name}</span>
       </button>
@@ -334,6 +341,12 @@ export function Sidebar({
             <Globe
               className={cn("h-4 w-4 flex-shrink-0", isGlobalSelected ? "text-paper" : "text-fog")}
             />
+            {isGlobalSelected && (
+              <span
+                aria-hidden="true"
+                className="bg-accent absolute top-1/2 left-1 h-4 w-0.5 -translate-y-1/2 rounded-full"
+              />
+            )}
             <span className="flex-1">Global</span>
             {pendingRequests > 0 && (
               <span
