@@ -1,14 +1,16 @@
 //! Incremental symbol indexing. Files are walked with `ignore` so `.gitignore`
 //! is respected; parsing is skipped when the blob and parser version match.
 
-use crate::anchor::{Lang, PARSER_VERSION, parse_file};
+use crate::anchor::{Lang, PARSER_VERSION, ParserCache};
 use crate::db::Db;
-use crate::db::memory_anchors::{changed_paths, git, head_commit};
-use crate::db::symbol_anchors::IndexReport;
+use crate::db::memory_anchors::{changed_paths, head_commit};
+use crate::db::symbol_anchors::{IndexReport, ParsedFile};
 use crate::error::CoreResult;
 use ignore::WalkBuilder;
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
@@ -19,8 +21,40 @@ fn relative(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
-fn blob_sha(root: &Path, relative: &str) -> Option<String> {
-    git(root, &["hash-object", "--", relative]).map(|out| out.trim().to_string())
+fn blob_shas(root: &Path, paths: &[String]) -> HashMap<String, String> {
+    if paths.is_empty() {
+        return HashMap::new();
+    }
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(root)
+        .args(["hash-object", "--stdin-paths"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    for var in crate::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    let Ok(mut child) = command.spawn() else {
+        return HashMap::new();
+    };
+    if let Some(stdin) = child.stdin.as_mut() {
+        for path in paths {
+            let _ = writeln!(stdin, "{path}");
+        }
+    }
+    let Ok(output) = child.wait_with_output() else {
+        return HashMap::new();
+    };
+    if !output.status.success() {
+        return HashMap::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .zip(paths.iter())
+        .map(|(sha, path)| (path.clone(), sha.trim().to_string()))
+        .collect()
 }
 
 fn supported_files(root: &Path) -> Vec<(String, PathBuf)> {
@@ -45,6 +79,7 @@ fn supported_files(root: &Path) -> Vec<(String, PathBuf)> {
 /// # Errors
 ///
 /// Returns an error if a file cannot be read or a symbol cannot be persisted.
+#[allow(clippy::too_many_lines)] // Linear pipeline: select, parse, persist, report.
 pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexReport> {
     let head = head_commit(root);
     let last = if full {
@@ -108,6 +143,13 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         }
     }
 
+    let target_paths: Vec<String> = targets
+        .iter()
+        .map(|(relative, _)| relative.clone())
+        .collect();
+    let shas = blob_shas(root, &target_paths);
+    let mut parsed_files = Vec::new();
+    let mut parsers = ParserCache::default();
     for (relative, path) in targets {
         let Ok(source) = std::fs::read_to_string(&path) else {
             report.removed += db
@@ -118,27 +160,27 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         let Some(lang) = Lang::from_path(&path) else {
             continue;
         };
-        let blob = blob_sha(root, &relative)
+        let blob = shas
+            .get(&relative)
+            .cloned()
             .unwrap_or_else(|| blake3::hash(source.as_bytes()).to_hex().to_string());
         if !full && meta.get(&relative) == Some(&blob) {
             report.skipped += 1;
             continue;
         }
-        let symbols = parse_file(&relative, &source, lang)?;
-        report.removed += db
-            .index_symbols(&relative, lang, head.as_deref(), &symbols)
-            .await?;
-        db.record_symbol_parse(
-            &relative,
-            &blob,
-            PARSER_VERSION,
-            &chrono::Utc::now().to_rfc3339(),
-        )
-        .await?;
+        let symbols = parsers.parse(&relative, &source, lang)?;
+        parsed_files.push(ParsedFile {
+            file_path: relative,
+            lang,
+            symbols,
+            blob_sha: blob,
+        });
         report.parsed += 1;
-        report.symbols += symbols.len();
     }
 
+    let (removed, symbols) = db.index_files(&parsed_files, head.as_deref()).await?;
+    report.removed += removed;
+    report.symbols = symbols;
     if let Some(commit) = head {
         db.set_symbol_index_commit(&commit).await?;
     }
