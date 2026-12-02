@@ -75,12 +75,21 @@ done
 if [ -d "$tmp/saispace.app" ]; then
   mkdir -p "$app_dir"
   staging="$app_dir/.saispace.app.new.$$"
-  rm -rf "$staging"
+  backup="$app_dir/.saispace.app.old.$$"
+  rm -rf "$staging" "$backup"
   mkdir -p "$staging"
   tar -xzf "$tmp/$archive" -C "$staging" saispace.app
-  rm -rf "$app_dir/saispace.app"
-  mv "$staging/saispace.app" "$app_dir/saispace.app"
-  rmdir "$staging"
+  # Move the old bundle aside first: if the swap fails, put it back instead of
+  # leaving the machine without an app.
+  if [ -d "$app_dir/saispace.app" ]; then
+    mv "$app_dir/saispace.app" "$backup"
+  fi
+  if mv "$staging/saispace.app" "$app_dir/saispace.app"; then
+    rm -rf "$backup"
+  elif [ -d "$backup" ]; then
+    mv "$backup" "$app_dir/saispace.app"
+  fi
+  rmdir "$staging" 2>/dev/null || true
 fi
 if [ "${SAISPACE_QUIET:-0}" != "1" ]; then
   echo "Installed $version in $bin_dir. Next: sai setup <agent> and sai doctor. To upgrade: sai upgrade"

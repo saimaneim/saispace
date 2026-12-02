@@ -49,7 +49,6 @@ cask "saispace-app" do
   name "saispace"
   desc "Local-first memory, plan and project context shared by coding agents"
   homepage "https://github.com/saimaneim/saispace"
-  license "MIT"
 
   app "saispace.app"
 

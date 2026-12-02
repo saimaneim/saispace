@@ -17,6 +17,16 @@ if [ "$(uname -m)" != "x86_64" ]; then
   exit 1
 fi
 
+# This script runs as root: hand the bind mounts back to the host user even when
+# apt, rustup, cargo or the glibc guard fails, or the next host build cannot
+# write to its own cache.
+restore_ownership() {
+  status=$?
+  chown -R "$host_uid:$host_gid" /target /out /cargo 2>/dev/null || true
+  exit "$status"
+}
+trap restore_ownership EXIT
+
 export CARGO_HOME=/cargo/cargo
 export RUSTUP_HOME=/cargo/rustup
 export PATH="$CARGO_HOME/bin:$PATH"
@@ -50,7 +60,3 @@ bash scripts/check-glibc.sh /target/release/sai /target/release/saispace-mcp
 
 install -d /out
 install -m 755 /target/release/sai /target/release/saispace-mcp /out/
-
-# The container builds as root; hand everything back to the host user so
-# later host builds and caches keep working.
-chown -R "$host_uid:$host_gid" /target /out /cargo

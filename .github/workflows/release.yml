@@ -147,8 +147,10 @@ jobs:
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
-          out="${{ matrix.bin }}"
-          desktop="target/${{ matrix.target }}/release"
+          # tar resolves each -C relative to the previous one, so both must be
+          # absolute to pack files from two different directories.
+          out="$(cd "${{ matrix.bin }}" && pwd)"
+          desktop="$(cd "target/${{ matrix.target }}/release" && pwd)"
           cp "$desktop/saispace-desktop" "$desktop/saispace"
           archive="saispace-$TAG-${{ matrix.name }}.tar.gz"
           tar -czf "$archive" -C "$out" sai saispace-mcp -C "$desktop" saispace
@@ -157,9 +159,12 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           app="target/${{ matrix.target }}/release/bundle/macos/saispace.app"
+          # Absolute paths: tar applies each -C relative to the previous one.
+          bin="$(cd "${{ matrix.bin }}" && pwd)"
+          bundle="$(cd "$(dirname "$app")" && pwd)"
           archive="saispace-$TAG-${{ matrix.name }}.tar.gz"
-          tar -czf "$archive" -C "${{ matrix.bin }}" sai saispace-mcp \
-            -C "$(dirname "$app")" saispace.app
+          tar -czf "$archive" -C "$bin" sai saispace-mcp \
+            -C "$bundle" saispace.app
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
       - name: Package (windows)
         if: runner.os == 'Windows'
