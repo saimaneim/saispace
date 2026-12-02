@@ -128,13 +128,16 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
 }
 
 fn causing_commit(root: &std::path::Path, file: &str) -> Option<String> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(root)
         .args(["log", "-1", "--format=%H", "--", file])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .ok()?;
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for var in saispace_core::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    let output = command.output().ok()?;
     let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
     output
         .status
