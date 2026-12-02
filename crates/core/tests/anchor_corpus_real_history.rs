@@ -1,6 +1,9 @@
 //! Real-history corpus. Ignored by default because it needs a local clone.
-//!   SAI_REAL_REPO=/path/to/repo cargo test -p saispace-core \
-//!     --test anchor_corpus_real_history -- --ignored --nocapture
+//!
+//! ```sh
+//! SAI_REAL_REPO=/path/to/repo cargo test -p saispace-core \
+//!   --test anchor_corpus_real_history -- --ignored --nocapture
+//! ```
 
 use saispace_core::anchor::{AnchorKind, Lang, ParsedSymbol, index_repo, parse_file};
 use saispace_core::{Db, SaveMemoryInput};
@@ -38,6 +41,7 @@ fn key(file: &str, symbol: &ParsedSymbol) -> (String, String, String) {
 
 #[tokio::test]
 #[ignore = "set SAI_REAL_REPO to a local git repository with at least 20 commits"]
+#[allow(clippy::too_many_lines)]
 async fn anchor_corpus_real_history() {
     let Ok(source) = std::env::var("SAI_REAL_REPO") else {
         return;
