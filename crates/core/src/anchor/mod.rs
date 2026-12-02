@@ -1,0 +1,13 @@
+//! Deterministic symbol anchoring: tokens, parsers and staleness verdicts.
+
+pub mod index;
+pub mod parser;
+pub mod staleness;
+pub mod tokens;
+
+pub use parser::{Lang, PARSER_VERSION, ParsedSymbol, parse_file};
+pub use staleness::{
+    AnchorKind, AnchorSnapshot, Policy, StaleReason, StalenessVerdict, SymbolSnapshot,
+    evaluate_staleness, transitive_impact,
+};
+pub use tokens::{Token, body_hash, content_hash, normalize, signature_hash};

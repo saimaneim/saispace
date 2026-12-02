@@ -1,0 +1,354 @@
+//! Tree-sitter extraction for the four supported language families.
+//!
+//! Each language has a small query that captures the nodes that may be
+//! symbols. Field access and an ancestor walk then build the kind, qualified
+//! name, signature and body, so grammar updates do not require a new query for
+//! every field.
+
+use super::tokens::{Token, body_hash, content_hash, signature_hash};
+use crate::error::{CoreError, CoreResult};
+use std::collections::BTreeSet;
+use std::path::Path;
+use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
+
+pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
+typescript-0.23.2/javascript-0.25.0/go-0.25.0";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Lang {
+    Rust,
+    Python,
+    TypeScript,
+    Tsx,
+    JavaScript,
+    Go,
+}
+
+impl Lang {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "rust" => Some(Self::Rust),
+            "python" => Some(Self::Python),
+            "typescript" => Some(Self::TypeScript),
+            "tsx" => Some(Self::Tsx),
+            "javascript" => Some(Self::JavaScript),
+            "go" => Some(Self::Go),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn from_path(path: &Path) -> Option<Self> {
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("rs") => Some(Self::Rust),
+            Some("py") => Some(Self::Python),
+            Some("ts") => Some(Self::TypeScript),
+            Some("tsx") => Some(Self::Tsx),
+            Some("js" | "jsx" | "mjs" | "cjs") => Some(Self::JavaScript),
+            Some("go") => Some(Self::Go),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Python => "python",
+            Self::TypeScript => "typescript",
+            Self::Tsx => "tsx",
+            Self::JavaScript => "javascript",
+            Self::Go => "go",
+        }
+    }
+
+    fn grammar(self) -> Language {
+        match self {
+            Self::Rust => Language::new(tree_sitter_rust::LANGUAGE),
+            Self::Python => Language::new(tree_sitter_python::LANGUAGE),
+            Self::TypeScript => Language::new(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
+            Self::Tsx => Language::new(tree_sitter_typescript::LANGUAGE_TSX),
+            Self::JavaScript => Language::new(tree_sitter_javascript::LANGUAGE),
+            Self::Go => Language::new(tree_sitter_go::LANGUAGE),
+        }
+    }
+
+    fn query(self) -> &'static str {
+        match self {
+            Self::Rust => "[(function_item) (struct_item) (trait_item)] @symbol",
+            Self::Python => "[(function_definition) (class_definition)] @symbol",
+            Self::TypeScript | Self::Tsx | Self::JavaScript => {
+                "[(function_declaration) (method_definition) (class_declaration)] @symbol"
+            }
+            Self::Go => "[(function_declaration) (method_declaration) (type_declaration)] @symbol",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSymbol {
+    pub file_path: String,
+    pub lang: Lang,
+    pub kind: String,
+    pub qualified_name: String,
+    pub start_byte: i64,
+    pub end_byte: i64,
+    pub start_line: i64,
+    pub end_line: i64,
+    pub content_hash: String,
+    pub signature_hash: String,
+    pub body_hash: String,
+}
+
+fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
+    &source[node.byte_range()]
+}
+
+fn name_of(node: Node<'_>, source: &str) -> Option<String> {
+    if node.kind() == "type_declaration" {
+        let spec = node.named_child(0)?;
+        return spec
+            .child_by_field_name("name")
+            .map(|name| text(name, source).to_string());
+    }
+    node.child_by_field_name("name")
+        .map(|name| text(name, source).to_string())
+}
+
+fn has_method_parent(node: Node<'_>, lang: Lang) -> bool {
+    let mut cursor = node.parent();
+    while let Some(parent) = cursor {
+        let method_parent = match lang {
+            Lang::Rust => matches!(parent.kind(), "impl_item" | "trait_item"),
+            Lang::Python => parent.kind() == "class_definition",
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
+                matches!(parent.kind(), "class_declaration" | "class")
+            }
+            Lang::Go => false,
+        };
+        if method_parent {
+            return true;
+        }
+        cursor = parent.parent();
+    }
+    false
+}
+
+fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
+    let mut cursor = node.parent();
+    while let Some(parent) = cursor {
+        let name = match (lang, parent.kind()) {
+            (Lang::Rust, "impl_item" | "mod_item" | "trait_item" | "struct_item" | "enum_item") => {
+                parent
+                    .child_by_field_name("type")
+                    .or_else(|| parent.child_by_field_name("name"))
+                    .map(|n| text(n, source).to_string())
+            }
+            (
+                Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+                "class_definition" | "class_declaration" | "class",
+            )
+            | (Lang::Go, "type_declaration") => name_of(parent, source),
+            _ => None,
+        };
+        if let Some(name) = name {
+            return Some(name);
+        }
+        cursor = parent.parent();
+    }
+    None
+}
+
+fn go_receiver(node: Node<'_>, source: &str) -> Option<String> {
+    let receiver = node.child_by_field_name("receiver")?;
+    let raw = text(receiver, source).trim();
+    let raw = raw.trim_start_matches('(').trim_end_matches(')').trim();
+    let raw = raw.trim_start_matches('*').trim();
+    raw.split_whitespace().last().map(str::to_string)
+}
+
+fn qualified_name(node: Node<'_>, source: &str, lang: Lang, name: &str) -> String {
+    if lang == Lang::Go && node.kind() == "method_declaration" {
+        return go_receiver(node, source)
+            .map_or_else(|| name.to_string(), |t| format!("{t}::{name}"));
+    }
+    ancestor_name(node, source, lang)
+        .map_or_else(|| name.to_string(), |prefix| format!("{prefix}::{name}"))
+}
+
+fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
+    match (lang, node.kind()) {
+        (Lang::Rust, "function_item") | (Lang::Python, "function_definition") => {
+            Some(if has_method_parent(node, lang) {
+                "method"
+            } else {
+                "function"
+            })
+        }
+        (Lang::Rust, "struct_item") => Some("struct"),
+        (Lang::Rust, "trait_item") => Some("trait"),
+        (
+            Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+            "class_definition" | "class_declaration" | "class",
+        ) => Some("class"),
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go, "function_declaration") => {
+            Some("function")
+        }
+        (
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go,
+            "method_definition" | "method_declaration",
+        ) => Some("method"),
+        (Lang::Go, "type_declaration") => {
+            let spec = node.named_child(0)?;
+            let ty = spec.child_by_field_name("type")?;
+            (ty.kind() == "struct_type").then_some("struct")
+        }
+        _ => None,
+    }
+}
+
+fn body_node(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
+    if lang == Lang::Go && node.kind() == "type_declaration" {
+        let spec = node.named_child(0)?;
+        return spec.child_by_field_name("type");
+    }
+    node.child_by_field_name("body")
+}
+
+fn collect_tokens(node: Node<'_>, source: &str, end_byte: usize, out: &mut Vec<Token>) {
+    if node.start_byte() >= end_byte {
+        return;
+    }
+    if node.child_count() == 0 {
+        let range = node.byte_range();
+        if range.start < end_byte {
+            let visible_end = range.end.min(end_byte);
+            out.push(Token::new(
+                node.kind(),
+                source[range.start..visible_end].to_string(),
+            ));
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    if cursor.goto_first_child() {
+        loop {
+            collect_tokens(cursor.node(), source, end_byte, out);
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+}
+
+fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Option<ParsedSymbol> {
+    let kind = symbol_kind(node, lang)?;
+    let name = name_of(node, source)?;
+    let body = body_node(node, lang);
+    let signature_end = body.map_or(node.end_byte(), |b| b.start_byte());
+    let mut signature_tokens = Vec::new();
+    collect_tokens(node, source, signature_end, &mut signature_tokens);
+    let mut body_tokens = Vec::new();
+    if let Some(body) = body {
+        collect_tokens(body, source, body.end_byte(), &mut body_tokens);
+    }
+    let signature_hash = signature_hash(&signature_tokens);
+    let body_hash = body_hash(&body_tokens);
+    Some(ParsedSymbol {
+        file_path: file_path.to_string(),
+        lang,
+        kind: kind.to_string(),
+        qualified_name: qualified_name(node, source, lang, &name),
+        start_byte: i64::try_from(node.start_byte()).ok()?,
+        end_byte: i64::try_from(node.end_byte()).ok()?,
+        start_line: i64::try_from(node.start_position().row + 1).ok()?,
+        end_line: i64::try_from(node.end_position().row + 1).ok()?,
+        content_hash: content_hash(&signature_hash, &body_hash),
+        signature_hash,
+        body_hash,
+    })
+}
+
+/// Parses one file and returns its symbols in source order.
+///
+/// # Errors
+///
+/// Returns an error if the grammar cannot be loaded or the query is invalid.
+pub fn parse_file(path: &str, source: &str, lang: Lang) -> CoreResult<Vec<ParsedSymbol>> {
+    let language = lang.grammar();
+    let mut parser = Parser::new();
+    parser
+        .set_language(&language)
+        .map_err(|err| CoreError::Validation(format!("tree-sitter language: {err}")))?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| CoreError::Validation(format!("tree-sitter cannot parse {path}")))?;
+    let query = Query::new(&language, lang.query())
+        .map_err(|err| CoreError::Validation(format!("tree-sitter query: {err}")))?;
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
+    let mut seen = BTreeSet::new();
+    let mut symbols = Vec::new();
+    while let Some(m) = matches.next() {
+        for capture in m.captures() {
+            let node = capture.node;
+            if !seen.insert((node.start_byte(), node.end_byte())) {
+                continue;
+            }
+            if let Some(symbol) = build_symbol(node, source, path, lang) {
+                symbols.push(symbol);
+            }
+        }
+    }
+    Ok(symbols)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_extracts_free_and_impl_methods() {
+        let source = r"
+mod tools {
+    pub struct Thing { value: i32 }
+    impl Thing {
+        pub fn get(&self) -> i32 { self.value }
+    }
+    pub fn free(x: i32) -> i32 { x + 1 }
+}
+";
+        let symbols = parse_file("src/lib.rs", source, Lang::Rust).expect("parse");
+        let names: Vec<_> = symbols
+            .iter()
+            .map(|s| (s.kind.as_str(), s.qualified_name.as_str()))
+            .collect();
+        assert!(names.contains(&("struct", "tools::Thing")), "{names:?}");
+        assert!(names.contains(&("method", "Thing::get")), "{names:?}");
+        assert!(names.contains(&("function", "tools::free")), "{names:?}");
+    }
+
+    #[test]
+    fn python_extracts_methods_and_classes() {
+        let source =
+            "class A:\n    def run(self, x):\n        return x + 1\n\ndef free(y):\n    return y\n";
+        let symbols = parse_file("a.py", source, Lang::Python).expect("parse");
+        assert!(symbols.iter().any(|s| s.qualified_name == "A::run"));
+        assert!(symbols.iter().any(|s| s.qualified_name == "free"));
+    }
+
+    #[test]
+    fn typescript_and_go_extract_symbols() {
+        let ts = "class A { run(x: number) { return x; } }\nfunction free(y: number) { return y; }";
+        let symbols = parse_file("a.ts", ts, Lang::TypeScript).expect("parse");
+        assert!(symbols.iter().any(|s| s.qualified_name == "A::run"));
+        assert!(symbols.iter().any(|s| s.qualified_name == "free"));
+
+        let go = "package p\n\ntype T struct { X int }\n\nfunc (t T) Run(x int) int { return x }\nfunc Free(y int) int { return y }\n";
+        let symbols = parse_file("a.go", go, Lang::Go).expect("parse");
+        assert!(symbols.iter().any(|s| s.qualified_name == "T::Run"));
+        assert!(symbols.iter().any(|s| s.qualified_name == "Free"));
+        assert!(symbols.iter().any(|s| s.kind == "struct"));
+    }
+}
