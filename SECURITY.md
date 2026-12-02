@@ -50,8 +50,8 @@ Anything that breaks one of these promises:
   database.
 - **The desktop app** does not expose the database or the vault to another
   origin, and its Tauri commands are limited to what the UI needs.
-- **Installer and releases** (`install.sh`, archives, Homebrew formula,
-  checksums) are what the workflow built, not a substituted binary.
+- **Installer and releases** (`install.sh`, archives, Homebrew formula and
+  cask, checksums) are what the workflow built, not a substituted binary.
 
 ## Out of scope
 

@@ -35,7 +35,12 @@ when = [
   "release-please-config.json",
   "install.sh",
   "scripts/homebrew-formula.sh",
+  "scripts/homebrew-cask.sh",
+  "scripts/build-linux-glibc.sh",
+  "scripts/glibc-container-build.sh",
+  "scripts/check-glibc.sh",
   "Formula/**",
+  "Casks/**",
 ]
 update = ["docs/build.md", "README.md"]
 
