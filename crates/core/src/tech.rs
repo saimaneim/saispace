@@ -216,7 +216,9 @@ fn make(name: &str, version: &str, ecosystem: &str, source: &str) -> DetectedTec
         name: name.to_string(),
         version,
         ecosystem: ecosystem.to_string(),
-        source: source.to_string(),
+        // Same slash in every platform: the value is shown in the app, the
+        // CLI and stack searches.
+        source: source.replace('\\', "/"),
         docs_url,
     }
 }
