@@ -21,7 +21,7 @@ pub struct AddArgs {
     pub symbol: String,
     #[arg(long, help = "File that contains the symbol")]
     pub file: String,
-    #[arg(long, default_value = "body", value_parser = ["body", "signature"])]
+    #[arg(long, default_value = "body", value_parser = ["body", "signature", "file"])]
     pub kind: String,
 }
 
@@ -62,15 +62,24 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
         super::AnchorCommand::Add(args) => {
             let db = runtime.block_on(Db::open(&db_path))?;
             let memory_id = runtime.block_on(db.resolve_memory_id(&args.memory_id))?;
-            let Some(symbol_id) = runtime.block_on(db.symbol_id(&args.file, &args.symbol))? else {
-                return Err(CliError::Usage(format!(
-                    "symbol '{}' not found in {}; run `sai anchor index` first",
-                    args.symbol, args.file
-                )));
-            };
             let kind = AnchorKind::parse(&args.kind)
                 .ok_or_else(|| CliError::Usage(format!("unknown anchor kind '{}'", args.kind)))?;
-            runtime.block_on(db.add_symbol_anchor(memory_id, symbol_id, kind))?;
+            if kind == AnchorKind::File {
+                runtime.block_on(db.anchor_memory(
+                    memory_id,
+                    &root,
+                    std::slice::from_ref(&args.file),
+                ))?;
+            } else {
+                let Some(symbol_id) = runtime.block_on(db.symbol_id(&args.file, &args.symbol))?
+                else {
+                    return Err(CliError::Usage(format!(
+                        "symbol '{}' not found in {}; run `sai anchor index` first",
+                        args.symbol, args.file
+                    )));
+                };
+                runtime.block_on(db.add_symbol_anchor(memory_id, symbol_id, kind))?;
+            }
             out!(
                 "anchored {} to {} ({})",
                 short_id(memory_id),
