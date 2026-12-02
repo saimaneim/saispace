@@ -292,10 +292,11 @@ impl ParserCache {
                 .map_err(|err| CoreError::Validation(format!("tree-sitter query: {err}")))?;
             entry.insert((parser, query));
         }
-        let (parser, query) = self
-            .entries
-            .get_mut(&lang)
-            .expect("parser entry was just inserted");
+        let Some((parser, query)) = self.entries.get_mut(&lang) else {
+            return Err(CoreError::Validation(
+                "tree-sitter parser cache lost its entry".to_string(),
+            ));
+        };
         let tree = parser
             .parse(source, None)
             .ok_or_else(|| CoreError::Validation(format!("tree-sitter cannot parse {path}")))?;
