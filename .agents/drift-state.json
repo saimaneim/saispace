@@ -22,9 +22,9 @@
   },
   {
     "link_id": "rules-docs-drift",
-    "source_hash": "4ab0413caef20b45",
+    "source_hash": "b830c1af85c74ee1",
     "target_ref": "docs/checks.md# Static checks",
     "status": "acked",
-    "ack_reason": "YAML comment/indent handling only; docs/checks.md unchanged"
+    "ack_reason": "crate-level lint allow only; docs/checks.md is unchanged"
   }
 ]
