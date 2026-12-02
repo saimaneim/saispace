@@ -738,3 +738,50 @@ async fn temporary_facts_show_once_while_valid_and_vanish_after() {
         "expired lessons stop firing"
     );
 }
+
+#[tokio::test]
+async fn preferences_and_pinned_memories_have_their_own_limits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Db::open(&dir.path().join("context.db"))
+        .await
+        .expect("open");
+    let project = db
+        .create_project(saispace_core::CreateProjectInput {
+            name: "ctx".to_string(),
+            path: "/tmp/ctx".to_string(),
+        })
+        .await
+        .expect("project");
+    for i in 0..45 {
+        db.save_memory(saispace_core::SaveMemoryInput {
+            project_id: Some(project.id),
+            project_name: None,
+            kind: saispace_core::MemoryKind::Preference,
+            title: format!("Preference {i}"),
+            content: "prefer small diffs".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("preference");
+    }
+    for i in 0..45 {
+        let memory = db
+            .save_memory(saispace_core::SaveMemoryInput {
+                project_id: Some(project.id),
+                project_name: None,
+                kind: saispace_core::MemoryKind::Note,
+                title: format!("Pinned {i}"),
+                content: "pinned note".to_string(),
+                topic_key: None,
+            })
+            .await
+            .expect("note");
+        db.set_memory_pinned(memory.id, true).await.expect("pin");
+    }
+    let context = db
+        .memory_context(saispace_core::MemoryScope::Project(project.id), 12)
+        .await
+        .expect("context");
+    assert_eq!(context.preferences.len(), 45);
+    assert_eq!(context.pinned.len(), 45);
+}

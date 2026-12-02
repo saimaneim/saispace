@@ -16,6 +16,10 @@ pub const MAX_MEMORY_CONTENT_CHARS: usize = 20_000;
 /// Duplicate pairs listed at session start: enough to prompt a merge,
 /// few enough not to cost much.
 pub(crate) const MAX_CONSOLIDATE_HINTS: usize = 3;
+/// Preferences and pinned memories loaded per context, each with its own
+/// bound: the byte budget still trims what is rendered, but a pile of newer
+/// pinned memories must not hide the preferences.
+const CONTEXT_SPECIAL_ROWS: usize = 200;
 
 pub(crate) const MEMORY_COLUMNS: &str = "id, project_id, NULLIF(project_name, '') AS project_name, kind, title, content, NULLIF(topic_key, '') AS topic_key, pinned, created_at, updated_at, last_used_at, use_count, superseded_by, superseded_at, scope";
 
@@ -526,30 +530,40 @@ impl Db {
         limit: i64,
         include_superseded: bool,
     ) -> CoreResult<Vec<Memory>> {
-        let (mode, project_id) = match scope {
-            MemoryScope::All => (0, None),
-            MemoryScope::GlobalOnly => (1, None),
-            MemoryScope::Project(id) => (2, Some(id)),
+        let limit = limit.clamp(1, 200);
+        // Bound flags in the WHERE made SQLite scan and sort every memory; a
+        // scope per query keeps the active-memories index in play.
+        let hidden = if include_superseded {
+            ""
+        } else {
+            "superseded_by IS NULL AND "
         };
-        let sql = format!(
-            r"
-            SELECT {MEMORY_COLUMNS}
-            FROM memories
-            WHERE (?4 = 1 OR superseded_by IS NULL)
-              AND (?1 = 0
-                   OR (project_id IS NULL AND project_name = '')
-                   OR (?1 = 2 AND project_id = ?2))
-            ORDER BY updated_at DESC
-            LIMIT ?3
-            "
-        );
-        let items = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(mode)
-            .bind(project_id)
-            .bind(limit.clamp(1, 200))
-            .bind(include_superseded)
-            .fetch_all(&self.pool)
-            .await?;
+        let arms: Vec<(Option<Uuid>, &str)> = match scope {
+            MemoryScope::All => vec![(None, "")],
+            MemoryScope::GlobalOnly => {
+                vec![(None, " AND project_id IS NULL AND project_name = ''")]
+            }
+            // A project lists its own rows and the global ones.
+            MemoryScope::Project(id) => vec![
+                (Some(id), " AND project_id = ?"),
+                (None, " AND project_id IS NULL AND project_name = ''"),
+            ],
+        };
+        let mut items = Vec::new();
+        for (project_id, arm) in arms {
+            let sql = format!(
+                "SELECT {MEMORY_COLUMNS} FROM memories
+                 WHERE {hidden}1 = 1{arm}
+                 ORDER BY updated_at DESC LIMIT ?"
+            );
+            let mut query = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql));
+            if let Some(id) = project_id {
+                query = query.bind(id);
+            }
+            items.extend(query.bind(limit).fetch_all(&self.pool).await?);
+        }
+        items.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
+        items.truncate(usize::try_from(limit).unwrap_or(0));
         Ok(items)
     }
 
@@ -588,8 +602,11 @@ impl Db {
         scope: MemoryScope,
         limit: i64,
     ) -> CoreResult<MemoryContext> {
-        let dupes = self.duplicate_pairs(scope, MAX_CONSOLIDATE_HINTS).await?;
-        self.memory_context_with_dupes(scope, limit, &dupes).await
+        let (special, recent) = self.context_lists(scope, limit).await?;
+        let mut shown = special.clone();
+        shown.extend(recent.iter().cloned());
+        let dupes = self.duplicate_hints(&shown, MAX_CONSOLIDATE_HINTS);
+        Ok(Self::build_context(limit, &dupes, special, recent))
     }
 
     /// # Errors
@@ -601,21 +618,115 @@ impl Db {
         limit: i64,
         dupes: &[crate::db::DuplicatePair],
     ) -> CoreResult<MemoryContext> {
+        let (special, recent) = self.context_lists(scope, limit).await?;
+        Ok(Self::build_context(limit, dupes, special, recent))
+    }
+
+    /// The rows a session context shows: every preference, pinned memory and
+    /// the newest session summary, plus the newest ordinary memories. Two
+    /// small queries instead of decoding the whole recent history.
+    async fn context_lists(
+        &self,
+        scope: MemoryScope,
+        limit: i64,
+    ) -> CoreResult<(Vec<Memory>, Vec<Memory>)> {
+        // Each category gets its own bound: one shared limit let newer pinned
+        // memories push out every preference, or vice versa. One read
+        // transaction so the sections come from the same snapshot and a
+        // memory cannot land in two of them or in none.
+        let bound = i64::try_from(CONTEXT_SPECIAL_ROWS).unwrap_or(40);
+        let mut tx = self.pool.begin().await?;
+        let mut special = self
+            .scoped_context_rows_on(&mut tx, scope, "kind = 'preference'", bound)
+            .await?;
+        // A preference is reported as a preference even when pinned.
+        special.extend(
+            self.scoped_context_rows_on(
+                &mut tx,
+                scope,
+                "pinned = 1 AND kind <> 'preference' AND kind <> 'session_summary'",
+                bound,
+            )
+            .await?,
+        );
+        // Only the newest summary is shown.
+        special.extend(
+            self.scoped_context_rows_on(&mut tx, scope, "kind = 'session_summary'", 1)
+                .await?,
+        );
+        let recent = self
+            .scoped_context_rows_on(
+                &mut tx,
+                scope,
+                "kind <> 'preference' AND kind <> 'session_summary' AND pinned = 0",
+                limit.clamp(1, 100) * 2,
+            )
+            .await?;
+        tx.rollback().await?;
+        Ok((special, recent))
+    }
+
+    /// Context rows for one scope and filter, newest first. A project sees its
+    /// own rows and the global ones: asking for both in one OR made SQLite
+    /// sort every active memory in a temp b-tree, so each half is a plain
+    /// equality that uses the active-memories index and they merge here.
+    async fn scoped_context_rows_on(
+        &self,
+        connection: &mut sqlx::SqliteConnection,
+        scope: MemoryScope,
+        filter: &str,
+        limit: i64,
+    ) -> CoreResult<Vec<Memory>> {
+        let arms: Vec<(Option<Uuid>, &str)> = match scope {
+            MemoryScope::All => vec![(None, "")],
+            MemoryScope::GlobalOnly => {
+                vec![(None, " AND project_id IS NULL AND project_name = ''")]
+            }
+            MemoryScope::Project(id) => vec![
+                (Some(id), " AND project_id = ?"),
+                (None, " AND project_id IS NULL AND project_name = ''"),
+            ],
+        };
+        let mut rows = Vec::new();
+        for (project_id, arm) in arms {
+            let sql = format!(
+                "SELECT {MEMORY_COLUMNS} FROM memories
+                 WHERE superseded_by IS NULL AND ({filter}){arm}
+                 ORDER BY updated_at DESC LIMIT ?"
+            );
+            let mut query = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql));
+            if let Some(id) = project_id {
+                query = query.bind(id);
+            }
+            rows.extend(query.bind(limit).fetch_all(&mut *connection).await?);
+        }
+        rows.sort_by_key(|m| std::cmp::Reverse(m.updated_at));
+        rows.truncate(usize::try_from(limit).unwrap_or(0));
+        Ok(rows)
+    }
+
+    /// Groups the loaded rows into the context sections.
+    #[must_use]
+    fn build_context(
+        limit: i64,
+        dupes: &[crate::db::DuplicatePair],
+        special: Vec<Memory>,
+        recent: Vec<Memory>,
+    ) -> MemoryContext {
         let limit = usize::try_from(limit.clamp(1, 100)).unwrap_or(1);
         let mut context = MemoryContext::default();
-        for memory in self.recent_memories(scope, 200).await? {
+        for memory in special {
             match memory.kind {
                 MemoryKind::Preference => context.preferences.push(memory),
-                _ if memory.pinned => context.pinned.push(memory),
                 MemoryKind::SessionSummary => {
                     if context.last_session.is_none() {
                         context.last_session = Some(memory);
                     }
                 }
-                _ if context.memories.len() < limit => context.memories.push(memory),
-                _ => {}
+                _ => context.pinned.push(memory),
             }
         }
+        context.memories = recent.into_iter().take(limit).collect();
         context.consolidate = dupes
             .iter()
             .take(MAX_CONSOLIDATE_HINTS)
@@ -626,7 +737,7 @@ impl Db {
                 b_title: pair.b.title.clone(),
             })
             .collect();
-        Ok(context)
+        context
     }
 
     /// Memories in the same scope whose title shares words with `memory`'s

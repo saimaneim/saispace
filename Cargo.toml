@@ -37,3 +37,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[profile.release]
+# One codegen unit and thin LTO: the CLI starts and runs measurably faster;
+# stripping keeps the published archive small.
+lto = "thin"
+codegen-units = 1
+strip = true

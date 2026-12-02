@@ -106,11 +106,12 @@ top-K; the rest follow after other topics, so one subject cannot fill the list.
 The session context uses an 8,000-byte budget by default. `--max-bytes` cuts
 the rendered text to at most that size, on a character boundary.
 `SAISPACE_CONTEXT_BYTES` sets the default budget when `--max-bytes` is not
-given, with a 1,000-byte floor, so smaller values are raised to 1,000. The trailing newline the CLI
-prints and the agent hook envelope around it are not counted, and `--json` is
-not capped. It is filled in order: preferences, host lessons,
-temporary facts, pinned memories, active plan tasks, last session summary and
-recent titles.
+given, with a 1,000-byte floor, so smaller values are raised to 1,000. With
+`--source compact`, the notice that tells the agent how to reply is paid for
+out of the same budget. The trailing newline the CLI prints and the agent hook
+envelope around it are not counted, and `--json` is not capped. It is filled
+in order: preferences, host lessons, temporary facts, pinned memories, active
+plan tasks, last session summary and recent titles.
 
 ## Plan
 
