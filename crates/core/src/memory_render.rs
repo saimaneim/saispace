@@ -429,6 +429,29 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_budget_is_a_hard_cap() {
+        let prefs: Vec<Memory> = (0..5)
+            .map(|i| memory(&format!("Preferencia {i}"), &"texto ".repeat(40)))
+            .collect();
+        let context = MemoryContext {
+            preferences: prefs,
+            ..MemoryContext::default()
+        };
+        for budget in [0, 1, 40, 80, 400] {
+            let rendered = render_context_within(None, &context, budget);
+            assert!(
+                rendered.len() <= budget,
+                "budget {budget} produced {} bytes",
+                rendered.len()
+            );
+        }
+        // A normal budget still keeps the header and the preferences.
+        let rendered = render_context_within(None, &context, 2_000);
+        assert!(rendered.contains("Preferencia 0"), "{rendered}");
+        assert!(rendered.len() <= 2_000);
+    }
+
+    #[test]
     fn test_render_context_budget_cap() {
         let mut memories = Vec::new();
         let now = Utc::now();

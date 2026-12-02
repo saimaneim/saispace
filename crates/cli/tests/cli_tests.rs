@@ -1810,6 +1810,155 @@ fn a_hook_git_dir_does_not_redirect_memory_anchors() {
 }
 
 #[test]
+fn capture_reads_the_linked_worktree_not_the_main_checkout() {
+    let sb = Sandbox::new("capture-worktree");
+    let main = sb.repo();
+    let linked = sb.root.join("linked");
+    let git = |dir: &Path, args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@e.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@e.com")
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?} in {}", dir.display());
+    };
+    git(&main, &["init", "-q"]);
+    sb.write("a.rs", "x\n");
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "feat: seed"]);
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            linked.to_str().unwrap(),
+            "-b",
+            "work",
+        ],
+    );
+    fs::write(linked.join("b.rs"), "y\n").expect("write");
+    git(&linked, &["add", "."]);
+    git(&linked, &["commit", "-qm", "fix: only in the worktree"]);
+
+    let out = sb.sai(&linked, &["capture", "git", "--limit", "5"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listed = stdout(&sb.sai(&linked, &["memory", "list"]));
+    assert!(
+        listed.contains("only in the worktree"),
+        "the worktree commit was not captured: {listed}"
+    );
+}
+
+#[test]
+fn sync_import_registers_the_project_on_a_fresh_clone() {
+    let sb = Sandbox::new("sync-fresh");
+    let repo = sb.repo();
+    let saved = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Shared decision",
+            "--content",
+            "Use WAL.",
+            "--kind",
+            "decision",
+            "--topic",
+            "arch/db",
+        ],
+    );
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    let exported = sb.sai(&repo, &["sync", "export"]);
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+
+    // A fresh clone has the folder but no database: the import must register
+    // the project instead of asking for `sai init`.
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(sb.root.join(format!("db/saispace.db{suffix}")));
+    }
+    let imported = sb.sai(&repo, &["sync", "import"]);
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let listed = stdout(&sb.sai(&repo, &["memory", "list"]));
+    assert!(listed.contains("Shared decision"), "{listed}");
+    let again = sb.sai(&repo, &["sync", "import"]);
+    assert!(stdout(&again).contains("0 new"), "{}", stdout(&again));
+}
+
+#[test]
+fn completing_a_goal_with_open_tasks_is_refused() {
+    let sb = Sandbox::new("plan-complete");
+    let repo = sb.repo();
+    let goal = stdout(&sb.sai(&repo, &["plan", "goal", "Ship 1.0"]));
+    let goal_id = goal.split_whitespace().nth(1).expect("goal id").to_string();
+    let task = stdout(&sb.sai(
+        &repo,
+        &["plan", "task", "Write the docs", "--goal", &goal_id],
+    ));
+    let task_id = task.split_whitespace().nth(1).expect("task id").to_string();
+
+    let refused = sb.sai(&repo, &["plan", "complete", &goal_id]);
+    assert!(
+        !refused.status.success(),
+        "the goal was completed with an open task"
+    );
+    let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(message.contains("Write the docs"), "{message}");
+    assert!(stdout(&sb.sai(&repo, &["plan"])).contains("Write the docs"));
+
+    assert!(sb.sai(&repo, &["plan", "done", &task_id]).status.success());
+    let completed = sb.sai(&repo, &["plan", "complete", &goal_id]);
+    assert!(
+        completed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&completed.stderr)
+    );
+}
+
+#[test]
+fn a_dry_run_import_does_not_register_the_project() {
+    let sb = Sandbox::new("sync-dry-run");
+    let repo = sb.repo();
+    sb.write(".saispace/memories.jsonl", "");
+    let out = sb.sai(&repo, &["sync", "import-jsonl", "--dry-run"]);
+    assert!(
+        !out.status.success(),
+        "an unregistered folder has no project to import into"
+    );
+    // Nothing was written: a second run still reports the same problem.
+    let again = sb.sai(&repo, &["sync", "import-jsonl", "--dry-run"]);
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("not a registered project"),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+}
+
+#[test]
 fn compact_context_pays_for_its_notice_out_of_the_budget() {
     let sb = Sandbox::new("compact-budget");
     let repo = sb.repo();
@@ -1826,29 +1975,48 @@ fn compact_context_pays_for_its_notice_out_of_the_budget() {
             "decision",
         ],
     );
-    for budget in ["500", "10"] {
-        let out = sb.sai(
-            &repo,
-            &[
-                "memory",
-                "context",
-                "--source",
-                "compact",
-                "--max-bytes",
-                budget,
-            ],
-        );
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let limit: usize = budget.parse().expect("budget");
-        // The CLI prints a trailing newline; nothing else may exceed the cap.
-        assert!(
-            out.stdout.len() <= limit + 1,
-            "budget {budget}: output is {} bytes",
-            out.stdout.len()
-        );
-    }
+    let out = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "context",
+            "--source",
+            "compact",
+            "--max-bytes",
+            "500",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The CLI prints a trailing newline; nothing else may exceed the cap.
+    assert!(
+        out.stdout.len() <= 501,
+        "compact output is {} bytes",
+        out.stdout.len()
+    );
+    // Even a budget smaller than the notice obeys the cap.
+    let tiny = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "context",
+            "--source",
+            "compact",
+            "--max-bytes",
+            "10",
+        ],
+    );
+    assert!(
+        tiny.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tiny.stderr)
+    );
+    assert!(
+        tiny.stdout.len() <= 11,
+        "tiny compact output is {} bytes",
+        tiny.stdout.len()
+    );
 }
