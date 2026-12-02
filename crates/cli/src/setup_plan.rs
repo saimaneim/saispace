@@ -157,6 +157,7 @@ fn set_new_file_mode(file: &fs::File) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // Same signature as the Unix implementation.
 fn set_new_file_mode(_: &fs::File) -> std::io::Result<()> {
     Ok(())
 }
