@@ -482,6 +482,7 @@ fn sai_with_stdin_env(
     child.wait_with_output().expect("wait sai")
 }
 
+#[cfg(unix)]
 #[test]
 fn secret_run_needs_approval_and_masks_value() {
     let sb = Sandbox::new("secret");
