@@ -4,7 +4,7 @@
     "source_hash": "2e56013fe69c70f4",
     "target_ref": "docs/cli.md##CLI reference",
     "status": "acked",
-    "ack_reason": "Reviewed after the main merge; the target docs still match"
+    "ack_reason": "learn filtering only; command reference unchanged"
   },
   {
     "link_id": "mcp-docs-drift",
@@ -22,9 +22,9 @@
   },
   {
     "link_id": "rules-docs-drift",
-    "source_hash": "368ee5e1c6f4631f",
+    "source_hash": "466620c821bcd072",
     "target_ref": "docs/checks.md# Static checks",
     "status": "acked",
-    "ack_reason": "Reviewed after the main merge; the target docs still match"
+    "ack_reason": "YAML/blank-line handling only; docs/checks.md still accurate"
   }
 ]

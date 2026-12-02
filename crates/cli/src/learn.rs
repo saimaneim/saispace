@@ -106,6 +106,7 @@ fn pr(args: &PrArgs) -> CliResult<ExitCode> {
     )?);
     comments.retain(|comment| !comment.body.trim().is_empty());
 
+    comments.retain(|comment| is_actionable(&comment.body));
     let findings: Vec<Finding> = comments.iter().map(classify).collect();
     let mut by_rung: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut categories: BTreeMap<String, usize> = BTreeMap::new();
@@ -296,6 +297,31 @@ fn classify(comment: &Comment) -> Finding {
 
 fn contains_any(text: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| text.contains(needle))
+}
+
+/// Approval-only bodies and bot summaries are not findings: saving them would
+/// turn "LGTM" into an architecture convention.
+fn is_actionable(body: &str) -> bool {
+    const APPROVAL: [&str; 8] = [
+        "lgtm",
+        "looks good",
+        "approved",
+        "approve",
+        "ship it",
+        "thanks",
+        "thank you",
+        "+1",
+    ];
+    let text = body.trim().to_lowercase();
+    if text.is_empty() || text.starts_with("<!--") {
+        return false;
+    }
+    !APPROVAL.iter().any(|word| {
+        text == *word
+            || text.starts_with(&format!("{word} "))
+            || text.starts_with(&format!("{word}!"))
+            || text.starts_with(&format!("{word}."))
+    })
 }
 
 fn is_bot(login: &str) -> bool {
@@ -489,6 +515,14 @@ mod tests {
         let comments = parse_pages(text).expect("pages");
         assert_eq!(comments.len(), 2);
         assert_eq!(comments[1].body, "add a test");
+    }
+
+    #[test]
+    fn approval_bodies_are_not_findings() {
+        assert!(!is_actionable("LGTM!"));
+        assert!(!is_actionable("Looks good to me"));
+        assert!(!is_actionable("<!-- coderabbit-ai-generated:v1 -->"));
+        assert!(is_actionable("This panics on an empty list"));
     }
 
     #[test]

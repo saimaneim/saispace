@@ -595,6 +595,10 @@ fn yaml_span(text: &str, selector: &str) -> Result<Option<(usize, usize)>, Strin
         for line in text[start..].split_inclusive('\n') {
             let current = line.len() - line.trim_start().len();
             let trimmed = line.trim_start();
+            if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
+                offset += line.len();
+                continue;
+            }
             if current < indent {
                 break;
             }
@@ -617,6 +621,10 @@ fn yaml_span(text: &str, selector: &str) -> Result<Option<(usize, usize)>, Strin
     for line in text[start..].split_inclusive('\n') {
         let current = line.len() - line.trim_start().len();
         let trimmed = line.trim_start();
+        if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
+            offset += line.len();
+            continue;
+        }
         if current < indent {
             break;
         }
@@ -995,10 +1003,11 @@ fn parse_yaml_block(lines: &[(usize, &str)], cursor: &mut usize, indent: usize) 
 
 fn yaml_value(text: &str) -> Json {
     let text = text.split(" #").next().unwrap_or(text).trim();
-    if (text.starts_with('"') && text.ends_with('"'))
-        || (text.starts_with('\'') && text.ends_with('\''))
+    if text.len() > 1
+        && ((text.starts_with('"') && text.ends_with('"'))
+            || (text.starts_with('\'') && text.ends_with('\'')))
     {
-        return Json::String(text[1..text.len().saturating_sub(1)].to_string());
+        return Json::String(text[1..text.len() - 1].to_string());
     }
     if let Ok(number) = text.parse::<i64>() {
         return Json::from(number);
