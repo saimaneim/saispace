@@ -100,6 +100,10 @@ fn pr(args: &PrArgs) -> CliResult<ExitCode> {
         &repo,
         &format!("repos/{repo}/issues/{}/comments", args.number),
     )?);
+    comments.extend(fetch(
+        &repo,
+        &format!("repos/{repo}/pulls/{}/reviews", args.number),
+    )?);
     comments.retain(|comment| !comment.body.trim().is_empty());
 
     let findings: Vec<Finding> = comments.iter().map(classify).collect();
@@ -380,6 +384,28 @@ fn save(
     Ok(())
 }
 
+/// A stable topic per finding, so two unrelated conventions in the same
+/// category do not overwrite each other.
+fn topic_key(finding: &Finding) -> String {
+    let mut slug = format!(
+        "{}-{}",
+        finding
+            .file
+            .trim_start_matches('/')
+            .replace(['/', '.'], "-"),
+        finding.line.unwrap_or(0)
+    );
+    if finding.file.is_empty() {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in finding.excerpt.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        slug = format!("{hash:08x}");
+    }
+    format!("review/{}/{}", finding.category, slug.trim_matches('-'))
+}
+
 /// Rung 4 findings are conventions no link, check or test can hold: they are
 /// saved as active memories with a stable topic so a later PR updates the note
 /// instead of piling duplicates.
@@ -415,7 +441,7 @@ fn persist_memories(number: u64, findings: &[Finding]) -> CliResult<usize> {
                     "{}\n\nFrom the review of PR #{number} by {} at {location}.",
                     finding.excerpt, finding.author
                 ),
-                topic_key: Some(format!("review/{}", finding.category)),
+                topic_key: Some(topic_key(finding)),
             })
             .await?;
             saved += 1;

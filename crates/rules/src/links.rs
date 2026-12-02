@@ -191,6 +191,11 @@ impl LinkDef {
                 }
             }
             "drift" => {
+                for pattern in &self.watch {
+                    if compile_glob(pattern).is_none() {
+                        return Err(invalid(format!("invalid watch glob `{pattern}`")));
+                    }
+                }
                 if self.watch.is_empty() {
                     return Err(invalid("missing watch".to_string()));
                 }
@@ -206,6 +211,11 @@ impl LinkDef {
                     "kind must be value, set or drift, found {other}"
                 )));
             }
+        }
+        if let Some(glob) = self.source.strip_prefix("glob:")
+            && compile_glob(glob).is_none()
+        {
+            return Err(invalid(format!("invalid source glob `{glob}`")));
         }
         Ok(())
     }
@@ -347,20 +357,30 @@ fn set_scalar(text: &str, file: &str, selector: &str, value: &Json) -> Result<St
 
 fn render_scalar(value: &Json, extension: &str) -> String {
     match value {
-        Json::String(text) if extension == "toml" => {
-            format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-        }
-        Json::String(text)
-            if (extension == "yaml" || extension == "yml")
-                && text
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/')) =>
-        {
-            text.clone()
-        }
+        Json::String(text) if extension == "toml" => toml_string(text),
         Json::String(text) => serde_json::to_string(text).unwrap_or_default(),
         other => scalar(other),
     }
+}
+
+fn toml_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for character in text.chars() {
+        match character {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            control if control.is_control() => {
+                let _ =
+                    std::fmt::Write::write_fmt(&mut out, format_args!("\\u{:04X}", control as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Byte span of the value at a dotted path in JSON, tracked by a small scanner
@@ -516,41 +536,50 @@ fn toml_span(text: &str, selector: &str) -> Option<(usize, usize)> {
     let header = (!table_path.is_empty()).then(|| format!("[{}]", table_path.join(".")));
     let dotted = segments.join(".");
     let mut in_table = header.is_none();
+    let mut at_root = true;
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim();
-        if let Some(equal) = line.find('=')
-            && line[..equal].trim() == dotted
-        {
-            let tail = &line[equal + 1..];
-            let tail_end = tail.find('\n').unwrap_or(tail.len());
-            let comment = tail[..tail_end].find('#').unwrap_or(tail_end);
-            let raw = &tail[..comment];
-            let leading = raw.len() - raw.trim_start().len();
-            let value = raw.trim();
-            let start = offset + equal + 1 + leading;
-            return Some((start, start + value.len()));
-        }
         if trimmed.starts_with('[') {
-            in_table = header
-                .as_deref()
-                .is_some_and(|header| trimmed.starts_with(header));
-        } else if in_table
-            && let Some(equal) = line.find('=')
-            && line[..equal].trim() == *key
-        {
-            let tail = &line[equal + 1..];
-            let tail_end = tail.find('\n').unwrap_or(tail.len());
-            let comment = tail[..tail_end].find('#').unwrap_or(tail_end);
-            let raw = &tail[..comment];
-            let leading = raw.len() - raw.trim_start().len();
-            let value = raw.trim();
-            let start = offset + equal + 1 + leading;
-            return Some((start, start + value.len()));
+            at_root = false;
+            in_table = header.as_deref().is_some_and(|header| {
+                trimmed == header
+                    || trimmed.starts_with(&format!("{header} "))
+                    || trimmed.starts_with(&format!("{header}#"))
+            });
+        } else if let Some(equal) = line.find('=') {
+            let name = line[..equal].trim();
+            if (in_table && name == *key) || (at_root && name == dotted) {
+                let tail = &line[equal + 1..];
+                let tail_end = tail.find('\n').unwrap_or(tail.len());
+                let comment = toml_comment(&tail[..tail_end]);
+                let raw = &tail[..comment];
+                let leading = raw.len() - raw.trim_start().len();
+                let value = raw.trim();
+                let start = offset + equal + 1 + leading;
+                return Some((start, start + value.len()));
+            }
         }
         offset += line.len();
     }
     None
+}
+
+/// Index of the first `#` outside a quoted value.
+fn toml_comment(tail: &str) -> usize {
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, character) in tail.char_indices() {
+        match (quote, character) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some(_), '\\') => escaped = true,
+            (Some(current), c) if c == current => quote = None,
+            (None, '"' | '\'') => quote = Some(character),
+            (None, '#') => return index,
+            _ => {}
+        }
+    }
+    tail.len()
 }
 
 fn yaml_span(text: &str, selector: &str) -> Result<Option<(usize, usize)>, String> {
@@ -566,12 +595,12 @@ fn yaml_span(text: &str, selector: &str) -> Result<Option<(usize, usize)>, Strin
         for line in text[start..].split_inclusive('\n') {
             let current = line.len() - line.trim_start().len();
             let trimmed = line.trim_start();
+            if current < indent {
+                break;
+            }
             if current == indent
                 && trimmed.starts_with(parent)
                 && trimmed[parent.len()..].trim_start().starts_with(':')
-                && (trimmed.len() == parent.len()
-                    || !trimmed[parent.len()..]
-                        .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
             {
                 found = Some(offset + line.len());
                 indent = text[found.unwrap_or(offset)..]
@@ -588,6 +617,9 @@ fn yaml_span(text: &str, selector: &str) -> Result<Option<(usize, usize)>, Strin
     for line in text[start..].split_inclusive('\n') {
         let current = line.len() - line.trim_start().len();
         let trimmed = line.trim_start();
+        if current < indent {
+            break;
+        }
         if current == indent
             && trimmed.starts_with(key)
             && trimmed[key.len()..].trim_start().starts_with(':')
@@ -963,7 +995,11 @@ fn parse_yaml_block(lines: &[(usize, &str)], cursor: &mut usize, indent: usize) 
 
 fn yaml_value(text: &str) -> Json {
     let text = text.split(" #").next().unwrap_or(text).trim();
-    let text = text.trim_matches('"').trim_matches('\'');
+    if (text.starts_with('"') && text.ends_with('"'))
+        || (text.starts_with('\'') && text.ends_with('\''))
+    {
+        return Json::String(text[1..text.len().saturating_sub(1)].to_string());
+    }
     if let Ok(number) = text.parse::<i64>() {
         return Json::from(number);
     }
@@ -1036,8 +1072,11 @@ fn block_range(text: &str, id: &str) -> Option<(usize, usize)> {
     let start_marker = format!("{BLOCK_START}{id} -->");
     let start = text.find(&start_marker)?;
     let content_start = start + start_marker.len();
-    let end = text[content_start..].find(BLOCK_END)? + content_start;
-    Some((content_start, end))
+    let relative_end = text[content_start..].find(BLOCK_END)?;
+    if text[content_start..content_start + relative_end].contains(BLOCK_START) {
+        return None;
+    }
+    Some((content_start, content_start + relative_end))
 }
 
 fn replace_block(text: &str, id: &str, rendered: &str) -> Option<String> {
@@ -1182,6 +1221,13 @@ fn collect_files(root: &Path, pattern: &str) -> Vec<String> {
     files
 }
 
+fn feed(hash: &mut u64, bytes: &[u8]) {
+    for byte in bytes {
+        *hash ^= u64::from(*byte);
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+}
+
 fn watch_hash(root: &Path, patterns: &[String]) -> String {
     let mut files = BTreeSet::new();
     for pattern in patterns {
@@ -1191,15 +1237,14 @@ fn watch_hash(root: &Path, patterns: &[String]) -> String {
     }
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for file in files {
-        for byte in file.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        if let Ok(bytes) = fs::read(root.join(&file)) {
-            for byte in bytes {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        feed(&mut hash, &(file.len() as u64).to_le_bytes());
+        feed(&mut hash, file.as_bytes());
+        match fs::read(root.join(&file)) {
+            Ok(bytes) => {
+                feed(&mut hash, &(bytes.len() as u64).to_le_bytes());
+                feed(&mut hash, &bytes);
             }
+            Err(_) => feed(&mut hash, b"unreadable"),
         }
     }
     format!("{hash:016x}")
@@ -1250,7 +1295,7 @@ mod tests {
                 &Json::String("2.0.0".into())
             )
             .expect("yaml"),
-            yaml.replace("1.0.0", "2.0.0")
+            yaml.replace("1.0.0", "\"2.0.0\"")
         );
     }
 
@@ -1276,7 +1321,66 @@ mod tests {
                 &Json::String("2.0.0".into())
             )
             .expect("yaml prefix"),
-            yaml.replace("1.0.0", "2.0.0")
+            yaml.replace("1.0.0", "\"2.0.0\"")
+        );
+    }
+
+    #[test]
+    fn hash_frames_paths_and_contents() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "a", "xb");
+        write(root, "b", "y");
+        let def = link(
+            root,
+            "pair",
+            "kind = \"drift\"\nwatch = [\"a\", \"b\"]\ntarget = \"docs.md##X\"\nprompt = \"Review.\"\n",
+        );
+        let first = drift_inputs(root, std::slice::from_ref(&def));
+        write(root, "a", "x");
+        write(root, "b", "by");
+        let second = drift_inputs(root, std::slice::from_ref(&def));
+        assert_ne!(first[0].hash, second[0].hash);
+    }
+
+    #[test]
+    fn a_block_cannot_swallow_the_next_block() {
+        let text = "<!-- sai:link:one -->\na\n<!-- sai:link:two -->\nb\n<!-- /sai:link -->";
+        assert!(block_range(text, "one").is_none());
+        assert!(block_range(text, "two").is_some());
+    }
+
+    #[test]
+    fn yaml_autofix_stops_at_a_dedent_and_preserves_quotes() {
+        let yaml = "app:\n  name: x\nother:\n  version: 9\n";
+        assert!(
+            set_scalar(
+                yaml,
+                "config.yaml",
+                "app.version",
+                &Json::String("1".into())
+            )
+            .is_err()
+        );
+        let quoted = "app:\n  code: \"001\"\n";
+        assert_eq!(
+            set_scalar(
+                quoted,
+                "config.yaml",
+                "app.code",
+                &Json::String("002".into())
+            )
+            .expect("quoted yaml"),
+            "app:\n  code: \"002\"\n"
+        );
+    }
+
+    #[test]
+    fn toml_comment_marker_inside_a_string_is_not_a_comment() {
+        let toml = "version = \"old#tag\" # keep\n";
+        assert_eq!(
+            set_scalar(toml, "Cargo.toml", "version", &Json::String("new".into())).expect("toml"),
+            "version = \"new\" # keep\n"
         );
     }
 

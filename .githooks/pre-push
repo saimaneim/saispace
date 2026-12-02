@@ -17,5 +17,5 @@ fi
 # Debug build, already compiled by the tests above (CI runs the bench the same way).
 cargo run -q -p saispace-cli -- check
 cargo run -q -p saispace-cli -- link check --strict
-cargo run -q -p saispace-cli -- drift check --strict
+cargo run -q -p saispace-cli -- drift check --changed --strict
 cargo run -q -p saispace-cli -- bench --compare

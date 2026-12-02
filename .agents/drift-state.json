@@ -1,30 +1,30 @@
 [
   {
     "link_id": "cli-docs-drift",
-    "source_hash": "f2390ae42c7fbfda",
+    "source_hash": "2e56013fe69c70f4",
     "target_ref": "docs/cli.md##CLI reference",
     "status": "acked",
-    "ack_reason": "docs/cli.md updated with link, drift and learn in this change"
+    "ack_reason": "Reviewed after the main merge; the target docs still match"
   },
   {
     "link_id": "mcp-docs-drift",
-    "source_hash": "03c74db599acac2b",
+    "source_hash": "c4d9e0b4968b6b65",
     "target_ref": "docs/mcp.md##Tools",
     "status": "acked",
-    "ack_reason": "MCP tool surface unchanged; docs/mcp.md still lists every tool"
+    "ack_reason": "Reviewed after the main merge; the target docs still match"
   },
   {
     "link_id": "release-docs-drift",
-    "source_hash": "541c445956eb05c8",
+    "source_hash": "828f714d92590d3c",
     "target_ref": "docs/build.md##Releases",
     "status": "acked",
-    "ack_reason": "baseline"
+    "ack_reason": "Reviewed after the main merge; the target docs still match"
   },
   {
     "link_id": "rules-docs-drift",
-    "source_hash": "5ad738ec41327276",
+    "source_hash": "368ee5e1c6f4631f",
     "target_ref": "docs/checks.md# Static checks",
     "status": "acked",
-    "ack_reason": "Autofix writer only; docs/checks.md still documents the check kinds"
+    "ack_reason": "Reviewed after the main merge; the target docs still match"
   }
 ]

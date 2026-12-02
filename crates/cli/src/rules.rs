@@ -284,7 +284,7 @@ fn changed_paths(root: &Path) -> CliResult<Vec<PathBuf>> {
         if output.status.success() {
             for line in String::from_utf8_lossy(&output.stdout).lines() {
                 if !line.trim().is_empty() {
-                    paths.push(absolute(root, Path::new(line.trim())));
+                    paths.push(root.join(line.trim()));
                 }
             }
         }

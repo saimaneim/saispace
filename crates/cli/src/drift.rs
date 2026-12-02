@@ -148,7 +148,6 @@ async fn run_async(args: &DriftArgs) -> CliResult<ExitCode> {
                         )
                         .await?;
                     }
-                    Some(drift) if drift.source_hash == input.hash => {}
                     Some(_) if touched.contains(&target) => {
                         db.save_drift(
                             project.id,
@@ -160,6 +159,7 @@ async fn run_async(args: &DriftArgs) -> CliResult<ExitCode> {
                         )
                         .await?;
                     }
+                    Some(drift) if drift.source_hash == input.hash => {}
                     Some(_) => {
                         db.save_drift(
                             project.id,
@@ -174,7 +174,14 @@ async fn run_async(args: &DriftArgs) -> CliResult<ExitCode> {
                 }
             }
             export_state(&root, &db, project.id).await?;
-            let open = db.list_drifts(project.id, Some("open")).await?;
+            let active: std::collections::HashSet<String> =
+                links.iter().map(|link| link.id.clone()).collect();
+            let open: Vec<_> = db
+                .list_drifts(project.id, Some("open"))
+                .await?
+                .into_iter()
+                .filter(|drift| active.contains(&drift.link_id))
+                .collect();
             if *json {
                 crate::out!("{}", serde_json::to_string_pretty(&open)?);
             } else if !open.is_empty() {
