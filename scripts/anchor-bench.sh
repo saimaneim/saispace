@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Builds a 30-file repository with 20 commits (10 comments, 10 body changes)
+# and times an incremental `sai anchor refresh` from a clean index each run.
+#   SAI=/path/to/sai scripts/anchor-bench.sh [runs]
+set -euo pipefail
+
+sai="${SAI:-sai}"
+runs="${1:-3}"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+repo="$work/repo"
+db="$work/index.db"
+mkdir -p "$repo/src"
+git -C "$repo" init -q
+for i in $(seq 0 29); do
+  printf 'fn target_%s() -> i32 { %s }\n' "$i" "$i" > "$repo/src/f$i.rs"
+done
+git -C "$repo" add -A
+GIT_AUTHOR_NAME=bench GIT_AUTHOR_EMAIL=bench@example.com \
+GIT_COMMITTER_NAME=bench GIT_COMMITTER_EMAIL=bench@example.com \
+  git -C "$repo" commit -qm initial
+
+(
+  cd "$repo"
+  SAISPACE_DB_PATH="$db" "$sai" anchor index --full >/dev/null
+)
+sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
+cp "$db" "$work/base.db"
+cd "$repo"
+
+for i in $(seq 0 19); do
+  if [ "$i" -lt 10 ]; then
+    printf 'fn target_%s() -> i32 {\n    // non-semantic\n    %s\n}\n' "$i" "$i" \
+      > "$repo/src/f$i.rs"
+    msg="comment $i"
+  else
+    printf 'fn target_%s() -> i32 { %s }\n' "$i" "$((100 + i))" > "$repo/src/f$i.rs"
+    msg="body $i"
+  fi
+  git -C "$repo" add -A
+  GIT_AUTHOR_NAME=bench GIT_AUTHOR_EMAIL=bench@example.com \
+  GIT_COMMITTER_NAME=bench GIT_COMMITTER_EMAIL=bench@example.com \
+    git -C "$repo" commit -qm "$msg"
+done
+
+for run in $(seq 1 "$runs"); do
+  cp "$work/base.db" "$work/run.db"
+  rm -f "$work/run.db-wal" "$work/run.db-shm"
+  TIMEFORMAT="run $run: %R s"
+  time env SAISPACE_DB_PATH="$work/run.db" "$sai" anchor refresh >/dev/null
+done

@@ -96,7 +96,7 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 - **Links that never drift:** `.agents/links/*.toml` keeps versions, generated benchmark blocks and docs sets in step, and `sai drift` queues the reviews a change owes.
 - **Secrets stay out:** credentials matching known formats or vault names are redacted before writing to SQLite; stored secrets are injected only through `sai secret run`, with per-agent approval and masked output.
 - **Captured from git:** `sai capture git` turns fix/feat commits into memories anchored to the files they touched, and `sai sync jsonl` versions them as a deterministic file.
-- **Anchored to the code:** a memory saved in a repo records the commit and the files it is about; a search marks `stale` when they changed and `orphaned` when they are gone.
+- **Anchored to the symbol:** `sai anchor index` parses Rust, Python, TS/JS and Go; `sai anchor add` ties a memory to a function, method, struct, trait or class. `sai anchor refresh` marks it `stale` only when the body or signature changed, and `orphaned` only when the symbol disappeared. Comments and reformatting stay fresh.
 - **History survives:** replacing, merging or consolidating a memory keeps the old version as superseded instead of deleting it (`--supersedes`, `--include-superseded` to audit), and `sai sync` shares non-personal project memory through git.
 
 ## Docs
@@ -106,6 +106,7 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 | [docs/cli.md](docs/cli.md) | Every command, project resolution and memory behavior |
 | [docs/mcp.md](docs/mcp.md) | Registering the MCP server and its tools |
 | [docs/checks.md](docs/checks.md) | Writing and running `.agents/checks` rules |
+| [docs/symbol-anchoring.md](docs/symbol-anchoring.md) | Symbol hashes, policies, qualified names and limitations |
 | [docs/lifecycle.md](docs/lifecycle.md) | Hooks, corrections and memory kinds |
 | [docs/bench.md](docs/bench.md) | What `sai bench` measures and how to read it |
 | [docs/build.md](docs/build.md) | Building, testing and releasing |

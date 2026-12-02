@@ -1,0 +1,68 @@
+# Symbol anchoring
+
+A memory can be anchored to a function, method, struct, trait or class. The
+goal is to avoid marking it stale when only a comment or formatting changed,
+and to catch a real body or signature change.
+
+## Semantic policy
+
+- `body` (default): compares `body_hash`. Comments, whitespace and formatting
+  are ignored. Literals are semantic: `1` to `2` is a change.
+- `signature`: compares `signature_hash` (name, parameter names and types,
+  return type, generics). A body-only change is fresh.
+- `file`: keeps the old v0.2.0 file-level behavior for legacy anchors.
+
+A parameter rename changes both hashes: the identifier appears in the
+signature and in the body. This is intentional under the current policy.
+
+`content_hash` is `blake3(signature_hash_hex || body_hash_hex)`.
+
+## Qualified names
+
+| Language | Example | Convention |
+| --- | --- | --- |
+| Rust | `impl::method`, `mod::function` | `::` between the impl/module and the item |
+| Python | `Class::method` | `::` between class and method |
+| TypeScript/JavaScript | `Class::method` | `::` between class and method |
+| Go | `Type::Method`, `Function` | receiver type for methods |
+
+A function moved to another file keeps the same name but the old row receives
+`removed_at`; the old anchor becomes `orphaned`. Re-anchor manually in this
+phase. Phase 2's call-graph work will resolve moves.
+
+## Index
+
+```sh
+sai anchor index --full          # all supported files
+sai anchor index                 # changed files + new/outdated parser entries
+sai anchor add <memory> --symbol <qualified> --file <path> --kind body
+sai anchor refresh --explain
+sai anchor explain <memory>
+sai anchor status [<memory>]
+sai anchor backfill
+```
+
+The incremental path walks the repository with `ignore` (so `.gitignore`
+applies), asks `git diff --name-only <last>..HEAD`, and skips files whose blob
+and `parser_version` did not change. `symbol_parse_meta.parsed_at` only moves
+when a file is actually parsed.
+
+`symbols` are never deleted: a missing file or symbol gets `removed_at`, which
+keeps diagnostics and tests possible.
+
+## Tables
+
+- `symbols`: one row per parsed symbol and its three hashes.
+- `symbol_anchors`: memory ↔ symbol with the chosen policy and cached verdict.
+- `symbol_parse_meta`: file blob, parser version and last parse.
+
+The original `memory_anchors` table stays as the legacy file-level model. New
+`--kind file` anchors continue to use it; `sai anchor backfill` can promote an
+old file anchor to a body anchor when exactly one symbol name appears in the
+memory text.
+
+## Phase 2 hook
+
+`transitive_impact(symbol_id)` exists and returns an empty vector. Its
+`TODO(fase-2): callers via tree-sitter query` is the only planned change for
+caller impact; no refactor is needed.
