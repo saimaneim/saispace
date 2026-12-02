@@ -4,7 +4,7 @@ use crate::{CliError, CliResult};
 use saispace_core::anchor::{AnchorKind, index_repo};
 use saispace_core::db::symbol_anchors::AnchorStatus;
 use saispace_core::{Db, default_db_path, short_id};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 #[derive(clap::Args)]
 pub struct IndexArgs {
@@ -97,7 +97,12 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
         super::AnchorCommand::Explain { memory_id } => {
             let db = runtime.block_on(Db::open(&db_path))?;
             let memory_id = runtime.block_on(db.resolve_memory_id(memory_id))?;
-            let rows = runtime.block_on(db.symbol_anchor_status(memory_id))?;
+            let mut rows = runtime.block_on(db.symbol_anchor_status(memory_id))?;
+            for row in &mut rows {
+                if let Some(commit) = causing_commit(&root, &row.file_path) {
+                    row.commit = Some(commit);
+                }
+            }
             if rows.is_empty() {
                 out!("no symbol anchors for {}", short_id(memory_id));
             }
@@ -122,6 +127,22 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn causing_commit(root: &std::path::Path, file: &str) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["log", "-1", "--format=%H", "--", file])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .ok()?;
+    let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    output
+        .status
+        .success()
+        .then_some(commit)
+        .filter(|s| !s.is_empty())
+}
+
 fn print_rows(rows: &[AnchorStatus], explain: bool) {
     out!("memory | symbol | verdict | reason");
     for row in rows {
@@ -134,11 +155,12 @@ fn print_rows(rows: &[AnchorStatus], explain: bool) {
         );
         if explain {
             out!(
-                "  {}:{} anchor={} observed={} commit={}",
+                "  {}:{} anchor_hash={} current_hash={} reason={} commit={}",
                 row.file_path,
                 row.kind,
                 row.anchor_hash,
                 row.observed_hash,
+                row.reason.as_deref().unwrap_or("-"),
                 row.commit.as_deref().unwrap_or("-")
             );
         }
