@@ -123,9 +123,8 @@ async fn anchor_corpus_real_history() {
     }
 
     let mut false_positives = 0usize;
-    let mut false_negatives = 0usize;
     let mut checked = 0usize;
-    println!("file | symbol | expected | got");
+    println!("file | symbol | expected_from_hashes | got");
     for (memory_id, file, qualified, old_symbol) in anchored {
         let expected = match new.get(&(file.clone(), qualified.clone(), old_symbol.kind.clone())) {
             None => "orphaned",
@@ -140,14 +139,9 @@ async fn anchor_corpus_real_history() {
         if expected == "fresh" && got != "fresh" {
             false_positives += 1;
         }
-        if expected != "fresh" && got == "fresh" {
-            false_negatives += 1;
-        }
         if expected != got {
             println!("{file} | {qualified} | {expected} | {got}");
         }
     }
-    println!(
-        "checked={checked} false_positives={false_positives} false_negatives={false_negatives}"
-    );
+    println!("checked={checked} false_positives={false_positives} false_negatives=not_labeled");
 }

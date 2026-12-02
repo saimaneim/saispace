@@ -85,8 +85,19 @@ SAI_REAL_REPO=/path/to/repo cargo test -p saispace-core \
 
 It compares `HEAD~1` against `HEAD`, anchors every symbol of the changed files
 at the old commit, then reports false positives (non-semantic changes marked
-stale/orphaned) and false negatives (semantic changes left fresh) separately.
-The manual result is recorded in `docs/notes/prompt-1-5-closeout.md`.
+stale/orphaned). False negatives require a human label for every symbol; the
+test therefore prints `false_negatives=not_labeled` and makes no claim about
+them. The manual FP result is recorded in
+`docs/notes/prompt-1-5-closeout.md`.
+
+The ripgrep sample was **not verified** to contain a pure comment-only or
+format-only commit. Those cases are exercised by the synthetic corpus
+(`anchor_corpus.rs`); the real-history test is a sanity check, not proof that
+the 30 commits cover them.
+
+The save-latency comparison in the closeout used **debug** builds on purpose,
+to isolate the code change. Its absolute numbers are not comparable with the
+release numbers in the original Phase D or with the final `sai bench` run.
 
 ## Backfill policy B
 

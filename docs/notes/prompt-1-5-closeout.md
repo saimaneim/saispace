@@ -35,8 +35,8 @@ it is documented as such in `docs/symbol-anchoring.md`.
 Real-history run on a shallow clone of `BurntSushi/ripgrep` (30 commits):
 
 ```text
-file | symbol | expected | got
-checked=177 false_positives=0 false_negatives=0
+file | symbol | expected_from_hashes | got
+checked=177 false_positives=0 false_negatives=not_labeled
 ```
 
 Command:
@@ -46,7 +46,7 @@ SAI_REAL_REPO=/tmp/opencode/ripgrep-real cargo test -p saispace-core \
   --test anchor_corpus_real_history -- --ignored --nocapture
 ```
 
-False positives and false negatives are counted separately in the test output.
+False positives are automatic (same hash expected fresh). False negatives are **not labelled**: the test prints `not_labeled` instead of claiming zero. The ripgrep sample is not verified to contain pure cosmetic commits; that coverage comes from the synthetic corpus.
 
 ## 3. README
 
@@ -96,12 +96,24 @@ lib.rs:function anchor_hash=43e05... current_hash=dc206... reason=body_changed c
 the last commit that touched the file; the limitation is documented in
 `docs/symbol-anchoring.md#explain-hashes-and-commit`.
 
+The reported `186dd604` was checked in the local fixture
+`/tmp/opencode/anchor-readme2/repo`:
+
+```text
+186dd60 change body
+ .saispace.toml | 1 +
+ lib.rs         | 2 +-
+2 files changed, 2 insertions(+), 1 deletion(-)
+```
+
+`lib.rs` changed exactly the body line from `a + b` to `a + b + 1`.
+
 ## Closeout table
 
 | Item | State | Evidence | Decision |
 | --- | --- | --- | --- |
 | 1. Save latency | Closed | 4 kept runs per series; median 6.162 vs 5.974 ms (-3.05%) | Noise/improvement; no profile, no issue |
-| 2. Corpus | Closed | Synthetic documented; ripgrep run `checked=177 false_positives=0 false_negatives=0` | Honest synthetic + real-history test |
+| 2. Corpus | Closed | Synthetic documented; ripgrep run `checked=177 false_positives=0 false_negatives=not_labeled` | FP automatic; FN requires human labels |
 | 3. README | Closed | End-to-end flow executed; `fresh` then `stale` | Documented |
 | 4. Backfill | Closed | `anchor_backfill` test; 0 new `symbol_anchors` rows | Policy B |
 | 5. MCP read-only | Closed | Handler test; four table snapshots equal | Read-only confirmed |
