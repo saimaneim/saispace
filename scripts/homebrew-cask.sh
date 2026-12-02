@@ -18,8 +18,11 @@ sha256_of() {
     exit 1
   fi
   # A cask that installs an app the archive does not ship can only fail on the
-  # user's machine: reject it here instead.
-  if ! tar -tzf "$file" | grep -qx 'saispace.app/'; then
+  # user's machine: reject it here instead. `grep -c` reads the whole stream:
+  # `grep -q` closes the pipe early and `tar` then fails under `pipefail`.
+  local app_entries
+  app_entries=$(tar -tzf "$file" | grep -c '^saispace\.app/$' || true)
+  if [ "$app_entries" -eq 0 ]; then
     echo "$file does not contain saispace.app" >&2
     exit 1
   fi
