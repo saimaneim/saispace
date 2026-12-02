@@ -48,6 +48,16 @@ impl SaiSpaceServer {
         tools.len() + INSTRUCTIONS.len()
     }
 
+    /// Every tool with its input schema, sorted by name. The MCP contract
+    /// snapshot in `tests/snapshots/mcp_tools.json` compares this value, so a
+    /// schema change fails the test until the snapshot is updated on purpose.
+    #[must_use]
+    pub fn tool_contract() -> serde_json::Value {
+        let mut tools = Self::advertised_tools().list_all();
+        tools.sort_by(|left, right| left.name.cmp(&right.name));
+        serde_json::to_value(tools).unwrap_or(serde_json::Value::Null)
+    }
+
     fn advertised_tools() -> ToolRouter<Self> {
         let mut tool_router = Self::project_tool_router();
         tool_router.merge(Self::task_tool_router());
