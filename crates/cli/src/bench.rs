@@ -19,6 +19,8 @@ use uuid::Uuid;
 
 #[path = "bench_external.rs"]
 mod bench_external;
+#[path = "bench_locomo.rs"]
+mod bench_locomo;
 
 const BENCH_VERSION: u32 = 1;
 const CONTEXT_LIMIT: i64 = 12;
@@ -56,9 +58,23 @@ pub struct BenchArgs {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Evaluate retrieval on a local LongMemEval-S JSON file instead of the fixtures"
+        help = "Evaluate retrieval on a local LongMemEval-S JSON file instead of the fixtures (same as --dataset longmemeval-s)"
     )]
     pub external_longmemeval: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "External retrieval dataset: longmemeval-s, longmemeval-m or locomo (needs --input)"
+    )]
+    pub dataset: Option<String>,
+    #[arg(long, value_name = "PATH", help = "JSON file of the --dataset")]
+    pub input: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Only the first N questions (LongMemEval) or conversations (LoCoMo)"
+    )]
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1302,13 +1318,36 @@ fn execute_with_paths(
 
 pub fn run(args: &BenchArgs) -> CliResult<ExitCode> {
     let cwd = std::env::current_dir()?;
+    if let Some(name) = &args.dataset {
+        let dataset = bench_external::Dataset::parse(name).map_err(CliError::Usage)?;
+        let input = args.input.as_ref().ok_or_else(|| {
+            CliError::Usage(format!("--dataset {} needs --input <file>", dataset.name()))
+        })?;
+        let path = if input.is_absolute() {
+            input.clone()
+        } else {
+            cwd.join(input)
+        };
+        return bench_external::run(dataset, &path, args.json, args.limit);
+    }
+    if args.input.is_some() {
+        return Err(CliError::Usage(format!(
+            "--input needs --dataset: {}",
+            bench_external::DATASET_NAMES
+        )));
+    }
     if let Some(external) = &args.external_longmemeval {
         let path = if external.is_absolute() {
             external.clone()
         } else {
             cwd.join(external)
         };
-        return bench_external::run(&path, args.json);
+        return bench_external::run(
+            bench_external::Dataset::LongMemEvalS,
+            &path,
+            args.json,
+            args.limit,
+        );
     }
     let root = find_root(&cwd);
     let fixtures_dir = match &args.fixtures {
@@ -1534,6 +1573,9 @@ mod tests {
             compare: true,
             fixtures: None,
             external_longmemeval: None,
+            dataset: None,
+            input: None,
+            limit: None,
         };
         assert_eq!(
             apply_history_and_compare(&no_hist, &report, &history).expect("no hist"),
@@ -1546,6 +1588,9 @@ mod tests {
             compare: false,
             fixtures: None,
             external_longmemeval: None,
+            dataset: None,
+            input: None,
+            limit: None,
         };
         assert_eq!(
             apply_history_and_compare(&record, &report, &history).expect("record"),

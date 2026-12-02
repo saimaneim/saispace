@@ -29,18 +29,18 @@ struct Anchor {
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(root)
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        // Under a Git hook these point at the hook's repository, which would
-        // override `-C` and anchor files to the wrong repo.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .output()
-        .ok()?;
+        .env("GIT_TERMINAL_PROMPT", "0");
+    // Under a Git hook these point at the hook's repository, which would
+    // override `-C` and anchor files to the wrong repo.
+    for var in crate::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    let output = command.output().ok()?;
     output
         .status
         .success()

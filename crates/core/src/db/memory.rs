@@ -439,6 +439,37 @@ impl Db {
         }
     }
 
+    /// Inserts many memories in one transaction, in order.
+    ///
+    /// The bulk path for a benchmark haystack or an import: one commit instead
+    /// of one per memory, with the same validation, secret scrubbing and topic
+    /// upsert as [`Self::save_memory`]. Feed it empty topic keys to append.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first validation error; nothing is stored in that case.
+    pub async fn save_memories_batch(
+        &self,
+        inputs: Vec<SaveMemoryInput>,
+    ) -> CoreResult<Vec<Memory>> {
+        // Resolved before the transaction opens: the in-memory pool has a
+        // single connection, and a read from inside the transaction would
+        // wait for itself.
+        let mut prepared = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            prepared.push(self.prepare_memory(input, Utc::now(), None).await?);
+        }
+        let mut tx = self.pool.begin().await?;
+        let mut saved = Vec::with_capacity(prepared.len());
+        for row in &prepared {
+            if let Some(memory) = insert_memory(&mut tx, row, Overwrite::Always).await? {
+                saved.push(memory);
+            }
+        }
+        tx.commit().await?;
+        Ok(saved)
+    }
+
     async fn upsert_memory(
         &self,
         input: SaveMemoryInput,
@@ -446,6 +477,19 @@ impl Db {
         created_at: Option<DateTime<Utc>>,
         overwrite: Overwrite,
     ) -> CoreResult<Option<Memory>> {
+        let row = self.prepare_memory(input, updated_at, created_at).await?;
+        let mut connection = self.pool.acquire().await?;
+        insert_memory(&mut connection, &row, overwrite).await
+    }
+
+    /// Validates, scrubs and resolves the names a memory row needs, without
+    /// touching a transaction.
+    async fn prepare_memory(
+        &self,
+        input: SaveMemoryInput,
+        updated_at: DateTime<Utc>,
+        created_at: Option<DateTime<Utc>>,
+    ) -> CoreResult<PreparedMemory> {
         let title = text_with_limit("title", &input.title, MAX_MEMORY_TITLE_CHARS)?;
         let content = text_with_limit("content", &input.content, MAX_MEMORY_CONTENT_CHARS)?;
         let title = self.scrub_secrets(&title).await?;
@@ -468,32 +512,17 @@ impl Db {
             None => String::new(),
             Some(raw) => normalize_topic_key(raw, &project_name),
         };
-
-        let sql = format!(
-            r"
-            INSERT INTO memories (id, project_id, project_name, kind, title, content, topic_key, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-            ON CONFLICT (project_name, topic_key) WHERE topic_key <> ''
-            DO UPDATE SET kind = excluded.kind, title = excluded.title, content = excluded.content,
-                          project_id = excluded.project_id, updated_at = excluded.updated_at
-            WHERE ?10 = 0 OR (?10 = 1 AND julianday(memories.updated_at) <= julianday(excluded.updated_at))
-            RETURNING {MEMORY_COLUMNS}
-            "
-        );
-        let memory = sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(Uuid::now_v7())
-            .bind(input.project_id)
-            .bind(project_name)
-            .bind(input.kind)
-            .bind(title)
-            .bind(content)
-            .bind(topic_key)
-            .bind(created_at.unwrap_or(updated_at))
-            .bind(updated_at)
-            .bind(overwrite as i64)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(memory)
+        Ok(PreparedMemory {
+            id: Uuid::now_v7(),
+            project_id: input.project_id,
+            project_name,
+            kind: input.kind,
+            title,
+            content,
+            topic_key,
+            created_at: created_at.unwrap_or(updated_at),
+            updated_at,
+        })
     }
 
     /// # Errors
@@ -943,6 +972,50 @@ mod tests {
             );
         }
     }
+}
+
+/// A validated memory row, resolved and scrubbed, ready for one insert.
+struct PreparedMemory {
+    id: Uuid,
+    project_id: Option<Uuid>,
+    project_name: String,
+    kind: MemoryKind,
+    title: String,
+    content: String,
+    topic_key: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+async fn insert_memory(
+    connection: &mut sqlx::SqliteConnection,
+    row: &PreparedMemory,
+    overwrite: Overwrite,
+) -> CoreResult<Option<Memory>> {
+    let sql = format!(
+        r"
+        INSERT INTO memories (id, project_id, project_name, kind, title, content, topic_key, created_at, updated_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        ON CONFLICT (project_name, topic_key) WHERE topic_key <> ''
+        DO UPDATE SET kind = excluded.kind, title = excluded.title, content = excluded.content,
+                      project_id = excluded.project_id, updated_at = excluded.updated_at
+        WHERE ?10 = 0 OR (?10 = 1 AND julianday(memories.updated_at) <= julianday(excluded.updated_at))
+        RETURNING {MEMORY_COLUMNS}
+        "
+    );
+    Ok(sqlx::query_as::<_, Memory>(sqlx::AssertSqlSafe(sql))
+        .bind(row.id)
+        .bind(row.project_id)
+        .bind(&row.project_name)
+        .bind(row.kind)
+        .bind(&row.title)
+        .bind(&row.content)
+        .bind(&row.topic_key)
+        .bind(row.created_at)
+        .bind(row.updated_at)
+        .bind(overwrite as i64)
+        .fetch_optional(&mut *connection)
+        .await?)
 }
 
 /// What an upsert does to a stored row with the same topic.

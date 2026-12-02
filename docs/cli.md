@@ -216,4 +216,6 @@ sai tui [--lang en|es]        # browse memories, links, plan, history and status
 
 ## Benchmarks
 
-See [bench.md](bench.md).
+`sai bench` runs the shipped fixtures; `--dataset longmemeval-s|longmemeval-m|locomo --input <file>`
+scores a local dataset instead, and `--limit N` keeps the first N questions or
+conversations. See [bench.md](bench.md) for the metrics and the measured runs.

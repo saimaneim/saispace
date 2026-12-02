@@ -21,6 +21,7 @@ saispace-tui = { path = "../tui", version = "0.1.11" } # x-release-please-versio
 chrono = { workspace = true }
 clap = { version = "4.6", features = ["derive"] }
 serde = { workspace = true }
+sqlx = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tempfile = "3"
