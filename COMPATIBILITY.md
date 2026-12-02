@@ -35,10 +35,31 @@ SQL without touching the file; `sai migrate` applies everything, and
   before applying anything, with the version it found and the action to take:
   update saispace (`sai upgrade`).
 - If a migration file changes after it was applied, the binary aborts: the
-  blake3 checksum in `schema_migrations` no longer matches. Restore the
-  original file or a database backup.
+  blake3 checksum (hex of the embedded SQL bytes) in `schema_migrations` no
+  longer matches. Restore the original file or a database backup.
 - Every applied migration is also mirrored into `_sqlx_migrations`, so a
   binary from 0.1.x that still uses sqlx can open the database.
+
+## First run on a 0.1.x database (`adopt N migrations`)
+
+A 0.1.x database tracks migrations in sqlx's `_sqlx_migrations` table. On the
+first run of this runner it copies those rows into `schema_migrations`,
+recomputes their blake3 checksums from the **current embedded files** and
+prints `adopted 15 migration(s) already recorded by sqlx` (the count depends on
+the release that wrote the database). No SQL from those migrations runs again.
+
+Known limitations, not bugs:
+
+- The historical bytes of an old migration are not stored in
+  `_sqlx_migrations`; adoption trusts that the sqlx row was applied and uses
+  the current file checksum. From that point on, changing the file is detected.
+- A database with tables but **without** `_sqlx_migrations` (pre-sqlx or
+  hand-built) is treated as fresh: migrations try to create existing tables
+  and fail with an "already exists" error. It is never adopted silently;
+  restore a supported database or export/import the data.
+- A hand-edited `_sqlx_migrations` with a failed row, a missing version or a
+  version this binary does not know is a hard error. The message says which
+  row is wrong; there is no automatic repair.
 
 ## Can I go back to an older version?
 
