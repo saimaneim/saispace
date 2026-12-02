@@ -141,7 +141,7 @@ fn dry_run_touches_nothing_for_install_or_uninstall() {
 #[test]
 fn dry_run_names_files_keys_and_backups() {
     let home = Home::new();
-    let cursor = stdout(&home.sai(&["setup", "cursor", "--dry-run"]));
+    let cursor = stdout(&home.sai(&["setup", "cursor", "--dry-run"])).replace('\\', "/");
     assert!(
         cursor.contains("modifies ~/.cursor/mcp.json: adds mcpServers.saispace"),
         "{cursor}"
@@ -151,13 +151,13 @@ fn dry_run_names_files_keys_and_backups() {
         "{cursor}"
     );
 
-    let claude = stdout(&home.sai(&["setup", "claude", "--dry-run"]));
+    let claude = stdout(&home.sai(&["setup", "claude", "--dry-run"])).replace('\\', "/");
     assert!(
         claude.contains("~/.claude/settings.json: adds hooks SessionStart"),
         "{claude}"
     );
 
-    let rules = stdout(&home.sai(&["setup", "rules", "--dry-run"]));
+    let rules = stdout(&home.sai(&["setup", "rules", "--dry-run"])).replace('\\', "/");
     assert!(
         rules.contains("creates ~/.config/opencode/AGENTS.md: adds the saispace rules block"),
         "{rules}"
@@ -167,16 +167,17 @@ fn dry_run_names_files_keys_and_backups() {
         "{rules}"
     );
 
-    let opencode = stdout(&home.sai(&["setup", "opencode", "--dry-run"]));
+    let opencode = stdout(&home.sai(&["setup", "opencode", "--dry-run"])).replace('\\', "/");
     assert!(
         opencode.contains("creates ~/.config/opencode/plugins/saispace.ts"),
         "{opencode}"
     );
 
     home.sai(&["setup", "cursor"]);
-    let again = stdout(&home.sai(&["setup", "cursor", "--dry-run"]));
+    let again = stdout(&home.sai(&["setup", "cursor", "--dry-run"])).replace('\\', "/");
     assert!(again.contains("Cursor: nothing to change"), "{again}");
-    let remove = stdout(&home.sai(&["setup", "cursor", "--uninstall", "--dry-run"]));
+    let remove =
+        stdout(&home.sai(&["setup", "cursor", "--uninstall", "--dry-run"])).replace('\\', "/");
     assert!(remove.contains("removes mcpServers.saispace"), "{remove}");
     assert!(
         !remove.contains("backup at"),
