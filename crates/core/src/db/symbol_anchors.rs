@@ -7,7 +7,7 @@ use crate::db::Db;
 use crate::error::{CoreError, CoreResult};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +53,13 @@ pub struct IndexReport {
     pub skipped: usize,
     pub removed: usize,
     pub symbols: usize,
+}
+
+pub struct ParsedFile {
+    pub file_path: String,
+    pub lang: Lang,
+    pub symbols: Vec<ParsedSymbol>,
+    pub blob_sha: String,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -112,6 +119,111 @@ impl AnchorDbRow {
 }
 
 impl Db {
+    /// Persists every parsed file in one transaction. A 5k-file full index
+    /// otherwise pays 5k WAL commits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the transaction fails.
+    pub async fn index_files(
+        &self,
+        files: &[ParsedFile],
+        commit: Option<&str>,
+    ) -> CoreResult<(usize, usize)> {
+        if files.is_empty() {
+            return Ok((0, 0));
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut tx = self.pool().begin().await?;
+        let mut removed = 0usize;
+        let mut parsed_symbols = 0usize;
+        let mut existing: HashMap<String, Vec<(i64, String, String)>> = HashMap::new();
+        for (id, file_path, qualified_name, kind) in
+            sqlx::query_as::<_, (i64, String, String, String)>(
+                "SELECT id, file_path, qualified_name, kind FROM symbols",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+        {
+            existing
+                .entry(file_path)
+                .or_default()
+                .push((id, qualified_name, kind));
+        }
+        for file in files {
+            let fresh: BTreeSet<(&str, &str)> = file
+                .symbols
+                .iter()
+                .map(|symbol| (symbol.qualified_name.as_str(), symbol.kind.as_str()))
+                .collect();
+            for symbol in &file.symbols {
+                sqlx::query(
+                    "INSERT INTO symbols
+                     (file_path, lang, kind, qualified_name, start_byte, end_byte, start_line,
+                      end_line, content_hash, signature_hash, body_hash, last_seen_commit, removed_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL)
+                     ON CONFLICT(file_path, qualified_name, kind) DO UPDATE SET
+                       lang = excluded.lang,
+                       start_byte = excluded.start_byte,
+                       end_byte = excluded.end_byte,
+                       start_line = excluded.start_line,
+                       end_line = excluded.end_line,
+                       content_hash = excluded.content_hash,
+                       signature_hash = excluded.signature_hash,
+                       body_hash = excluded.body_hash,
+                       last_seen_commit = excluded.last_seen_commit,
+                       removed_at = NULL",
+                )
+                .bind(&file.file_path)
+                .bind(file.lang.as_str())
+                .bind(&symbol.kind)
+                .bind(&symbol.qualified_name)
+                .bind(symbol.start_byte)
+                .bind(symbol.end_byte)
+                .bind(symbol.start_line)
+                .bind(symbol.end_line)
+                .bind(&symbol.content_hash)
+                .bind(&symbol.signature_hash)
+                .bind(&symbol.body_hash)
+                .bind(commit)
+                .execute(&mut *tx)
+                .await?;
+            }
+            for (id, qualified_name, kind) in existing.remove(&file.file_path).unwrap_or_default() {
+                if fresh.contains(&(qualified_name.as_str(), kind.as_str())) {
+                    continue;
+                }
+                let updated = sqlx::query(
+                    "UPDATE symbols SET removed_at = COALESCE(removed_at, ?1), last_seen_commit = ?2
+                     WHERE id = ?3",
+                )
+                .bind(&now)
+                .bind(commit)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                removed += usize::try_from(updated.rows_affected()).unwrap_or(0);
+            }
+            sqlx::query(
+                "INSERT INTO symbol_parse_meta (file_path, blob_sha, parser_version, parsed_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(file_path) DO UPDATE SET
+                   blob_sha = excluded.blob_sha,
+                   parser_version = excluded.parser_version,
+                   parsed_at = excluded.parsed_at",
+            )
+            .bind(&file.file_path)
+            .bind(&file.blob_sha)
+            .bind(crate::anchor::PARSER_VERSION)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+            parsed_symbols += file.symbols.len();
+        }
+        tx.commit().await?;
+        Ok((removed, parsed_symbols))
+    }
+
     /// Replaces one file's symbols, marking missing ones as removed instead of
     /// deleting them, and records the parse metadata.
     ///

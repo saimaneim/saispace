@@ -7,7 +7,7 @@
 
 use super::tokens::{Token, body_hash, content_hash, signature_hash};
 use crate::error::{CoreError, CoreResult};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
@@ -270,38 +270,61 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     })
 }
 
+/// Reuses one parser and one compiled query per language. Indexing 5k files
+/// otherwise pays query compilation 5k times.
+#[derive(Default)]
+pub struct ParserCache {
+    entries: HashMap<Lang, (Parser, Query)>,
+}
+
+impl ParserCache {
+    /// # Errors
+    ///
+    /// Returns an error if the grammar or query cannot be loaded.
+    pub fn parse(&mut self, path: &str, source: &str, lang: Lang) -> CoreResult<Vec<ParsedSymbol>> {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.entries.entry(lang) {
+            let language = lang.grammar();
+            let mut parser = Parser::new();
+            parser
+                .set_language(&language)
+                .map_err(|err| CoreError::Validation(format!("tree-sitter language: {err}")))?;
+            let query = Query::new(&language, lang.query())
+                .map_err(|err| CoreError::Validation(format!("tree-sitter query: {err}")))?;
+            entry.insert((parser, query));
+        }
+        let (parser, query) = self
+            .entries
+            .get_mut(&lang)
+            .expect("parser entry was just inserted");
+        let tree = parser
+            .parse(source, None)
+            .ok_or_else(|| CoreError::Validation(format!("tree-sitter cannot parse {path}")))?;
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
+        let mut seen = BTreeSet::new();
+        let mut symbols = Vec::new();
+        while let Some(m) = matches.next() {
+            for capture in m.captures() {
+                let node = capture.node;
+                if !seen.insert((node.start_byte(), node.end_byte())) {
+                    continue;
+                }
+                if let Some(symbol) = build_symbol(node, source, path, lang) {
+                    symbols.push(symbol);
+                }
+            }
+        }
+        Ok(symbols)
+    }
+}
+
 /// Parses one file and returns its symbols in source order.
 ///
 /// # Errors
 ///
 /// Returns an error if the grammar cannot be loaded or the query is invalid.
 pub fn parse_file(path: &str, source: &str, lang: Lang) -> CoreResult<Vec<ParsedSymbol>> {
-    let language = lang.grammar();
-    let mut parser = Parser::new();
-    parser
-        .set_language(&language)
-        .map_err(|err| CoreError::Validation(format!("tree-sitter language: {err}")))?;
-    let tree = parser
-        .parse(source, None)
-        .ok_or_else(|| CoreError::Validation(format!("tree-sitter cannot parse {path}")))?;
-    let query = Query::new(&language, lang.query())
-        .map_err(|err| CoreError::Validation(format!("tree-sitter query: {err}")))?;
-    let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
-    let mut seen = BTreeSet::new();
-    let mut symbols = Vec::new();
-    while let Some(m) = matches.next() {
-        for capture in m.captures() {
-            let node = capture.node;
-            if !seen.insert((node.start_byte(), node.end_byte())) {
-                continue;
-            }
-            if let Some(symbol) = build_symbol(node, source, path, lang) {
-                symbols.push(symbol);
-            }
-        }
-    }
-    Ok(symbols)
+    ParserCache::default().parse(path, source, lang)
 }
 
 #[cfg(test)]
