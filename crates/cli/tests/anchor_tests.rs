@@ -144,7 +144,16 @@ fn anchor_cli_add_refresh_explain_and_status() {
     let explain = sb.sai(&["anchor", "explain", &memory]);
     assert_ok(&explain);
     assert!(stdout(&explain).contains("fresh"), "{}", stdout(&explain));
-    assert!(stdout(&explain).contains("anchor="), "{}", stdout(&explain));
+    assert!(
+        stdout(&explain).contains("anchor_hash="),
+        "{}",
+        stdout(&explain)
+    );
+    assert!(
+        stdout(&explain).contains("current_hash="),
+        "{}",
+        stdout(&explain)
+    );
 
     std::fs::write(sb.repo().join("src.rs"), "fn kept() {}\n").expect("write");
     sb.commit("delete");
@@ -153,4 +162,41 @@ fn anchor_cli_add_refresh_explain_and_status() {
     let status = sb.sai(&["anchor", "status", &memory]);
     assert_ok(&status);
     assert!(stdout(&status).contains("orphaned"), "{}", stdout(&status));
+}
+
+#[test]
+fn anchor_explain_shows_hashes_and_commit() {
+    let sb = Sandbox::new("explain");
+    std::fs::write(sb.repo().join("src.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "foo explain",
+        "--content",
+        "foo returns one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src.rs",
+    ]));
+
+    std::fs::write(sb.repo().join("src.rs"), "fn foo() -> i32 { 2 }\n").expect("write");
+    sb.commit("body");
+    assert_ok(&sb.sai(&["anchor", "index"]));
+    assert_ok(&sb.sai(&["anchor", "refresh"]));
+    let explain = sb.sai(&["anchor", "explain", &memory]);
+    assert_ok(&explain);
+    let text = stdout(&explain);
+    assert!(text.contains("anchor_hash="), "{text}");
+    assert!(text.contains("current_hash="), "{text}");
+    assert!(text.contains("reason=body_changed"), "{text}");
+    assert!(text.contains("commit="), "{text}");
+    assert!(!text.contains("commit=-"), "{text}");
 }
