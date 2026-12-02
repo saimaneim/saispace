@@ -297,6 +297,9 @@ fn cap_context(text: String, max_bytes: usize) -> String {
 }
 
 /// `text` cut to at most `max_bytes`, on a character boundary.
+///
+/// The CLI composes the compact notice around the index, so it needs the same
+/// cut for the complete output.
 #[must_use]
 pub fn cap_bytes(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
@@ -423,6 +426,29 @@ mod tests {
         assert!(
             rendered.contains("# Global memory (this directory has no memories of its own yet)")
         );
+    }
+
+    #[test]
+    fn an_explicit_budget_is_a_hard_cap() {
+        let prefs: Vec<Memory> = (0..5)
+            .map(|i| memory(&format!("Preferencia {i}"), &"texto ".repeat(40)))
+            .collect();
+        let context = MemoryContext {
+            preferences: prefs,
+            ..MemoryContext::default()
+        };
+        for budget in [0, 1, 40, 80, 400] {
+            let rendered = render_context_within(None, &context, budget);
+            assert!(
+                rendered.len() <= budget,
+                "budget {budget} produced {} bytes",
+                rendered.len()
+            );
+        }
+        // A normal budget still keeps the header and the preferences.
+        let rendered = render_context_within(None, &context, 2_000);
+        assert!(rendered.contains("Preferencia 0"), "{rendered}");
+        assert!(rendered.len() <= 2_000);
     }
 
     #[test]

@@ -46,7 +46,11 @@ pub fn run(cmd: &CaptureCommand) -> CliResult<()> {
         let project = current_project(&db, true)
             .await?
             .ok_or_else(|| CliError::Usage("run this inside the repository".to_string()))?;
-        let root = repo_root(Path::new(&project.path))
+        // The project is the main checkout even inside a linked worktree, but
+        // the commits being made are the worktree's: read those.
+        let cwd = std::env::current_dir()?;
+        let root = repo_root(&cwd)
+            .or_else(|| repo_root(Path::new(&project.path)))
             .ok_or_else(|| CliError::Usage(format!("{} is not a Git repository", project.path)))?;
         let report = db
             .capture_commits(&root, Some(project.id), Some(&project.name), *limit)
