@@ -25,8 +25,7 @@ impl Token {
         let kind = self.kind.as_str();
         kind.contains("comment")
             || kind.contains("whitespace")
-            || kind == "line_comment"
-            || kind == "block_comment"
+            || matches!(kind, "//" | "/*" | "*/")
             || self.text.trim().is_empty()
     }
 }
