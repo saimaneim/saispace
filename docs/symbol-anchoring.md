@@ -87,3 +87,26 @@ It compares `HEAD~1` against `HEAD`, anchors every symbol of the changed files
 at the old commit, then reports false positives (non-semantic changes marked
 stale/orphaned) and false negatives (semantic changes left fresh) separately.
 The manual result is recorded in `docs/notes/prompt-1-5-closeout.md`.
+
+## Backfill policy B
+
+An existing file anchor is promoted to a symbol anchor only when exactly one
+live symbol in the **original file path** is named in the memory text.
+
+If the symbol moved to another file, the anchor stays `file` and requires
+manual re-anchoring:
+
+```sh
+sai anchor add <memory> --symbol foo --file src/b.rs
+```
+
+Policy A (resolve a unique `qualified_name` anywhere in HEAD) was rejected for
+v0.3.0: two modules can have a `foo`, and a wrong link is worse than a file
+anchor. Phase 2's call-graph work will make moves resolvable with more context.
+
+## Explain hashes and commit
+
+`sai anchor explain` prints `anchor_hash`, `current_hash`, `reason` and a
+commit. The commit comes from `git log -1 --format=%H -- <file>`: it is the last
+commit that touched the file, not necessarily the commit that changed the
+symbol. Phase 2 will bound it to the symbol range.
