@@ -1,8 +1,9 @@
 # Database fixtures
 
-`v0_1_0.sqlite` is a real database created by the `v0.1.0` tag, not by the
-current binary. It contains the fifteen migrations that release shipped, five
-global memories with deterministic text, one goal and its two tasks.
+`v0_1_0.sqlite` and `v0_2_0.sqlite` are real databases created by their tags,
+not by the current binary. The first contains the fifteen migrations that
+release shipped; the second contains the twenty migrations of `v0.2.0`. Both
+have five global memories with deterministic text, one goal and its two tasks.
 
 `crates/core/tests/upgrade_from_v0_1_0.rs` copies it to a temporary directory,
 runs the current migrations, checks that every table keeps its row count, and
