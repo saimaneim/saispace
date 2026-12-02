@@ -2,7 +2,8 @@
 
 `saispace-mcp` speaks MCP over stdio and exposes the same database as the CLI
 and the desktop app. It has no network listener and needs no account or API
-key.
+key. The tool names, input schemas and compatibility guarantee are in
+[mcp-contract.md](mcp-contract.md).
 
 ## Register
 
