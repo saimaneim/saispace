@@ -284,11 +284,10 @@
   },
   {
     "name": "mem_anchor_status",
-    "description": "Read-only symbol-anchor verdicts for a memory: fresh, stale or orphaned, with the reason and hashes",
+    "description": "Read-only symbol-anchor verdicts for a memory",
     "inputSchema": {
       "properties": {
         "memory_id": {
-          "description": "Full id or the 8-digit short id shown in listings.",
           "type": "string"
         }
       },
