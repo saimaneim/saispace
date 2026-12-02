@@ -283,6 +283,22 @@
     }
   },
   {
+    "name": "mem_anchor_status",
+    "description": "Read-only symbol-anchor verdicts for a memory: fresh, stale or orphaned, with the reason and hashes",
+    "inputSchema": {
+      "properties": {
+        "memory_id": {
+          "description": "Full id or the 8-digit short id shown in listings.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "memory_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "memory_context",
     "description": "Session-start memory index (project_id, path or working directory): preferences, host lessons, pinned, latest session summary, recent titles, duplicate pairs. Open items with get_memory",
     "inputSchema": {
