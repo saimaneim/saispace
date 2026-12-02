@@ -2,6 +2,10 @@
 # The same gate CI runs, before anything leaves this machine.
 # Enable once per clone: git config core.hooksPath .githooks
 set -e
+# Git exports these to hooks; tests that create temporary repositories would
+# otherwise commit into the real checkout instead of their own fixture.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 cargo fmt --all -- --check
 cargo clippy --all-targets -q -- -D warnings -W clippy::pedantic
 cargo test -q

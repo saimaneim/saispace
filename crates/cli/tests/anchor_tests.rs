@@ -20,14 +20,12 @@ impl Sandbox {
         );
         let root = std::env::temp_dir().join(format!("sai-anchor-{tag}-{n}"));
         fs::create_dir_all(root.join("repo")).expect("repo");
-        assert!(
-            Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(root.join("repo"))
-                .status()
-                .expect("git init")
-                .success()
-        );
+        let mut init = Command::new("git");
+        init.args(["init", "-q"]).current_dir(root.join("repo"));
+        for var in saispace_core::git_history::REPO_ENV_VARS {
+            init.env_remove(var);
+        }
+        assert!(init.status().expect("git init").success());
         Self { root }
     }
 
@@ -40,18 +38,18 @@ impl Sandbox {
     }
 
     fn git(&self, args: &[&str]) {
-        assert!(
-            Command::new("git")
-                .args(args)
-                .current_dir(self.repo())
-                .env("GIT_AUTHOR_NAME", "test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.com")
-                .env("GIT_COMMITTER_NAME", "test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.com")
-                .status()
-                .expect("git")
-                .success()
-        );
+        let mut command = Command::new("git");
+        command
+            .args(args)
+            .current_dir(self.repo())
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com");
+        for var in saispace_core::git_history::REPO_ENV_VARS {
+            command.env_remove(var);
+        }
+        assert!(command.status().expect("git").success());
     }
 
     fn commit(&self, message: &str) {
