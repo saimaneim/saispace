@@ -1,0 +1,30 @@
+[
+  {
+    "link_id": "cli-docs-drift",
+    "source_hash": "f2390ae42c7fbfda",
+    "target_ref": "docs/cli.md##CLI reference",
+    "status": "acked",
+    "ack_reason": "docs/cli.md updated with link, drift and learn in this change"
+  },
+  {
+    "link_id": "mcp-docs-drift",
+    "source_hash": "03c74db599acac2b",
+    "target_ref": "docs/mcp.md##Tools",
+    "status": "acked",
+    "ack_reason": "MCP tool surface unchanged; docs/mcp.md still lists every tool"
+  },
+  {
+    "link_id": "release-docs-drift",
+    "source_hash": "541c445956eb05c8",
+    "target_ref": "docs/build.md##Releases",
+    "status": "acked",
+    "ack_reason": "baseline"
+  },
+  {
+    "link_id": "rules-docs-drift",
+    "source_hash": "5ad738ec41327276",
+    "target_ref": "docs/checks.md# Static checks",
+    "status": "acked",
+    "ack_reason": "Autofix writer only; docs/checks.md still documents the check kinds"
+  }
+]

@@ -45,6 +45,32 @@ verify saispace on their own.
 | MCP fixed surface | ~2,663 tokens |
 | Latency, 1,000 memories | search p50 1.2 ms, save p50 4.4 ms, context p50 26 ms |
 
+<!-- sai:link:bench-readme -->
+| Metric | Value |
+|---|---|
+| `correction_f1` | 0.936 |
+| `correction_precision` | 0.990 |
+| `correction_recall` | 0.888 |
+| `dupes_precision` | 1.000 |
+| `dupes_recall` | 0.750 |
+| `holdout_correction_f1` | 0.652 |
+| `holdout_correction_fpr` | 0.026 |
+| `holdout_correction_precision` | 0.922 |
+| `holdout_correction_recall` | 0.504 |
+| `index_bytes` | 2889.000 |
+| `index_tokens_est` | 723.000 |
+| `mcp_surface_tokens_est` | 2644.000 |
+| `recall_precision` | 1.000 |
+| `recall_recall` | 1.000 |
+| `search_mrr` | 0.889 |
+| `search_precision_at_1` | 0.867 |
+| `search_recall_at_5` | 0.933 |
+| `secret_scrub_precision` | 1.000 |
+| `secret_scrub_recall` | 1.000 |
+| `stop_accuracy` | 1.000 |
+| `versioning_clean` | 1.000 |
+<!-- /sai:link -->
+
 Run `sai bench` to verify on your hardware. The fixtures live in
 `bench/fixtures/` and `bench/holdout/`; your database is never touched.
 
@@ -52,6 +78,7 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 
 - **Trigger-based recall:** memories saved with `--trigger "<error text>"` are injected when a tool output matches, once per session; `env:<host>` memories load only in that host.
 - **Levers, not suggestions:** repo rules in `.agents/checks/*.toml` run in `sai check` with zero prompt tokens.
+- **Links that never drift:** `.agents/links/*.toml` keeps versions, generated benchmark blocks and docs sets in step, and `sai drift` queues the reviews a change owes.
 - **Secrets stay out:** credentials matching known formats or vault names are redacted before writing to SQLite; stored secrets are injected only through `sai secret run`, with per-agent approval and masked output.
 - **Captured from git:** `sai capture git` turns fix/feat commits into memories anchored to the files they touched, and `sai sync jsonl` versions them as a deterministic file.
 - **Anchored to the code:** a memory saved in a repo records the commit and the files it is about; a search marks `stale` when they changed and `orphaned` when they are gone.

@@ -1,0 +1,6 @@
+id = "release-docs-drift"
+kind = "drift"
+description = "Release workflow changes may leave docs/build.md behind"
+watch = [".github/workflows/release.yml", "install.sh", "release-please-config.json"]
+target = "docs/build.md##Releases"
+prompt = "Verify the release assets, triggers and install instructions."

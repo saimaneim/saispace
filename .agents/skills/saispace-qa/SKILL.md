@@ -1,6 +1,6 @@
 ---
 name: saispace-qa
-description: Run and interpret the saispace verification and release gate (`sai check`, `sai bench --compare`, `sai kpi`, docs-sync, `.githooks/pre-push`, Conventional Commits for release-please). Use before calling a saispace change done, preparing a PR or cutting a release.
+description: Run and interpret the saispace verification and release gate (`sai check`, `sai bench --compare`, `sai kpi`, `sai link check`, `sai drift check`, `.githooks/pre-push`, Conventional Commits for release-please). Use before calling a saispace change done, preparing a PR or cutting a release.
 ---
 
 # saispace QA and release
@@ -21,7 +21,8 @@ cargo test -p saispace-desktop -q
 (cd integrations/opencode && bun check && bun test)
 cargo run -q -p saispace-cli -- check
 cargo run -q -p saispace-cli -- bench --compare
-bun scripts/docs-sync.ts --task || true
+sai link check --strict
+sai drift check --changed --strict
 ```
 
 Run it by hand when you finish without pushing. Each worktree builds into its own `target/`.
@@ -39,8 +40,8 @@ Run it by hand when you finish without pushing. Each worktree builds into its ow
 
 ## Docs follow code
 
-`.agents/docs-map.toml` maps `when` sources to the `update` docs they feed.
-`scripts/docs-sync.ts` (pre-push and CI) warns when a change touches a source
+`.agents/links/*-drift.toml` maps watched sources to the docs they feed.
+`sai drift check` (pre-push and the Stop hook) opens a review when a change touches a source
 but not its doc. Update the doc in the same change, or add a `Docs: ok` line to
 a commit message when nothing needs saying. Locally it leaves a task in
 `sai plan` until the gap closes. `crates/cli/tests/docs_tests.rs` fails when the

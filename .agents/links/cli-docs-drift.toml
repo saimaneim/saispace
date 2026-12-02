@@ -1,0 +1,6 @@
+id = "cli-docs-drift"
+kind = "drift"
+description = "Command-line changes may leave docs/cli.md behind"
+watch = ["crates/cli/src/main.rs", "crates/cli/src/setup.rs"]
+target = "docs/cli.md##CLI reference"
+prompt = "Verify the command reference lists every command and flag that changed."

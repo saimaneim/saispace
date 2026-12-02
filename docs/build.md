@@ -46,3 +46,12 @@ formula (also committed to `Formula/`).
 `sai upgrade` (alias `update`) installs the latest release next to the running
 `sai`; `sai upgrade --check` only reports the version; `sai --version` prints
 the version and commit.
+
+## Release assets
+
+A `v*.*.*` tag builds `saispace-<tag>-linux-x64.tar.gz`,
+`macos-arm64`, `macos-x64` and `windows-x64.zip`, plus `install.sh`,
+`saispace.rb` and `SHA256SUMS`; `release-please` calls `release.yml` through
+`workflow_call`. v0.1.12 published all of them, so the pipeline is healthy.
+`.agents/links/release-docs-drift.toml` asks for this section when the workflow
+changes.

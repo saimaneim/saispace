@@ -219,3 +219,72 @@ sai tui [--lang en|es]        # browse memories, links, plan, history and status
 `sai bench` runs the shipped fixtures; `--dataset longmemeval-s|longmemeval-m|locomo --input <file>`
 scores a local dataset instead, and `--limit N` keeps the first N questions or
 conversations. See [bench.md](bench.md) for the metrics and the measured runs.
+
+## Bundled skills
+
+Shipped in `.agents/skills`, kept in step by `.agents/links/skills-docs.toml`.
+
+- `frontend-design`
+- `rust-best-practices`
+- `saispace`
+- `saispace-checks`
+- `saispace-qa`
+- `tauri-v2`
+- `web-design-guidelines`
+
+## Links and drift
+
+`.agents/links/*.toml` declares files that must stay in step:
+
+- `value`: two config paths hold the same scalar (`Cargo.toml::workspace.package.version`
+  to `apps/desktop/package.json::version`), or a generated Markdown block between
+  `<!-- sai:link:<id> -->` and `<!-- /sai:link -->` is rendered from a JSONL record.
+  With `autofix = true` the scalar is rewritten in place (JSON, TOML and YAML keep
+  their formatting, key order and comments).
+- `set`: a glob, a structured array or a command's JSON output matches the list
+  inside one heading (`docs/checks.md##Installed checks`). Command sources run
+  only with `SAISPACE_ALLOW_LINK_COMMANDS=1`: a cloned repository must not be
+  able to execute shell commands through `sai check`.
+- `drift`: watched inputs changed and the target may need a review.
+
+```sh
+sai link list                 # every declared link
+sai link check [--strict]     # read-only; non-zero on a mismatch
+sai link sync                 # apply autofix targets
+sai check --fix               # run checks and sync links
+sai check --changed           # only files changed since HEAD
+sai drift list [--all]        # open reviews
+sai drift check [--changed] [--strict]
+sai drift ack <link> --reason "target is still accurate"
+```
+
+`sai context <files>` also lists the links and drift watches that depend on a
+file, before it is edited. The verified hashes live in `.agents/drift-state.json`
+(committed), so CI and a fresh clone start from the last review instead of
+adopting the current state blindly. The `Stop` hook runs `sai drift check --changed`;
+`.githooks/pre-push` and CI run `sai check --strict` and `sai link check --strict`.
+
+## Learning from reviews
+
+```sh
+sai learn pr 52 --dry-run     # fetch review comments and classify them
+sai learn pr 52 --save        # drafts in .agents/learn/pr-52 + KPI event
+```
+
+Each finding is mapped to the lowest durable rung: a static link, a static
+check, a regression test or an active memory. `--save` writes rung 1/2 drafts,
+persists rung 4 as active memories (`review/<category>`), and records the KPI
+event. `sai kpi` reports
+`pr_reviews_ingested_7d`, `promoted_to_rule_or_link_7d` and
+`repeated_review_categories_7d`.
+
+## Supported agents
+
+Every folder under `integrations/`, kept in step by `.agents/links/agents-docs.toml`:
+
+- `agents`
+- `claude-plugin`
+- `codex`
+- `cursor`
+- `opencode`
+- `windsurf`

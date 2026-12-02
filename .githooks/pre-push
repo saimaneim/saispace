@@ -16,7 +16,6 @@ fi
 (cd integrations/opencode && bun check && bun test)
 # Debug build, already compiled by the tests above (CI runs the bench the same way).
 cargo run -q -p saispace-cli -- check
+cargo run -q -p saispace-cli -- link check --strict
+cargo run -q -p saispace-cli -- drift check --strict
 cargo run -q -p saispace-cli -- bench --compare
-# Docs follow code: warns and leaves a task in `sai plan` when a change skips the
-# docs it affects (.agents/docs-map.toml). Never blocks the push.
-bun scripts/docs-sync.ts --task || true

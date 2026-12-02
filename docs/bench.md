@@ -172,3 +172,33 @@ than a regression gate.
 `sai kpi` records daily snapshots (memories by kind, corrections, recall
 hits, trigger coverage) and prints the trend. `sai kpi --json` is meant for
 dashboards.
+
+## Latest recorded run
+
+Auto-generated from the newest `bench/history.jsonl` record; `sai check --fix` keeps it in step.
+
+<!-- sai:link:bench-docs -->
+| Metric | Value |
+|---|---|
+| `correction_f1` | 0.936 |
+| `correction_precision` | 0.990 |
+| `correction_recall` | 0.888 |
+| `dupes_precision` | 1.000 |
+| `dupes_recall` | 0.750 |
+| `holdout_correction_f1` | 0.652 |
+| `holdout_correction_fpr` | 0.026 |
+| `holdout_correction_precision` | 0.922 |
+| `holdout_correction_recall` | 0.504 |
+| `index_bytes` | 2889.000 |
+| `index_tokens_est` | 723.000 |
+| `mcp_surface_tokens_est` | 2644.000 |
+| `recall_precision` | 1.000 |
+| `recall_recall` | 1.000 |
+| `search_mrr` | 0.889 |
+| `search_precision_at_1` | 0.867 |
+| `search_recall_at_5` | 0.933 |
+| `secret_scrub_precision` | 1.000 |
+| `secret_scrub_recall` | 1.000 |
+| `stop_accuracy` | 1.000 |
+| `versioning_clean` | 1.000 |
+<!-- /sai:link -->

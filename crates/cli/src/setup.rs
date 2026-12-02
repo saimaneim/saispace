@@ -19,7 +19,10 @@ const MODULE_DIR: &str = "saispace-plugin";
 const CLAUDE_HOOKS: &[(&str, &str)] = &[
     ("SessionStart", "sai memory context 2>/dev/null || true"),
     ("UserPromptSubmit", "sai memory nudge 2>/dev/null || true"),
-    ("Stop", "sai memory nudge 2>/dev/null || true"),
+    (
+        "Stop",
+        "sai drift check --changed 1>&2 || true; sai memory nudge 2>/dev/null || true",
+    ),
     // A lesson whose trigger matches a tool's error comes back right away.
     ("PostToolUse", "sai memory nudge 2>/dev/null || true"),
     ("PostToolUseFailure", "sai memory nudge 2>/dev/null || true"),
@@ -32,7 +35,10 @@ const CURSOR_HOOKS: &[(&str, &str)] = &[
     ("sessionStart", "sai memory context 2>/dev/null || true"),
     ("postToolUse", "sai memory nudge 2>/dev/null || true"),
     ("postToolUseFailure", "sai memory nudge 2>/dev/null || true"),
-    ("stop", "sai memory nudge 2>/dev/null || true"),
+    (
+        "stop",
+        "sai drift check --changed 1>&2 || true; sai memory nudge 2>/dev/null || true",
+    ),
 ];
 
 /// Gemini CLI and Qwen Code share one schema and answer JSON only. `AfterTool`
@@ -1316,7 +1322,7 @@ mod tests {
         );
         assert_eq!(
             parsed["hooks"]["Stop"][0]["hooks"][0]["command"],
-            "sai memory nudge 2>/dev/null || true"
+            "sai drift check --changed 1>&2 || true; sai memory nudge 2>/dev/null || true"
         );
 
         assert!(!install_claude(config).expect("idempotent second install"));
@@ -1636,7 +1642,7 @@ mod tests {
         );
         assert_eq!(
             installed["hooks"]["Stop"][0]["hooks"][0]["command"],
-            "sai memory nudge 2>/dev/null || true"
+            "sai drift check --changed 1>&2 || true; sai memory nudge 2>/dev/null || true"
         );
         assert!(
             super::plan_install_codex(config)

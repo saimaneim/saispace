@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sai memory nudge 2>/dev/null || true"
+            "command": "sai drift check --changed 1>&2 || true; sai memory nudge 2>/dev/null || true"
           }
         ]
       }

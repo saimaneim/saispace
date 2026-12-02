@@ -1,0 +1,6 @@
+id = "mcp-docs-drift"
+kind = "drift"
+description = "MCP tool changes may leave docs/mcp.md behind"
+watch = ["crates/mcp/src/**"]
+target = "docs/mcp.md##Tools"
+prompt = "Verify the MCP tool list, arguments and descriptions still match."

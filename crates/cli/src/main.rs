@@ -14,8 +14,11 @@ mod bench;
 mod capture;
 mod demo;
 mod doctor;
+mod drift;
 mod init;
 mod kpi;
+mod learn;
+mod link;
 mod memory;
 mod nudge;
 mod plan;
@@ -70,8 +73,16 @@ struct Cli {
 enum Command {
     #[command(about = "Run the .agents/checks rules over the repository")]
     Check(rules::CheckArgs),
+    #[command(about = "Static links between files: parity, generated blocks and drift watches")]
+    #[command(subcommand)]
+    Link(link::LinkCommand),
+    #[command(about = "Turn pull request reviews into links, checks, tests or memories")]
+    #[command(subcommand)]
+    Learn(learn::LearnCommand),
     #[command(about = "Check the database, index, vault key and connected agents (read-only)")]
     Doctor(doctor::DoctorArgs),
+    #[command(about = "Coherence reviews opened when a watched input changes its target")]
+    Drift(drift::DriftArgs),
     #[command(about = "Share project memory through git, with no cloud or keys")]
     #[command(subcommand)]
     Sync(sync::SyncCommand),
@@ -88,7 +99,7 @@ enum Command {
     #[command(about = "Create, list or delete rules")]
     #[command(subcommand)]
     Rule(rules::RuleCommand),
-    #[command(about = "Show the rules and guides that apply to one or more files")]
+    #[command(about = "Show the rules, guides and links that apply to one or more files")]
     Context(rules::ContextArgs),
     #[command(about = "Persistent memory shared with the MCP server and the app")]
     #[command(subcommand)]
@@ -161,6 +172,9 @@ fn main() -> ExitCode {
     let touches_real_db = !matches!(cli.command, Command::Bench(_));
     let result = match cli.command {
         Command::Check(args) => rules::check(&args),
+        Command::Link(cmd) => link::run(&cmd),
+        Command::Learn(cmd) => learn::run(&cmd),
+        Command::Drift(args) => drift::run(&args),
         Command::Doctor(args) => doctor::run(&args),
         Command::Upgrade(args) => upgrade::run(&args),
         Command::Sync(cmd) => sync::sync(&cmd).map(|()| ExitCode::SUCCESS),
