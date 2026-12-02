@@ -1,3 +1,8 @@
+// `RulesError` is larger on Windows and is embedded in `CliError`, so every
+// function returning `CliResult` trips this platform-size lint. Boxing the
+// public error would be a breaking change; the variant stays as is.
+#![allow(clippy::result_large_err)]
+
 #[macro_export]
 macro_rules! out {
     ($($arg:tt)*) => {{

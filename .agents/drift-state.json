@@ -1,10 +1,10 @@
 [
   {
     "link_id": "cli-docs-drift",
-    "source_hash": "cadafc04513dfbf3",
+    "source_hash": "bbefd3e8ee3cd185",
     "target_ref": "docs/cli.md##CLI reference",
     "status": "acked",
-    "ack_reason": "sai migrate and its flags are documented in docs/cli.md"
+    "ack_reason": "sai migrate is documented in docs/cli.md; the lint allow adds no command"
   },
   {
     "link_id": "mcp-docs-drift",
