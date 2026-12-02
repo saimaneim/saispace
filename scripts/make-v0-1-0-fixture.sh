@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Regenerates tests/fixtures/db/v0_1_0.sqlite from the v0.1.0 tag.
+#
+# The fixture is committed so CI does not need an old toolchain. Run this only
+# when the fixture itself must change; the upgrade test asserts the row counts
+# and the search results seeded here.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+work=$(mktemp -d)
+trap 'git -C "$root" worktree remove --force "$work/repo" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+
+git -C "$root" worktree add --detach "$work/repo" v0.1.0 >/dev/null
+(
+  cd "$work/repo"
+  CARGO_TARGET_DIR="$work/target" cargo build -q -p saispace-cli
+)
+
+repo="$work/project"
+mkdir -p "$repo"
+git -C "$repo" init -q
+export SAISPACE_DB_PATH="$work/saispace.db"
+sai="$work/target/debug/sai"
+
+(
+  cd "$repo"
+  "$sai" init fixture >/dev/null
+  "$sai" memory save --global --kind decision --topic architecture/storage \
+    --title "SQLite as single store" \
+    --content "CLI, MCP and desktop share one SQLite database with FTS5 search." >/dev/null
+  "$sai" memory save --global --kind bugfix --topic errors/wal \
+    --title "Truncate the WAL on exit" \
+    --content "A large WAL makes every short-lived command slow, so checkpoint it before exiting." >/dev/null
+  "$sai" memory save --global --kind preference --topic style/output \
+    --title "Plain text output" \
+    --content "Use plain text when piped and color only in an interactive terminal." >/dev/null
+  "$sai" memory save --global --kind discovery --topic agents/recall \
+    --title "Recall lessons on repeated errors" \
+    --content "An exact error line brings a remembered lesson back before retrying." >/dev/null
+  "$sai" memory save --global --kind note --topic release/versions \
+    --title "Schema versions are timestamps" \
+    --content "Migration files use a timestamp prefix, not sequential numbers." >/dev/null
+  "$sai" plan goal "Ship 0.1.0" --criteria "fixture ready" \
+    --task "Write migrations" "Seed memories" >/dev/null
+)
+
+# The fixture is committed: do not leak the temporary checkout path.
+sqlite3 "$SAISPACE_DB_PATH" \
+  "UPDATE projects SET path='/fixture/repo' WHERE name='fixture';
+   PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
+mkdir -p "$root/tests/fixtures/db"
+cp "$SAISPACE_DB_PATH" "$root/tests/fixtures/db/v0_1_0.sqlite"
+
+echo "wrote tests/fixtures/db/v0_1_0.sqlite"
