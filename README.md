@@ -99,6 +99,50 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 - **Anchored to the symbol:** `sai anchor index` parses Rust, Python, TS/JS and Go; `sai anchor add` ties a memory to a function, method, struct, trait or class. `sai anchor refresh` marks it `stale` only when the body or signature changed, and `orphaned` only when the symbol disappeared. Comments and reformatting stay fresh.
 - **History survives:** replacing, merging or consolidating a memory keeps the old version as superseded instead of deleting it (`--supersedes`, `--include-superseded` to audit), and `sai sync` shares non-personal project memory through git.
 
+## Symbol anchoring (v0.3.0)
+
+A complete flow on a throwaway repo. IDs and hashes vary; the verdicts do not.
+
+```sh
+mkdir anchor-demo && cd anchor-demo && git init
+printf 'fn add(a: i32, b: i32) -> i32 { a + b }\n' > lib.rs
+git add . && git commit -qm initial
+sai init demo
+sai anchor index --full
+# indexed 1 file(s), 1 symbol(s), 0 skipped, 0 removed
+
+MID=$(sai memory save --title "add" --content "add sums two numbers" | head -1 | awk '{print $1}')
+sai anchor add "$MID" --symbol add --file lib.rs --kind body
+# anchored <id> to add (body)
+
+sai anchor refresh
+# memory | symbol | verdict | reason
+# <id> | add | fresh | -
+# checked 1 anchor(s)
+
+sai anchor explain "$MID"
+# memory | symbol | verdict | reason
+# <id> | add | fresh | -
+#   lib.rs:function anchor_hash=<hash> current_hash=<hash> reason=- commit=<sha>
+
+printf 'fn add(a: i32, b: i32) -> i32 { a + b + 1 }\n' > lib.rs
+git add . && git commit -qm "change body"
+sai anchor index
+# indexed 1 file(s), 1 symbol(s), 0 skipped, 0 removed
+
+sai anchor refresh
+# memory | symbol | verdict | reason
+# <id> | add | stale | body_changed
+# checked 1 anchor(s)
+
+sai anchor explain "$MID"
+#   lib.rs:function anchor_hash=<hash> current_hash=<hash> reason=body_changed commit=<sha>
+```
+
+`body` ignores comments and formatting but treats a literal change as
+semantic. See [docs/symbol-anchoring.md](docs/symbol-anchoring.md) for the
+policy, qualified names and limitations.
+
 ## Docs
 
 | Document | What it covers |
