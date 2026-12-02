@@ -29,7 +29,24 @@ and no fix. No issue needed.
 
 ## 2. Corpus
 
-Pending.
+The 20-commit corpus is synthetic (10 comment-only, 10 body-literal commits);
+it is documented as such in `docs/symbol-anchoring.md`.
+
+Real-history run on a shallow clone of `BurntSushi/ripgrep` (30 commits):
+
+```text
+file | symbol | expected | got
+checked=177 false_positives=0 false_negatives=0
+```
+
+Command:
+
+```sh
+SAI_REAL_REPO=/tmp/opencode/ripgrep-real cargo test -p saispace-core \
+  --test anchor_corpus_real_history -- --ignored --nocapture
+```
+
+False positives and false negatives are counted separately in the test output.
 
 ## 3. README
 

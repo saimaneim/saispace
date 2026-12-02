@@ -66,3 +66,24 @@ memory text.
 `transitive_impact(symbol_id)` exists and returns an empty vector. Its
 `TODO(fase-2): callers via tree-sitter query` is the only planned change for
 caller impact; no refactor is needed.
+
+## Evaluation
+
+The 20-commit corpus in `crates/core/tests/anchor_corpus.rs` is **synthetic**:
+10 commits add only a comment and 10 commits change a literal in the body. It
+covers tests 1 (comments) and 4 (body changes). It does not claim to be real
+history.
+
+`crates/core/tests/anchor_corpus_real_history.rs` is the real-history
+counterpart. It is `#[ignore]` so CI does not clone a repository; run it with a
+local clone:
+
+```sh
+SAI_REAL_REPO=/path/to/repo cargo test -p saispace-core \
+  --test anchor_corpus_real_history -- --ignored --nocapture
+```
+
+It compares `HEAD~1` against `HEAD`, anchors every symbol of the changed files
+at the old commit, then reports false positives (non-semantic changes marked
+stale/orphaned) and false negatives (semantic changes left fresh) separately.
+The manual result is recorded in `docs/notes/prompt-1-5-closeout.md`.

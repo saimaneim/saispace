@@ -1,0 +1,149 @@
+//! Real-history corpus. Ignored by default because it needs a local clone.
+//!   SAI_REAL_REPO=/path/to/repo cargo test -p saispace-core \
+//!     --test anchor_corpus_real_history -- --ignored --nocapture
+
+use saispace_core::anchor::{AnchorKind, Lang, ParsedSymbol, index_repo, parse_file};
+use saispace_core::{Db, SaveMemoryInput};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn key(file: &str, symbol: &ParsedSymbol) -> (String, String, String) {
+    (
+        file.to_string(),
+        symbol.qualified_name.clone(),
+        symbol.kind.clone(),
+    )
+}
+
+#[tokio::test]
+#[ignore = "set SAI_REAL_REPO to a local git repository with at least 20 commits"]
+async fn anchor_corpus_real_history() {
+    let Ok(source) = std::env::var("SAI_REAL_REPO") else {
+        return;
+    };
+    let temp = tempfile::tempdir().expect("tempdir");
+    let repo: PathBuf = temp.path().join("repo");
+    let clone = Command::new("git")
+        .args(["clone", "--quiet", "--no-hardlinks", "--depth", "5"])
+        .arg(&source)
+        .arg(&repo)
+        .output()
+        .expect("git clone");
+    assert!(
+        clone.status.success(),
+        "git clone: {}",
+        String::from_utf8_lossy(&clone.stderr)
+    );
+
+    let changed: Vec<String> = git(&repo, &["diff", "--name-only", "HEAD~1", "HEAD"])
+        .lines()
+        .filter(|path| Lang::from_path(Path::new(path)).is_some())
+        .take(20)
+        .map(str::to_string)
+        .collect();
+    if changed.is_empty() {
+        println!("real-history corpus: no supported files changed in HEAD");
+        return;
+    }
+
+    git(&repo, &["checkout", "--quiet", "HEAD~1"]);
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate().await.expect("migrate");
+    index_repo(&db, &repo, true).await.expect("index old");
+
+    let mut old: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
+    for file in &changed {
+        let Ok(source) = std::fs::read_to_string(repo.join(file)) else {
+            continue;
+        };
+        let lang = Lang::from_path(Path::new(file)).expect("lang");
+        for symbol in parse_file(file, &source, lang).expect("parse old") {
+            old.insert(key(file, &symbol), symbol);
+        }
+    }
+
+    let mut anchored = Vec::new();
+    for ((file, qualified, _), symbol) in &old {
+        let memory = db
+            .save_memory(SaveMemoryInput {
+                project_id: None,
+                project_name: None,
+                kind: saispace_core::MemoryKind::Note,
+                title: format!("{qualified} in {file}"),
+                content: format!("real history symbol {qualified}"),
+                topic_key: None,
+            })
+            .await
+            .expect("memory");
+        let Some(symbol_id) = db.symbol_id(file, qualified).await.expect("symbol") else {
+            continue;
+        };
+        db.add_symbol_anchor(memory.id, symbol_id, AnchorKind::Body)
+            .await
+            .expect("anchor");
+        anchored.push((memory.id, file.clone(), qualified.clone(), symbol.clone()));
+    }
+
+    git(&repo, &["checkout", "--quiet", "HEAD"]);
+    index_repo(&db, &repo, false).await.expect("index new");
+    let mut new: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
+    for file in &changed {
+        let Ok(source) = std::fs::read_to_string(repo.join(file)) else {
+            continue;
+        };
+        let lang = Lang::from_path(Path::new(file)).expect("lang");
+        for symbol in parse_file(file, &source, lang).expect("parse new") {
+            new.insert(key(file, &symbol), symbol);
+        }
+    }
+
+    let mut false_positives = 0usize;
+    let mut false_negatives = 0usize;
+    let mut checked = 0usize;
+    println!("file | symbol | expected | got");
+    for (memory_id, file, qualified, old_symbol) in anchored {
+        let expected = match new.get(&(file.clone(), qualified.clone(), old_symbol.kind.clone())) {
+            None => "orphaned",
+            Some(current) if current.body_hash == old_symbol.body_hash => "fresh",
+            Some(_) => "stale",
+        };
+        let rows = db.symbol_anchor_status(memory_id).await.expect("status");
+        let got = rows
+            .first()
+            .map_or_else(|| "missing".to_string(), |row| row.verdict.clone());
+        checked += 1;
+        if expected == "fresh" && got != "fresh" {
+            false_positives += 1;
+        }
+        if expected != "fresh" && got == "fresh" {
+            false_negatives += 1;
+        }
+        if expected != got {
+            println!("{file} | {qualified} | {expected} | {got}");
+        }
+    }
+    println!(
+        "checked={checked} false_positives={false_positives} false_negatives={false_negatives}"
+    );
+}
