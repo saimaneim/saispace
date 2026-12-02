@@ -26,6 +26,7 @@ jobs:
       tauri: ${{ steps.filter.outputs.tauri }}
       frontend: ${{ steps.filter.outputs.frontend }}
       plugins: ${{ steps.filter.outputs.plugins }}
+      rust: ${{ steps.filter.outputs.rust }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -45,6 +46,14 @@ jobs:
             plugins:
               - '.github/workflows/ci.yml'
               - 'integrations/**'
+            rust:
+              - '.github/workflows/ci.yml'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'crates/**'
+              - 'scripts/build-linux-glibc.sh'
+              - 'scripts/glibc-container-build.sh'
+              - 'scripts/check-glibc.sh'
 
   rust:
     name: Rust (${{ matrix.os }})
@@ -100,6 +109,35 @@ jobs:
       - name: sccache stats
         if: always()
         run: sccache --show-stats || true
+
+  glibc:
+    # The shipped Linux CLI and MCP are built against glibc 2.31 so Debian 11
+    # and Ubuntu 20.04 keep working. This job repeats the release container
+    # build and fails when a new dependency raises the requirement.
+    name: Linux glibc 2.31
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || github.event_name == 'push'
+    # x64 on purpose: the container builds the linux-x64 binaries, and running
+    # it under emulation on an arm runner would be slow and prove nothing.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache the container toolchain and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/linux-glibc
+            target/linux-glibc-build
+            target/linux-glibc-cargo
+          key: glibc-x64-${{ hashFiles('Cargo.lock', 'scripts/build-linux-glibc.sh', 'scripts/glibc-container-build.sh', 'scripts/check-glibc.sh') }}
+          restore-keys: glibc-x64-
+      - name: Build inside Ubuntu 20.04
+        run: bash scripts/build-linux-glibc.sh
+      - name: Check the glibc ceiling
+        run: bash scripts/check-glibc.sh target/linux-glibc/sai target/linux-glibc/saispace-mcp
+      - uses: oven-sh/setup-bun@v2
+      - name: Smoke test
+        run: bun scripts/smoke.ts target/linux-glibc
 
   tauri:
     name: Desktop app (Rust)
