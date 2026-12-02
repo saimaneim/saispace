@@ -45,8 +45,12 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 (cd / && git config --global --add safe.directory /work)
 
 # Stable is fine here: the toolchain runs on this image's glibc, so the
-# binaries do too. The cache mount keeps it across runs.
-if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
+# binaries do too. The cache mount keeps it across runs. A restored cache can
+# contain cargo without a complete rustup manifest: verify the toolchain, not
+# only the binary, or every release fails with "missing manifest".
+if [ ! -x "$CARGO_HOME/bin/cargo" ] ||
+  ! "$CARGO_HOME/bin/cargo" --version >/dev/null 2>&1; then
+  rm -rf "$CARGO_HOME" "$RUSTUP_HOME"
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
     sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
 fi

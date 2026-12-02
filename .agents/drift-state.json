@@ -15,10 +15,10 @@
   },
   {
     "link_id": "release-docs-drift",
-    "source_hash": "2560be73a7eadc76",
+    "source_hash": "bb87d2b9b8e5b00a",
     "target_ref": "docs/build.md##Releases",
     "status": "acked",
-    "ack_reason": "Homebrew cask check reads the whole archive; build docs unchanged"
+    "ack_reason": "glibc release build reinstalls an incomplete cached toolchain; docs unchanged"
   },
   {
     "link_id": "rules-docs-drift",
