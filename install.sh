@@ -86,8 +86,14 @@ if [ -d "$tmp/saispace.app" ]; then
   fi
   if mv "$staging/saispace.app" "$app_dir/saispace.app"; then
     rm -rf "$backup"
-  elif [ -d "$backup" ]; then
-    mv "$backup" "$app_dir/saispace.app"
+  else
+    if [ -d "$backup" ]; then
+      mv "$backup" "$app_dir/saispace.app"
+      echo "Could not install saispace.app in $app_dir; the previous app was restored." >&2
+    else
+      echo "Could not install saispace.app in $app_dir." >&2
+    fi
+    exit 1
   fi
   rmdir "$staging" 2>/dev/null || true
 fi
