@@ -5,6 +5,7 @@ pub mod parser;
 pub mod staleness;
 pub mod tokens;
 
+pub use index::index_repo;
 pub use parser::{Lang, PARSER_VERSION, ParsedSymbol, parse_file};
 pub use staleness::{
     AnchorKind, AnchorSnapshot, Policy, StaleReason, StalenessVerdict, SymbolSnapshot,
