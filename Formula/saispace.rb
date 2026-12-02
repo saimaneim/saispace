@@ -1,24 +1,24 @@
 class Saispace < Formula
   desc "Local-first memory, plan and project context shared by coding agents"
   homepage "https://github.com/saimaneim/saispace"
-  version "0.1.12"
+  version "0.2.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/saimaneim/saispace/releases/download/v0.1.12/saispace-v0.1.12-macos-arm64.tar.gz"
-      sha256 "d1bfefce167f1ff9ef2420741536db5e4c16114a118660cda555b943349683ed"
+      url "https://github.com/saimaneim/saispace/releases/download/v0.2.0/saispace-v0.2.0-macos-arm64.tar.gz"
+      sha256 "91f70596097984670e70ba6be074934b115dff7de7de4878c8ae2e5fa8a36123"
     end
     on_intel do
-      url "https://github.com/saimaneim/saispace/releases/download/v0.1.12/saispace-v0.1.12-macos-x64.tar.gz"
-      sha256 "4170e9a9307d973a771629359715a5ca2be80997a6e98d30b5c6ddd620965fce"
+      url "https://github.com/saimaneim/saispace/releases/download/v0.2.0/saispace-v0.2.0-macos-x64.tar.gz"
+      sha256 "c49b272c1283c9e57365f8a9820b84ab1fe237ccf0cb7a72c12cfc7c0c9bf9de"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/saimaneim/saispace/releases/download/v0.1.12/saispace-v0.1.12-linux-x64.tar.gz"
-      sha256 "c67885a0fe5e2e4dc4435a45e942a9dbd3a65a31bc272622fc542761e4320d76"
+      url "https://github.com/saimaneim/saispace/releases/download/v0.2.0/saispace-v0.2.0-linux-x64.tar.gz"
+      sha256 "cbe802c647f1e2c4fa77e18243400006497c06da60cded26cdde6ee8d9efc276"
     end
   end
 
