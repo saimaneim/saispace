@@ -19,11 +19,26 @@ one interface is visible in the others:
 
 Set `SAISPACE_DB_PATH` to use another file.
 
+## Requirements
+
+- **Linux CLI and MCP**: glibc 2.31 or newer (Debian 11, Ubuntu 20.04 and
+  newer). Release binaries are built against 2.31 on purpose and CI rejects a
+  build that raises the requirement.
+- **Linux desktop app**: glibc 2.35 or newer and `libwebkit2gtk-4.1`
+  (Ubuntu 22.04+, Debian 12+). Debian 11 and Ubuntu 20.04 cannot run it.
+- **macOS**: `saispace.app` is signed ad-hoc, not notarized; see
+  [docs/build.md](docs/build.md#macos-app) for the one-time first-launch step.
+- **Windows**: x64.
+
 ## Quickstart
 
 ```sh
 curl -fsSL https://github.com/saimaneim/saispace/releases/latest/download/install.sh | sh
-# or: brew tap saimaneim/saispace https://github.com/saimaneim/saispace && brew install saimaneim/saispace/saispace
+
+# or, with Homebrew: the formula brings the CLI and MCP, the cask the app
+brew tap saimaneim/saispace https://github.com/saimaneim/saispace
+brew install saimaneim/saispace/saispace
+brew install --cask saimaneim/saispace/saispace-app   # macOS app bundle
 
 sai setup claude        # memory hooks; see docs/mcp.md to register the MCP server
 sai doctor              # database, index, vault key and connected agents (read-only)
