@@ -15,10 +15,10 @@
   },
   {
     "link_id": "release-docs-drift",
-    "source_hash": "828f714d92590d3c",
+    "source_hash": "2560be73a7eadc76",
     "target_ref": "docs/build.md##Releases",
     "status": "acked",
-    "ack_reason": "Reviewed after the main merge; the target docs still match"
+    "ack_reason": "Homebrew cask check reads the whole archive; build docs unchanged"
   },
   {
     "link_id": "rules-docs-drift",
