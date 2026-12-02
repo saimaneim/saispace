@@ -1,0 +1,35 @@
+mod support;
+
+use support::{Repo, db, index, memory};
+
+#[tokio::test]
+async fn backfill_keeps_file_anchor_when_symbol_moved() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn foo() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let memory_id = memory(&db, "foo moved", "foo moves between files.").await;
+    db.anchor_memory(memory_id, repo.path(), &["src/a.rs".to_string()])
+        .await
+        .expect("legacy file anchor");
+
+    repo.remove("src/a.rs");
+    repo.write("src/b.rs", "pub fn foo() -> u8 { 1 }\n");
+    repo.commit("move");
+    index(&db, &repo, false).await;
+
+    let moved = db.backfill_file_anchors().await.expect("backfill");
+    assert_eq!(moved, 0, "policy B must not resolve a moved symbol");
+    let symbol_anchors: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM symbol_anchors")
+        .fetch_one(db.pool())
+        .await
+        .expect("count");
+    assert_eq!(symbol_anchors, 0, "no row may point at the new symbol");
+    let file_anchors: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memory_anchors")
+        .fetch_one(db.pool())
+        .await
+        .expect("count");
+    assert_eq!(file_anchors, 1, "the legacy file anchor stays");
+}
