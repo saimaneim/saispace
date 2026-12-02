@@ -50,16 +50,59 @@ False positives and false negatives are counted separately in the test output.
 
 ## 3. README
 
-Pending.
+`README.md` now has a `Symbol anchoring (v0.3.0)` section with the full
+`init → index → memory → add → refresh → explain → body change → refresh →
+stale explain` flow. It was executed literally in
+`/tmp/opencode/anchor-readme2` against a clean database; the observed verdicts
+were `fresh` and then `stale | body_changed`.
 
 ## 4. Backfill
 
-Pending.
+Policy B is documented in `docs/symbol-anchoring.md#backfill-policy-b` and in
+the `[Unreleased]` CHANGELOG as a known limitation. Test:
+
+```text
+cargo test -p saispace-core --test anchor_backfill
+test backfill_keeps_file_anchor_when_symbol_moved ... ok
+```
+
+It asserts `symbol_anchors` stays at 0 rows and the legacy `memory_anchors`
+row remains.
 
 ## 5. MCP read-only
 
-Pending.
+`mem_anchor_status_is_read_only` calls the tool through the real MCP client and
+server, then compares exact snapshots of `symbols`, `memory_anchors`,
+`symbol_anchors` and `symbol_parse_meta` before and after.
+
+```text
+cargo test -p saispace-mcp --test mcp_tests mem_anchor_status_is_read_only
+test mem_anchor_status_is_read_only ... ok
+```
+
+`write_log` does not exist in v0.3.0; the test carries a comment to add its
+snapshot when integrity lands.
 
 ## 6. Explain
 
-Pending.
+`sai anchor explain` now prints:
+
+```text
+lib.rs:function anchor_hash=43e05... current_hash=dc206... reason=body_changed commit=186dd6...
+```
+
+`anchor_explain_shows_hashes_and_commit` asserts `anchor_hash`,
+`current_hash`, `reason=body_changed` and a non-empty `commit`. The commit is
+the last commit that touched the file; the limitation is documented in
+`docs/symbol-anchoring.md#explain-hashes-and-commit`.
+
+## Closeout table
+
+| Item | State | Evidence | Decision |
+| --- | --- | --- | --- |
+| 1. Save latency | Closed | 4 kept runs per series; median 6.162 vs 5.974 ms (-3.05%) | Noise/improvement; no profile, no issue |
+| 2. Corpus | Closed | Synthetic documented; ripgrep run `checked=177 false_positives=0 false_negatives=0` | Honest synthetic + real-history test |
+| 3. README | Closed | End-to-end flow executed; `fresh` then `stale` | Documented |
+| 4. Backfill | Closed | `anchor_backfill` test; 0 new `symbol_anchors` rows | Policy B |
+| 5. MCP read-only | Closed | Handler test; four table snapshots equal | Read-only confirmed |
+| 6. Explain | Closed | Output has anchor/current hash, reason and commit; test | Commit limitation documented |
