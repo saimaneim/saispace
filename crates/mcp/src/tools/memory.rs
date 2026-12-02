@@ -55,7 +55,6 @@ pub struct MemoryIdParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MemAnchorStatusParams {
-    /// Full id or the 8-digit short id shown in listings.
     pub memory_id: String,
 }
 
@@ -709,7 +708,7 @@ impl SaiSpaceServer {
 
     #[tool(
         name = "mem_anchor_status",
-        description = "Read-only symbol-anchor verdicts for a memory: fresh, stale or orphaned, with the reason and hashes"
+        description = "Read-only symbol-anchor verdicts for a memory"
     )]
     async fn mem_anchor_status(
         &self,
