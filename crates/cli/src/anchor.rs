@@ -1,0 +1,137 @@
+//! `sai anchor`: deterministic symbol anchors and their staleness verdicts.
+
+use crate::{CliError, CliResult};
+use saispace_core::anchor::{AnchorKind, index_repo};
+use saispace_core::db::symbol_anchors::AnchorStatus;
+use saispace_core::{Db, default_db_path, short_id};
+use std::process::ExitCode;
+
+#[derive(clap::Args)]
+pub struct IndexArgs {
+    #[arg(long, help = "Reparse every supported file")]
+    pub full: bool,
+    #[arg(long, help = "Only parse changed files (default)")]
+    pub incremental: bool,
+}
+
+#[derive(clap::Args)]
+pub struct AddArgs {
+    pub memory_id: String,
+    #[arg(long, help = "Qualified symbol name, e.g. impl::method")]
+    pub symbol: String,
+    #[arg(long, help = "File that contains the symbol")]
+    pub file: String,
+    #[arg(long, default_value = "body", value_parser = ["body", "signature"])]
+    pub kind: String,
+}
+
+#[derive(clap::Args)]
+pub struct RefreshArgs {
+    #[arg(long, help = "Show the hash and commit behind every verdict")]
+    pub explain: bool,
+}
+
+/// # Errors
+///
+/// Returns an error if the database or the repository cannot be read.
+pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let db_path = default_db_path()?;
+    let cwd = std::env::current_dir()?;
+    let root = saispace_rules::find_root(&cwd);
+
+    match command {
+        super::AnchorCommand::Index(args) => {
+            if args.full && args.incremental {
+                return Err(CliError::Usage(
+                    "--full and --incremental are mutually exclusive".to_string(),
+                ));
+            }
+            let db = runtime.block_on(Db::open(&db_path))?;
+            let report = runtime.block_on(index_repo(&db, &root, args.full))?;
+            out!(
+                "indexed {} file(s), {} symbol(s), {} skipped, {} removed",
+                report.parsed,
+                report.symbols,
+                report.skipped,
+                report.removed
+            );
+        }
+        super::AnchorCommand::Add(args) => {
+            let db = runtime.block_on(Db::open(&db_path))?;
+            let memory_id = runtime.block_on(db.resolve_memory_id(&args.memory_id))?;
+            let Some(symbol_id) = runtime.block_on(db.symbol_id(&args.file, &args.symbol))? else {
+                return Err(CliError::Usage(format!(
+                    "symbol '{}' not found in {}; run `sai anchor index` first",
+                    args.symbol, args.file
+                )));
+            };
+            let kind = AnchorKind::parse(&args.kind)
+                .ok_or_else(|| CliError::Usage(format!("unknown anchor kind '{}'", args.kind)))?;
+            runtime.block_on(db.add_symbol_anchor(memory_id, symbol_id, kind))?;
+            out!(
+                "anchored {} to {} ({})",
+                short_id(memory_id),
+                args.symbol,
+                kind.as_str()
+            );
+        }
+        super::AnchorCommand::Refresh(args) => {
+            let db = runtime.block_on(Db::open(&db_path))?;
+            let _ = runtime.block_on(index_repo(&db, &root, false))?;
+            let report = runtime.block_on(db.refresh_symbol_anchors())?;
+            print_rows(&report.rows, args.explain);
+            out!("checked {} anchor(s)", report.checked);
+        }
+        super::AnchorCommand::Explain { memory_id } => {
+            let db = runtime.block_on(Db::open(&db_path))?;
+            let memory_id = runtime.block_on(db.resolve_memory_id(memory_id))?;
+            let rows = runtime.block_on(db.symbol_anchor_status(memory_id))?;
+            if rows.is_empty() {
+                out!("no symbol anchors for {}", short_id(memory_id));
+            }
+            print_rows(&rows, true);
+        }
+        super::AnchorCommand::Status { memory_id } => {
+            let db = runtime.block_on(Db::open(&db_path))?;
+            let rows = if let Some(memory_id) = memory_id {
+                let memory_id = runtime.block_on(db.resolve_memory_id(memory_id))?;
+                runtime.block_on(db.symbol_anchor_status(memory_id))?
+            } else {
+                runtime.block_on(db.all_symbol_anchor_status())?
+            };
+            print_rows(&rows, false);
+        }
+        super::AnchorCommand::Backfill => {
+            let db = runtime.block_on(Db::open(&db_path))?;
+            let moved = runtime.block_on(db.backfill_file_anchors())?;
+            out!("resolved {moved} legacy file anchor(s)");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_rows(rows: &[AnchorStatus], explain: bool) {
+    out!("memory | symbol | verdict | reason");
+    for row in rows {
+        out!(
+            "{} | {} | {} | {}",
+            short_id(row.memory_id),
+            row.qualified_name,
+            row.verdict,
+            row.reason.as_deref().unwrap_or("-")
+        );
+        if explain {
+            out!(
+                "  {}:{} anchor={} observed={} commit={}",
+                row.file_path,
+                row.kind,
+                row.anchor_hash,
+                row.observed_hash,
+                row.commit.as_deref().unwrap_or("-")
+            );
+        }
+    }
+}

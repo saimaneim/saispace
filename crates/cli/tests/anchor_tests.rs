@@ -1,0 +1,156 @@
+//! CLI plumbing for symbol anchors: index, add, refresh, explain and status.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Sandbox {
+    root: PathBuf,
+}
+
+impl Sandbox {
+    fn new(tag: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let n = format!(
+            "{nanos}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let root = std::env::temp_dir().join(format!("sai-anchor-{tag}-{n}"));
+        fs::create_dir_all(root.join("repo")).expect("repo");
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(root.join("repo"))
+                .status()
+                .expect("git init")
+                .success()
+        );
+        Self { root }
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.root.join("repo")
+    }
+
+    fn db(&self) -> PathBuf {
+        self.root.join("db/saispace.db")
+    }
+
+    fn git(&self, args: &[&str]) {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(self.repo())
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .expect("git")
+                .success()
+        );
+    }
+
+    fn commit(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", message]);
+    }
+
+    fn sai(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_sai"))
+            .args(args)
+            .current_dir(self.repo())
+            .env("SAISPACE_DB_PATH", self.db())
+            .env("SAISPACE_AGENT_NAME", "anchor-test")
+            .output()
+            .expect("sai")
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn assert_ok(out: &Output) {
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout(out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+async fn latest_memory(db: &Path) -> String {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(db);
+    let pool = sqlx::SqlitePool::connect_with(options).await.expect("pool");
+    let id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM memories ORDER BY created_at DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("memory");
+    pool.close().await;
+    id.to_string()
+}
+
+#[test]
+fn anchor_cli_add_refresh_explain_and_status() {
+    let sb = Sandbox::new("flow");
+    std::fs::write(sb.repo().join("src.rs"), "fn foo() { let x = 1; x + 1 }\n").expect("write");
+    sb.commit("first");
+
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "foo",
+        "--content",
+        "foo adds one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+
+    let added = sb.sai(&[
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src.rs",
+    ]);
+    assert_ok(&added);
+
+    std::fs::write(
+        sb.repo().join("src.rs"),
+        "fn foo() {\n // comment\n let x = 1; x + 1\n}\n",
+    )
+    .expect("write");
+    sb.commit("comment");
+    let refreshed = sb.sai(&["anchor", "refresh"]);
+    assert_ok(&refreshed);
+    assert!(
+        stdout(&refreshed).contains("fresh"),
+        "{}",
+        stdout(&refreshed)
+    );
+
+    let explain = sb.sai(&["anchor", "explain", &memory]);
+    assert_ok(&explain);
+    assert!(stdout(&explain).contains("fresh"), "{}", stdout(&explain));
+    assert!(stdout(&explain).contains("anchor="), "{}", stdout(&explain));
+
+    std::fs::write(sb.repo().join("src.rs"), "fn kept() {}\n").expect("write");
+    sb.commit("delete");
+    assert_ok(&sb.sai(&["anchor", "index"]));
+    assert_ok(&sb.sai(&["anchor", "refresh"]));
+    let status = sb.sai(&["anchor", "status", &memory]);
+    assert_ok(&status);
+    assert!(stdout(&status).contains("orphaned"), "{}", stdout(&status));
+}
