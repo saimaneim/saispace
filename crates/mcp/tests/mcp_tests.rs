@@ -1501,6 +1501,13 @@ async fn test_tidy_memories_plans_then_applies() {
     let _ = server_task.await;
 }
 
+async fn rows(db: &Db, sql: &'static str) -> Vec<String> {
+    sqlx::query_scalar(sql)
+        .fetch_all(db.pool())
+        .await
+        .expect("snapshot")
+}
+
 #[tokio::test]
 async fn mem_anchor_status_is_read_only() {
     let server = setup_test_server().await;
@@ -1531,12 +1538,6 @@ async fn mem_anchor_status_is_read_only() {
         .await
         .expect("anchor");
 
-    async fn rows(db: &Db, sql: &'static str) -> Vec<String> {
-        sqlx::query_scalar(sql)
-            .fetch_all(db.pool())
-            .await
-            .expect("snapshot")
-    }
     let symbols_sql = "SELECT id || '|' || file_path || '|' || qualified_name || '|' ||
                               body_hash || '|' || signature_hash || '|' || COALESCE(removed_at, '')
                        FROM symbols ORDER BY id";
