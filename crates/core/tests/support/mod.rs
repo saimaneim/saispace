@@ -1,0 +1,115 @@
+#![allow(dead_code)]
+
+//! Shared helpers for the symbol-anchor integration tests.
+
+use saispace_core::Db;
+use saispace_core::anchor::{AnchorKind, index_repo};
+use saispace_core::db::symbol_anchors::AnchorStatus;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use uuid::Uuid;
+
+pub struct Repo {
+    dir: tempfile::TempDir,
+}
+
+impl Repo {
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let run = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(dir.path())
+                    .env("GIT_AUTHOR_NAME", "test")
+                    .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                    .env("GIT_COMMITTER_NAME", "test")
+                    .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                    .status()
+                    .expect("git")
+                    .success()
+            );
+        };
+        run(&["init", "-q"]);
+        Self { dir }
+    }
+
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn write(&self, relative: &str, text: &str) {
+        let path = self.path().join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("mkdir");
+        }
+        std::fs::write(path, text).expect("write");
+    }
+
+    pub fn remove(&self, relative: &str) {
+        std::fs::remove_file(self.path().join(relative)).expect("remove");
+    }
+
+    pub fn commit(&self, message: &str) {
+        let run = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(self.path())
+                    .env("GIT_AUTHOR_NAME", "test")
+                    .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                    .env("GIT_COMMITTER_NAME", "test")
+                    .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                    .status()
+                    .expect("git")
+                    .success()
+            );
+        };
+        run(&["add", "-A"]);
+        run(&["commit", "-qm", message]);
+    }
+}
+
+pub async fn db() -> Db {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate().await.expect("migrate");
+    db
+}
+
+pub async fn index(db: &Db, repo: &Repo, full: bool) {
+    index_repo(db, repo.path(), full).await.expect("index");
+}
+
+pub async fn memory(db: &Db, title: &str, content: &str) -> Uuid {
+    db.save_memory(saispace_core::SaveMemoryInput {
+        project_id: None,
+        project_name: None,
+        kind: saispace_core::MemoryKind::Note,
+        title: title.to_string(),
+        content: content.to_string(),
+        topic_key: None,
+    })
+    .await
+    .expect("memory")
+    .id
+}
+
+pub async fn anchor(db: &Db, memory_id: Uuid, file: &str, symbol: &str, kind: AnchorKind) -> i64 {
+    let symbol_id = db
+        .symbol_id(file, symbol)
+        .await
+        .expect("symbol query")
+        .unwrap_or_else(|| panic!("symbol {symbol} in {file}"));
+    db.add_symbol_anchor(memory_id, symbol_id, kind)
+        .await
+        .expect("anchor");
+    symbol_id
+}
+
+pub async fn status(db: &Db, memory_id: Uuid) -> Vec<AnchorStatus> {
+    db.symbol_anchor_status(memory_id).await.expect("status")
+}
+
+pub fn path(relative: &str) -> PathBuf {
+    PathBuf::from(relative)
+}
