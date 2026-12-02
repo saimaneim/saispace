@@ -609,7 +609,10 @@ fn yaml_span(text: &str, selector: &str) -> Result<Option<(usize, usize)>, Strin
                 found = Some(offset + line.len());
                 indent = text[found.unwrap_or(offset)..]
                     .lines()
-                    .find(|line| !line.trim().is_empty())
+                    .find(|line| {
+                        let trimmed = line.trim();
+                        !trimmed.is_empty() && !trimmed.starts_with('#')
+                    })
                     .map_or(indent, |line| line.len() - line.trim_start().len());
                 break;
             }
@@ -1357,6 +1360,21 @@ mod tests {
         let text = "<!-- sai:link:one -->\na\n<!-- sai:link:two -->\nb\n<!-- /sai:link -->";
         assert!(block_range(text, "one").is_none());
         assert!(block_range(text, "two").is_some());
+    }
+
+    #[test]
+    fn yaml_indent_ignores_comments() {
+        let yaml = "app:\n# note\n  version: old\nversion: unrelated\n";
+        assert_eq!(
+            set_scalar(
+                yaml,
+                "config.yaml",
+                "app.version",
+                &Json::String("new".into())
+            )
+            .expect("yaml comment"),
+            "app:\n# note\n  version: \"new\"\nversion: unrelated\n"
+        );
     }
 
     #[test]

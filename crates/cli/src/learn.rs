@@ -312,16 +312,41 @@ fn is_actionable(body: &str) -> bool {
         "thank you",
         "+1",
     ];
-    let text = body.trim().to_lowercase();
-    if text.is_empty() || text.starts_with("<!--") {
+    let text = strip_html_comments(body).trim().to_lowercase();
+    if text.is_empty() {
         return false;
     }
     !APPROVAL.iter().any(|word| {
-        text == *word
-            || text.starts_with(&format!("{word} "))
-            || text.starts_with(&format!("{word}!"))
-            || text.starts_with(&format!("{word}."))
+        if text == *word {
+            return true;
+        }
+        let Some(rest) = text.strip_prefix(word) else {
+            return false;
+        };
+        if !rest.starts_with(['!', '.', ',', ' ', ':']) {
+            return false;
+        }
+        // An approval prefix with a short tail ("thanks for the update")
+        // is still approval; a whole sentence after it is a finding.
+        rest.trim_matches(['!', '.', ',', ' ', ':'])
+            .split_whitespace()
+            .count()
+            <= 3
     })
+}
+
+fn strip_html_comments(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("-->") {
+            Some(end) => rest = &rest[start + end + 3..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn is_bot(login: &str) -> bool {
@@ -523,6 +548,11 @@ mod tests {
         assert!(!is_actionable("Looks good to me"));
         assert!(!is_actionable("<!-- coderabbit-ai-generated:v1 -->"));
         assert!(is_actionable("This panics on an empty list"));
+        assert!(is_actionable("<!-- note -->\nThis panics on an empty list"));
+        assert!(is_actionable(
+            "Thanks for the update. This panics on an empty list."
+        ));
+        assert!(!is_actionable("Thanks for the update."));
     }
 
     #[test]
