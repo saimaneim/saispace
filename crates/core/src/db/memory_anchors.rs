@@ -28,7 +28,7 @@ struct Anchor {
     head: String,
 }
 
-fn git(root: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Option<String> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -50,7 +50,7 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
 /// Paths that differ from `commit`, in the index and in the working tree.
 /// `None` when Git cannot tell (a rewritten or garbage-collected commit),
 /// which counts as stale rather than fresh.
-fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String>> {
+pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String>> {
     let diff = git(
         root,
         &["diff", "--name-only", "--no-renames", "-z", commit, "--"],

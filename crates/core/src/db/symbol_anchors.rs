@@ -1,0 +1,480 @@
+//! Persistence for symbol parsing metadata, symbols and symbol anchors.
+
+use crate::anchor::{
+    AnchorKind, AnchorSnapshot, Lang, ParsedSymbol, Policy, SymbolSnapshot, evaluate_staleness,
+};
+use crate::db::Db;
+use crate::error::{CoreError, CoreResult};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolRow {
+    pub id: i64,
+    pub file_path: String,
+    pub lang: String,
+    pub kind: String,
+    pub qualified_name: String,
+    pub start_line: i64,
+    pub end_line: i64,
+    pub body_hash: String,
+    pub signature_hash: String,
+    pub content_hash: String,
+    pub removed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnchorStatus {
+    pub memory_id: Uuid,
+    pub symbol_id: Option<i64>,
+    pub file_path: String,
+    pub qualified_name: String,
+    pub kind: String,
+    pub anchor_kind: String,
+    pub anchor_hash: String,
+    pub observed_hash: String,
+    pub verdict: String,
+    pub reason: Option<String>,
+    pub commit: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshReport {
+    pub checked: usize,
+    pub rows: Vec<AnchorStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexReport {
+    pub files: usize,
+    pub parsed: usize,
+    pub skipped: usize,
+    pub removed: usize,
+    pub symbols: usize,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct AnchorDbRow {
+    anchor_id: i64,
+    symbol_id: i64,
+    memory_id: Uuid,
+    file_path: String,
+    qualified_name: String,
+    kind: String,
+    anchor_kind: String,
+    anchor_hash: String,
+    body_hash: String,
+    signature_hash: String,
+    removed_at: Option<String>,
+    last_commit: Option<String>,
+}
+
+impl AnchorDbRow {
+    fn status(self) -> AnchorStatus {
+        let policy_kind = AnchorKind::parse(&self.anchor_kind).unwrap_or(AnchorKind::Body);
+        let observed_hash = if policy_kind == AnchorKind::Signature {
+            self.signature_hash.clone()
+        } else {
+            self.body_hash.clone()
+        };
+        let verdict = evaluate_staleness(
+            &AnchorSnapshot {
+                kind: policy_kind,
+                hash: self.anchor_hash.clone(),
+            },
+            Some(&SymbolSnapshot {
+                body_hash: self.body_hash,
+                signature_hash: self.signature_hash,
+                content_hash: String::new(),
+                file_exists: self.removed_at.is_none(),
+                removed: self.removed_at.is_some(),
+            }),
+            &Policy {
+                anchor_kind: policy_kind,
+            },
+        );
+        AnchorStatus {
+            memory_id: self.memory_id,
+            symbol_id: Some(self.symbol_id),
+            file_path: self.file_path,
+            qualified_name: self.qualified_name,
+            kind: self.kind,
+            anchor_kind: self.anchor_kind,
+            anchor_hash: self.anchor_hash,
+            observed_hash,
+            verdict: verdict.as_str().to_string(),
+            reason: verdict.reason().map(|r| r.as_str().to_string()),
+            commit: self.last_commit,
+        }
+    }
+}
+
+impl Db {
+    /// Replaces one file's symbols, marking missing ones as removed instead of
+    /// deleting them, and records the parse metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the transaction fails.
+    pub async fn index_symbols(
+        &self,
+        file_path: &str,
+        lang: Lang,
+        commit: Option<&str>,
+        symbols: &[ParsedSymbol],
+    ) -> CoreResult<usize> {
+        let now = Utc::now().to_rfc3339();
+        let mut tx = self.pool().begin().await?;
+        let existing: Vec<(i64, String, String)> =
+            sqlx::query_as("SELECT id, qualified_name, kind FROM symbols WHERE file_path = ?1")
+                .bind(file_path)
+                .fetch_all(&mut *tx)
+                .await?;
+        let fresh: BTreeSet<(&str, &str)> = symbols
+            .iter()
+            .map(|symbol| (symbol.qualified_name.as_str(), symbol.kind.as_str()))
+            .collect();
+
+        for symbol in symbols {
+            sqlx::query(
+                "INSERT INTO symbols
+                 (file_path, lang, kind, qualified_name, start_byte, end_byte, start_line,
+                  end_line, content_hash, signature_hash, body_hash, last_seen_commit, removed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL)
+                 ON CONFLICT(file_path, qualified_name, kind) DO UPDATE SET
+                   lang = excluded.lang,
+                   start_byte = excluded.start_byte,
+                   end_byte = excluded.end_byte,
+                   start_line = excluded.start_line,
+                   end_line = excluded.end_line,
+                   content_hash = excluded.content_hash,
+                   signature_hash = excluded.signature_hash,
+                   body_hash = excluded.body_hash,
+                   last_seen_commit = excluded.last_seen_commit,
+                   removed_at = NULL",
+            )
+            .bind(file_path)
+            .bind(lang.as_str())
+            .bind(&symbol.kind)
+            .bind(&symbol.qualified_name)
+            .bind(symbol.start_byte)
+            .bind(symbol.end_byte)
+            .bind(symbol.start_line)
+            .bind(symbol.end_line)
+            .bind(&symbol.content_hash)
+            .bind(&symbol.signature_hash)
+            .bind(&symbol.body_hash)
+            .bind(commit)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        let mut removed = 0;
+        for (id, qualified_name, kind) in existing {
+            if fresh.contains(&(qualified_name.as_str(), kind.as_str())) {
+                continue;
+            }
+            let updated = sqlx::query(
+                "UPDATE symbols SET removed_at = COALESCE(removed_at, ?1), last_seen_commit = ?2
+                 WHERE id = ?3",
+            )
+            .bind(&now)
+            .bind(commit)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            removed += usize::try_from(updated.rows_affected()).unwrap_or(0);
+        }
+        tx.commit().await?;
+        Ok(removed)
+    }
+
+    /// Marks every live symbol of a file as removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the update fails.
+    pub async fn mark_file_symbols_removed(
+        &self,
+        file_path: &str,
+        commit: Option<&str>,
+    ) -> CoreResult<usize> {
+        let now = Utc::now().to_rfc3339();
+        let updated = sqlx::query(
+            "UPDATE symbols SET removed_at = COALESCE(removed_at, ?1), last_seen_commit = ?2
+             WHERE file_path = ?3 AND removed_at IS NULL",
+        )
+        .bind(now)
+        .bind(commit)
+        .bind(file_path)
+        .execute(self.pool())
+        .await?;
+        Ok(usize::try_from(updated.rows_affected()).unwrap_or(0))
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the metadata cannot be written.
+    pub async fn record_symbol_parse(
+        &self,
+        file_path: &str,
+        blob_sha: &str,
+        parser_version: &str,
+        parsed_at: &str,
+    ) -> CoreResult<()> {
+        sqlx::query(
+            "INSERT INTO symbol_parse_meta (file_path, blob_sha, parser_version, parsed_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(file_path) DO UPDATE SET
+               blob_sha = excluded.blob_sha,
+               parser_version = excluded.parser_version,
+               parsed_at = excluded.parsed_at",
+        )
+        .bind(file_path)
+        .bind(blob_sha)
+        .bind(parser_version)
+        .bind(parsed_at)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the metadata cannot be read.
+    pub async fn symbol_parse_meta(
+        &self,
+        file_path: &str,
+    ) -> CoreResult<Option<(String, String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT blob_sha, parser_version, parsed_at FROM symbol_parse_meta WHERE file_path = ?1",
+        )
+        .bind(file_path)
+        .fetch_optional(self.pool())
+        .await?)
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the last commit cannot be read.
+    pub async fn last_symbol_commit(&self) -> CoreResult<Option<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT blob_sha FROM symbol_parse_meta WHERE file_path = ''")
+                .fetch_optional(self.pool())
+                .await?,
+        )
+    }
+
+    /// Stores the commit the incremental index starts from.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the marker cannot be written.
+    pub async fn set_symbol_index_commit(&self, commit: &str) -> CoreResult<()> {
+        self.record_symbol_parse(
+            "",
+            commit,
+            crate::anchor::PARSER_VERSION,
+            &Utc::now().to_rfc3339(),
+        )
+        .await
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the symbol cannot be resolved.
+    pub async fn symbol_id(
+        &self,
+        file_path: &str,
+        qualified_name: &str,
+    ) -> CoreResult<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM symbols WHERE file_path = ?1 AND qualified_name = ?2
+             AND removed_at IS NULL ORDER BY id LIMIT 1",
+        )
+        .bind(file_path)
+        .bind(qualified_name)
+        .fetch_optional(self.pool())
+        .await?)
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the symbol or memory does not exist.
+    pub async fn add_symbol_anchor(
+        &self,
+        memory_id: Uuid,
+        symbol_id: i64,
+        kind: AnchorKind,
+    ) -> CoreResult<()> {
+        let (body_hash, signature_hash, removed): (String, String, Option<String>) =
+            sqlx::query_as(
+                "SELECT body_hash, signature_hash, removed_at FROM symbols WHERE id = ?1",
+            )
+            .bind(symbol_id)
+            .fetch_one(self.pool())
+            .await?;
+        if removed.is_some() {
+            return Err(CoreError::Validation(
+                "cannot anchor a removed symbol; re-index first".to_string(),
+            ));
+        }
+        let hash = match kind {
+            AnchorKind::Body => body_hash,
+            AnchorKind::Signature => signature_hash,
+            AnchorKind::File => {
+                return Err(CoreError::Validation(
+                    "file anchors use the legacy memory_anchors table".to_string(),
+                ));
+            }
+        };
+        sqlx::query(
+            "INSERT INTO symbol_anchors
+             (memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'fresh', ?5)
+             ON CONFLICT(memory_id, symbol_id) DO UPDATE SET
+               anchor_kind = excluded.anchor_kind,
+               anchor_hash = excluded.anchor_hash,
+               staleness_state = 'fresh',
+               stale_reason = NULL,
+               checked_at = NULL,
+               observed_hash = NULL",
+        )
+        .bind(memory_id)
+        .bind(symbol_id)
+        .bind(kind.as_str())
+        .bind(hash)
+        .bind(Utc::now().to_rfc3339())
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the anchors cannot be read.
+    pub async fn symbol_anchor_status(&self, memory_id: Uuid) -> CoreResult<Vec<AnchorStatus>> {
+        let rows: Vec<AnchorDbRow> = sqlx::query_as(
+            "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.file_path,
+                    s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
+                    s.body_hash, s.signature_hash, s.removed_at,
+                    s.last_seen_commit AS last_commit
+             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             WHERE a.memory_id = ?1 ORDER BY s.file_path, s.qualified_name",
+        )
+        .bind(memory_id)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(AnchorDbRow::status).collect())
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the anchors cannot be read.
+    pub async fn all_symbol_anchor_status(&self) -> CoreResult<Vec<AnchorStatus>> {
+        let rows: Vec<AnchorDbRow> = sqlx::query_as(
+            "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.file_path,
+                    s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
+                    s.body_hash, s.signature_hash, s.removed_at,
+                    s.last_seen_commit AS last_commit
+             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             ORDER BY a.memory_id, s.file_path, s.qualified_name",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(AnchorDbRow::status).collect())
+    }
+
+    /// Backfills legacy file anchors by matching a unique symbol name in the
+    /// memory text. Rows that cannot be resolved stay as file anchors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the data cannot be read or written.
+    pub async fn backfill_file_anchors(&self) -> CoreResult<usize> {
+        let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+            "SELECT a.memory_id, a.file_path, m.title, m.content
+             FROM memory_anchors a JOIN memories m ON m.id = a.memory_id",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let mut moved = 0;
+        for (memory_id, file_path, title, content) in rows {
+            let text = format!("{title}\n{content}");
+            let symbols: Vec<(i64, String, String)> = sqlx::query_as(
+                "SELECT id, qualified_name, body_hash FROM symbols
+                 WHERE file_path = ?1 AND removed_at IS NULL",
+            )
+            .bind(&file_path)
+            .fetch_all(self.pool())
+            .await?;
+            let matches: Vec<_> = symbols
+                .into_iter()
+                .filter(|(_, qualified, _)| {
+                    qualified
+                        .rsplit("::")
+                        .next()
+                        .is_some_and(|name| text.contains(name))
+                })
+                .collect();
+            let [(symbol_id, _, body_hash)] = matches.as_slice() else {
+                continue;
+            };
+            sqlx::query(
+                "INSERT OR IGNORE INTO symbol_anchors
+                 (memory_id, symbol_id, anchor_kind, anchor_hash, created_at)
+                 VALUES (?1, ?2, 'body', ?3, ?4)",
+            )
+            .bind(memory_id)
+            .bind(symbol_id)
+            .bind(body_hash)
+            .bind(Utc::now().to_rfc3339())
+            .execute(self.pool())
+            .await?;
+            moved += 1;
+        }
+        Ok(moved)
+    }
+
+    /// Re-evaluates every symbol anchor and stores its verdict.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the anchors cannot be refreshed.
+    pub async fn refresh_symbol_anchors(&self) -> CoreResult<RefreshReport> {
+        let rows: Vec<AnchorDbRow> = sqlx::query_as(
+            "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.file_path,
+                    s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
+                    s.body_hash, s.signature_hash, s.removed_at,
+                    s.last_seen_commit AS last_commit
+             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             ORDER BY a.id",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let now = Utc::now().to_rfc3339();
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let anchor_id = row.anchor_id;
+            let status = row.status();
+            sqlx::query(
+                "UPDATE symbol_anchors SET staleness_state = ?1, stale_reason = ?2,
+                 checked_at = ?3, observed_hash = ?4 WHERE id = ?5",
+            )
+            .bind(&status.verdict)
+            .bind(&status.reason)
+            .bind(&now)
+            .bind(&status.observed_hash)
+            .bind(anchor_id)
+            .execute(self.pool())
+            .await?;
+            results.push(status);
+        }
+        Ok(RefreshReport {
+            checked: results.len(),
+            rows: results,
+        })
+    }
+}
