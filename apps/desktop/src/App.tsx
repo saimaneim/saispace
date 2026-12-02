@@ -10,7 +10,13 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { ActivityFeed } from "./components/ActivityFeed";
 import { ContextTab } from "./components/ContextTab";
 import { DirectoryPickerModal } from "./components/DirectoryPickerModal";
@@ -25,6 +31,7 @@ import { TechnologiesTab } from "./components/TechnologiesTab";
 import { WindowControls } from "./components/WindowControls";
 import { api, formatError, prefetchProject } from "./lib/api";
 import { type DefaultTabId, readDefaultTab } from "./lib/preferences";
+import { tabForKey } from "./lib/tablist";
 import type { ActivityEvent, Project, ProjectStatus, SearchHit, Task } from "./lib/types";
 import { cn } from "./lib/utils";
 import { t } from "./lib/i18n";
@@ -267,6 +274,20 @@ export function App() {
     { id: "memory", label: t("Memory"), icon: Brain },
   ];
 
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const next = tabForKey(
+      event,
+      tabs.map((tab) => tab.id),
+      activeTab,
+    );
+    if (!next) return;
+    event.preventDefault();
+    setActiveTab(next);
+    const buttons = event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]');
+    const index = tabs.findIndex((tab) => tab.id === next);
+    buttons[index]?.focus();
+  };
+
   return (
     <div className="bg-void text-mist flex h-screen w-screen overflow-hidden font-sans select-none">
       <Sidebar
@@ -364,6 +385,7 @@ export function App() {
                   <div
                     role="tablist"
                     aria-label={t("Project sections")}
+                    onKeyDown={onTabKeyDown}
                     className="flex items-center gap-1"
                   >
                     {tabs.map(({ id, label, icon: Icon, count }) => {
@@ -374,6 +396,7 @@ export function App() {
                           type="button"
                           role="tab"
                           aria-selected={selected}
+                          tabIndex={selected ? 0 : -1}
                           aria-label={label}
                           title={label}
                           onClick={() => setActiveTab(id)}
@@ -454,7 +477,7 @@ export function App() {
       <SearchDialog
         open={isSearchOpen}
         onOpenChange={setIsSearchOpen}
-        activeProjectId={activeProjectId}
+        activeProjectId={isGlobal ? null : activeProjectId}
         onSelectHit={handleSelectHit}
       />
 

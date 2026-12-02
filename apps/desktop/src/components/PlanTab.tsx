@@ -569,6 +569,7 @@ export function PlanTab({ project, refreshKey, onError, onChanged }: PlanTabProp
       />
     ));
   const doneGoals = plan?.goals.filter((g) => g.goal.status === "completed") ?? [];
+  const activeGoals = plan?.goals.filter((g) => g.goal.status === "active") ?? [];
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-4 overflow-hidden px-6 pt-2 pb-4">
@@ -639,7 +640,14 @@ export function PlanTab({ project, refreshKey, onError, onChanged }: PlanTabProp
       <div className="min-h-0 flex-1 overflow-y-auto pr-1">
         <div className="mx-auto grid w-full max-w-4xl min-w-0 items-start gap-6 xl:max-w-6xl xl:grid-cols-[minmax(0,1fr)_16rem]">
           <div className="min-w-0 space-y-2.5">
-            {renderGoals(plan?.goals.filter((g) => g.goal.status === "active") ?? [])}
+            {renderGoals(activeGoals)}
+
+            {plan && plan.counts.all > 0 && activeGoals.length === 0 && (
+              <div className="flex flex-col items-center gap-1.5 px-6 py-12 text-center">
+                <Target className="text-ash h-5 w-5" />
+                <p className="text-fog text-sm">{t("No active goals")}</p>
+              </div>
+            )}
 
             {doneGoals.length > 0 && (
               <div className="pt-2">

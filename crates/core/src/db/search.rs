@@ -281,14 +281,34 @@ impl Db {
         limit: i64,
         include_superseded: bool,
     ) -> CoreResult<Vec<SearchHit>> {
-        let (mode, project_id) = match scope {
-            MemoryScope::All => (0, None),
-            MemoryScope::GlobalOnly => (1, None),
-            MemoryScope::Project(id) => (2, Some(id)),
+        // The shapes are built as text on purpose: a boolean bound parameter
+        // in an OR made SQLite scan every FTS match (2x slower), and the
+        // scope collapses to a simple equality for one project.
+        let (scope_clause, scope_bind) = match scope {
+            MemoryScope::All => ("1 = 1", None),
+            // A project sees its own rows plus the global ones; a memory with
+            // a project_name belongs to a project that is not registered yet.
+            MemoryScope::Project(id) => (
+                "(project_id = ? OR (project_id IS NULL AND NOT (kind = 'memory' AND EXISTS (
+                   SELECT 1 FROM memories m
+                   WHERE m.id = search_index.ref_id AND m.project_name <> ''))))",
+                Some(id),
+            ),
+            MemoryScope::GlobalOnly => (
+                "project_id IS NULL AND NOT (kind = 'memory' AND EXISTS (
+                   SELECT 1 FROM memories m
+                   WHERE m.id = search_index.ref_id AND m.project_name <> ''))",
+                None,
+            ),
         };
-        // A memory without project_id but with a project_name belongs to a
-        // project that is not registered yet: it is not global.
-        let hits = sqlx::query_as::<_, SearchHit>(
+        let hidden = if include_superseded {
+            ""
+        } else {
+            "AND NOT (kind = 'memory' AND EXISTS (
+                 SELECT 1 FROM memories m
+                 WHERE m.id = search_index.ref_id AND m.superseded_by IS NOT NULL))"
+        };
+        let sql = format!(
             r"
             SELECT kind,
                    ref_id AS id,
@@ -297,29 +317,21 @@ impl Db {
                    snippet(search_index, -1, '[', ']', '…', 12) AS snippet,
                    bm25(search_index, 0.0, 0.0, 0.0, 4.0, 1.0) AS rank
             FROM search_index
-            WHERE search_index MATCH ?1
-              AND (
-                ?2 = 0
-                OR (?2 = 2 AND project_id = ?3)
-                OR (project_id IS NULL AND NOT (kind = 'memory' AND EXISTS (
-                      SELECT 1 FROM memories m
-                      WHERE m.id = search_index.ref_id AND m.project_name <> '')))
-              )
-              -- Superseded memories live on in the memory that replaced them.
-              AND (?5 = 1 OR NOT (kind = 'memory' AND EXISTS (
-                    SELECT 1 FROM memories m
-                    WHERE m.id = search_index.ref_id AND m.superseded_by IS NOT NULL)))
+            WHERE search_index MATCH ?
+              AND ({scope_clause})
+              {hidden}
             ORDER BY rank
-            LIMIT ?4
-            ",
-        )
-        .bind(match_query)
-        .bind(mode)
-        .bind(project_id)
-        .bind((limit * RERANK_FACTOR).min(MAX_CANDIDATES))
-        .bind(include_superseded)
-        .fetch_all(&self.pool)
-        .await?;
+            LIMIT ?
+            "
+        );
+        let mut query = sqlx::query_as::<_, SearchHit>(sqlx::AssertSqlSafe(sql)).bind(match_query);
+        if let Some(project_id) = scope_bind {
+            query = query.bind(project_id);
+        }
+        let hits = query
+            .bind((limit * RERANK_FACTOR).min(MAX_CANDIDATES))
+            .fetch_all(&self.pool)
+            .await?;
         let mut meta = self.rank_meta(&hits).await?;
         let memory_ids: Vec<Uuid> = hits
             .iter()

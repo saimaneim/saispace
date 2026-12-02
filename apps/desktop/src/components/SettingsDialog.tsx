@@ -24,11 +24,11 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dial
 import { getLang, type Lang, setLang, t } from "../lib/i18n";
 import { hasUnsaved } from "../lib/unsaved";
 
-const TAB_OPTIONS: { id: DefaultTabId; label: string; icon: typeof ListTodo }[] = [
+const TAB_OPTIONS: { id: DefaultTabId; label: string; short?: string; icon: typeof ListTodo }[] = [
   { id: "context", label: t("Context"), icon: FileText },
   { id: "plan", label: "Plan", icon: ListTodo },
   { id: "history", label: t("History"), icon: History },
-  { id: "tech", label: t("Technologies"), icon: Boxes },
+  { id: "tech", label: t("Technologies"), short: t("Tech"), icon: Boxes },
   { id: "memory", label: t("Memory"), icon: Brain },
 ];
 
@@ -271,7 +271,7 @@ function AppearanceSection() {
         <div className="space-y-2.5">
           <span className="text-mist block text-sm">{t("Start tab")}</span>
           <div className="bg-obsidian flex gap-1 rounded-lg p-1">
-            {TAB_OPTIONS.map(({ id, label, icon: Icon }) => {
+            {TAB_OPTIONS.map(({ id, label, short, icon: Icon }) => {
               const selected = defaultTab === id;
               return (
                 <button
@@ -279,6 +279,8 @@ function AppearanceSection() {
                   type="button"
                   onClick={() => pickTab(id)}
                   aria-pressed={selected}
+                  aria-label={label}
+                  title={label}
                   className={cn(
                     "focus-visible:ring-accent/40 flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs whitespace-nowrap transition-colors duration-[120ms] focus:outline-none focus-visible:ring-2",
                     selected
@@ -287,7 +289,7 @@ function AppearanceSection() {
                   )}
                 >
                   <Icon className="h-3.5 w-3.5 flex-shrink-0" />
-                  <span className="truncate">{label}</span>
+                  <span className="truncate">{short ?? label}</span>
                 </button>
               );
             })}

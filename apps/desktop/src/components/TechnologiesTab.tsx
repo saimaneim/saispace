@@ -284,14 +284,14 @@ export function TechnologiesTab({ project }: TechnologiesTabProps) {
               <span>{ECOSYSTEM_LABELS[ecosystem]}</span>
               <span className="text-ash font-normal">{list.length}</span>
             </h3>
-            <ul className="bg-carbon columns-[250px] gap-x-1.5 rounded-xl p-1.5">
+            <ul className="bg-carbon grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] items-start gap-1 rounded-xl p-1.5">
               {groupFamilies(list).map((family) =>
                 family.members.length === 1 ? (
-                  <li key={family.key} className="break-inside-avoid">
+                  <li key={family.key} className="min-w-0">
                     <TechRow tech={family.members[0]} onError={setError} />
                   </li>
                 ) : (
-                  <li key={family.key} className="break-inside-avoid pb-1">
+                  <li key={family.key} className="min-w-0 pb-1">
                     <div className="flex h-10 min-w-0 items-center gap-2.5 px-2.5">
                       <TechIcon name={family.icon} className="h-6 w-6" />
                       <span className="text-paper flex-1 truncate text-sm">{family.label}</span>
