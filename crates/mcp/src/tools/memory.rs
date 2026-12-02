@@ -54,6 +54,12 @@ pub struct MemoryIdParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct MemAnchorStatusParams {
+    /// Full id or the 8-digit short id shown in listings.
+    pub memory_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct LinkMemoriesParams {
     pub from: String,
     pub to: String,
@@ -699,6 +705,27 @@ impl SaiSpaceServer {
             "topic_key": merged.topic_key,
             "archived": ids.iter().filter(|id| **id != merged.id).map(|id| short_id(*id)).collect::<Vec<_>>(),
         }))
+    }
+
+    #[tool(
+        name = "mem_anchor_status",
+        description = "Read-only symbol-anchor verdicts for a memory: fresh, stale or orphaned, with the reason and hashes"
+    )]
+    async fn mem_anchor_status(
+        &self,
+        Parameters(params): Parameters<MemAnchorStatusParams>,
+    ) -> CallToolResult {
+        let memory_id = match self.db.resolve_memory_id(&params.memory_id).await {
+            Ok(id) => id,
+            Err(err) => return format_error(&err),
+        };
+        match self.db.symbol_anchor_status(memory_id).await {
+            Ok(anchors) => format_success(&serde_json::json!({
+                "memory_id": short_id(memory_id),
+                "anchors": anchors,
+            })),
+            Err(err) => format_error(&err),
+        }
     }
 
     #[tool(
