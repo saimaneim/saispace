@@ -1,3 +1,8 @@
+// `toml::de::Error` is larger on Windows, which trips the platform-size hint
+// for every function returning RulesResult. Boxing the public error would be a
+// breaking change for a lint that points at platform ABI, not at this code.
+#![allow(clippy::result_large_err)]
+
 mod contrast;
 mod crossfile;
 mod css;

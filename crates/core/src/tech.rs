@@ -104,7 +104,7 @@ fn detect_by_files(root: &Path) -> Vec<DetectedTechnology> {
                 .strip_prefix(root)
                 .unwrap_or(&entry.path())
                 .to_string_lossy()
-                .into_owned();
+                .replace('\\', "/");
             for (tech, ecosystem) in file_signals(&name, &source) {
                 found
                     .entry(tech.to_string())
@@ -216,7 +216,9 @@ fn make(name: &str, version: &str, ecosystem: &str, source: &str) -> DetectedTec
         name: name.to_string(),
         version,
         ecosystem: ecosystem.to_string(),
-        source: source.to_string(),
+        // Same slash in every platform: the value is shown in the app, the
+        // CLI and stack searches.
+        source: source.replace('\\', "/"),
         docs_url,
     }
 }

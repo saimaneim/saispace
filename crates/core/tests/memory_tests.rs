@@ -167,8 +167,10 @@ async fn validation_unknown_project_and_import_timestamps() {
 #[tokio::test]
 async fn open_creates_file_database_with_migrations() {
     let dir = std::env::temp_dir().join(format!("sai db {}", Uuid::now_v7()));
-    let path = dir.join("weird #name?.db");
-    let db = Db::open(&path).await.expect("open path with spaces and #?");
+    // `?` is not a valid file name character on Windows; `#` and spaces
+    // exercise the same quoting path everywhere.
+    let path = dir.join("weird #name.db");
+    let db = Db::open(&path).await.expect("open path with spaces and #");
     db.save_memory(input("t", "c", None)).await.expect("write");
     assert!(path.is_file());
     drop(db);

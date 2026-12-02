@@ -1,0 +1,716 @@
+[
+  {
+    "name": "complete_task",
+    "description": "Mark a task done (full or short id); returns its goal's progress. Complete the goal with update_goal when every task is done",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "Full id or the 8-digit short id shown in the plan.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "consolidate_memories",
+    "description": "Merge 2+ memories of one project (or all global) that hold the same knowledge: the survivor gets your merged title/content, their links and triggers; the rest are archived (still readable by id)",
+    "inputSchema": {
+      "properties": {
+        "ids": {
+          "description": "Ids (full or short) of 2+ memories of the same project.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "description": "Title of the merged memory.",
+          "type": "string"
+        },
+        "content": {
+          "description": "Merged content: keep every still-true fact, drop repetition.",
+          "type": "string"
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "topic_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ids",
+        "title",
+        "content"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "create_goal",
+    "description": "Create a goal and its tasks in one call; criteria is the short \"done when\". Only milestones that matter across sessions",
+    "inputSchema": {
+      "properties": {
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "criteria": {
+          "description": "Short \"done when\" description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tasks": {
+          "description": "Initial task breakdown, created with the goal in one transaction.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "create_task",
+    "description": "Create a task (project_id, path, or goal_id). Only steps that matter across sessions",
+    "inputSchema": {
+      "required": [
+        "title"
+      ],
+      "$defs": {
+        "TaskPriorityParam": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "urgent"
+          ]
+        }
+      },
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskPriorityParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "goal_id": {
+          "description": "Id (full or short) of the goal this task belongs to; it supplies the\nproject when `project_id`/`path` are absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "delete_memory",
+    "description": "Delete a memory that turned out to be wrong",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "Full id or the 8-digit short id shown in listings.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "doctor",
+    "description": "Read-only health check: DB, index, vault key, agents",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "get_active_plan",
+    "description": "Active plan in one call (project_id, path or working directory): goals with progress and pending tasks, tasks without a goal, latest session summary and recent memory titles. Call it when starting work",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "get_memory",
+    "description": "Full memory by id (full or 8-digit short id) with its links and triggers: follow links instead of searching again",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "Full id or the 8-digit short id shown in listings.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_project_context",
+    "description": "Project details, open tasks, the stack (re-detected from manifests) and its tech rules, by project_id or path",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "link_memories",
+    "description": "Link two memories: related (default) or depends_on (from needs to). Saving already links ids and topic_keys mentioned in the content",
+    "inputSchema": {
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "relation": {
+          "description": "`related` (default) or `depends_on` (`from` needs `to`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_projects",
+    "description": "List all projects in SaiSpace",
+    "inputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_secrets",
+    "description": "Stored secret names (never values) and this agent's access. Use approved ones with: sai secret run -s NAME[=ENV_VAR] -- <command>",
+    "inputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "memory_context",
+    "description": "Session-start memory index (project_id, path or working directory): preferences, host lessons, pinned, latest session summary, recent titles, duplicate pairs. Open items with get_memory",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    }
+  },
+  {
+    "name": "memory_timeline",
+    "description": "Project history by day, last `days` (14): goals, tasks, decisions, releases, merges",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "days": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "register_project",
+    "description": "Register a project directory and detect its stack",
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "request_secret_access",
+    "description": "Ask the user to approve a stored secret (once, in the app); then use it with sai secret run without seeing its value",
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "resolve_conflict",
+    "description": "Settle 2 contradicting memories (ids full or short): drop is archived into keep",
+    "inputSchema": {
+      "properties": {
+        "keep": {
+          "type": "string"
+        },
+        "drop": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "keep",
+        "drop"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "save_memory",
+    "description": "Save durable knowledge as What/Why/Where/Learned. kind: decision, architecture, bugfix, pattern, config, discovery, preference, session_summary, note. User correction -> preference; own mistake -> bugfix with its cause and triggers (exact error line, or env:<host>). Same topic_key in the same scope updates. global=true for cross-project knowledge",
+    "inputSchema": {
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "topic_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "global": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pinned": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "triggers": {
+          "description": "Text that brings this lesson back on its own: an error line (\"exit code\n144\", \"permission denied (publickey)\") or\n`env:t3code` / `env:opencode` for a host. Replaces the current list.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "expires_at": {
+          "description": "Expires at: RFC 3339, `YYYY-MM-DD`, or `6h`/`3d` from now.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "personal": {
+          "description": "Not exported by `sai sync`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supersedes": {
+          "description": "Memory this replaces (kept, leaves search).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "description": "Files it is about (staleness).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "title",
+        "content"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "search_memory",
+    "description": "FTS5 search over memories, project names, tasks and tech rules: current project plus global by default, all=true for every project. Falls back to any term when all terms miss",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "all": {
+          "description": "Search every project instead of the current one plus global entries.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "tidy_memories",
+    "description": "Memory cleanup plan: duplicates, unused `days` (60), surplus sessions, orphans. apply=true merges/archives/links; all=true every project",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "all": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "days": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "apply": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "update_goal",
+    "description": "Complete, reactivate, archive or rename a goal, or change its criteria (full or short id)",
+    "inputSchema": {
+      "required": [
+        "id"
+      ],
+      "$defs": {
+        "GoalStatusParam": {
+          "type": "string",
+          "enum": [
+            "active",
+            "completed",
+            "archived"
+          ]
+        }
+      },
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Full id or the 8-digit short id shown in the plan.",
+          "type": "string"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoalStatusParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "criteria": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "update_task",
+    "description": "Update a task's status, priority or title (full or short id); returns its goal's progress",
+    "inputSchema": {
+      "required": [
+        "task_id"
+      ],
+      "$defs": {
+        "TaskStatusParam": {
+          "type": "string",
+          "enum": [
+            "todo",
+            "in_progress",
+            "blocked",
+            "done",
+            "cancelled"
+          ]
+        },
+        "TaskPriorityParam": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "urgent"
+          ]
+        }
+      },
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "description": "Full id or the 8-digit short id shown in the plan.",
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskStatusParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskPriorityParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "upsert_tech_rule",
+    "description": "Create or replace a short rule for a technology and optional version prefix (e.g. tauri, 2)",
+    "inputSchema": {
+      "properties": {
+        "technology": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rule": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "technology",
+        "rule"
+      ],
+      "type": "object"
+    }
+  }
+]

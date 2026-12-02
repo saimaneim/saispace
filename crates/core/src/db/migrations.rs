@@ -1,0 +1,500 @@
+//! Embedded schema migrations.
+//!
+//! The SQL files stay in `crates/core/migrations/` so sqlx's `migrate!` macro
+//! and older binaries keep working. This runner embeds the same files with
+//! `include_str!`, records them in `schema_migrations` with a blake3 checksum,
+//! and mirrors each row into `_sqlx_migrations` so a binary built before this
+//! module can still open the database without replaying DDL.
+
+use crate::error::{CoreError, CoreResult};
+use chrono::Utc;
+use sqlx::SqlitePool;
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+pub const SCHEMA_MIGRATIONS_TABLE: &str = "schema_migrations";
+pub const LEGACY_MIGRATIONS_TABLE: &str = "_sqlx_migrations";
+
+/// Highest schema version this binary knows. The prefix of every migration
+/// file is a timestamp, so the value fits in SQLite's INTEGER and gives a
+/// stable ordering without renaming files that sqlx already applied.
+pub const SCHEMA_VERSION: i64 = 20_261_211_000_000;
+
+pub struct Migration {
+    pub version: i64,
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+impl Migration {
+    /// Human description derived from the file name: the part after the
+    /// numeric prefix, with underscores turned into spaces.
+    #[must_use]
+    pub fn description(&self) -> String {
+        self.name
+            .split_once('_')
+            .map_or(self.name, |(_, rest)| rest)
+            .trim_end_matches(".sql")
+            .replace('_', " ")
+    }
+}
+
+macro_rules! embedded {
+    ($(($version:literal, $file:literal)),* $(,)?) => {
+        static MIGRATIONS: &[Migration] = &[
+            $(Migration {
+                version: $version,
+                name: $file,
+                sql: include_str!(concat!("../../migrations/", $file)),
+            }),*
+        ];
+    };
+}
+
+embedded![
+    (20_261_122_000_000, "20261122000000_init.sql"),
+    (20_261_123_000_000, "20261123000000_technologies.sql"),
+    (20_261_124_000_000, "20261124000000_rules_and_search.sql"),
+    (20_261_125_000_000, "20261125000000_memories.sql"),
+    (20_261_126_000_000, "20261126000000_secrets.sql"),
+    (20_261_127_000_000, "20261127000000_memory_pinned.sql"),
+    (20_261_128_000_000, "20261128000000_memory_usage.sql"),
+    (20_261_129_000_000, "20261129000000_project_layout.sql"),
+    (20_261_130_000_000, "20261130000000_memory_graph.sql"),
+    (20_261_201_000_000, "20261201000000_kpi.sql"),
+    (
+        20_261_202_000_000,
+        "20261202000000_kpi_scope_project_id.sql"
+    ),
+    (20_261_203_000_000, "20261203000000_goals.sql"),
+    (20_261_204_000_000, "20261204000000_memory_triggers.sql"),
+    (20_261_205_000_000, "20261205000000_memory_expiry.sql"),
+    (20_261_206_000_000, "20261206000000_memory_scope.sql"),
+    (20_261_207_000_000, "20261207000000_memory_versioning.sql"),
+    (20_261_208_000_000, "20261208000000_memory_anchors.sql"),
+    (20_261_209_000_000, "20261209000000_memory_link_weights.sql"),
+    (20_261_210_000_000, "20261210000000_check_failures.sql"),
+    (20_261_211_000_000, "20261211000000_drifts.sql"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedMigration {
+    pub version: i64,
+    pub checksum: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationState {
+    /// Rows in `schema_migrations`, ordered by version.
+    pub applied: Vec<AppliedMigration>,
+    /// Rows in `_sqlx_migrations`, including the legacy checksum.
+    pub legacy: BTreeMap<i64, Vec<u8>>,
+    pub dirty_legacy: Option<i64>,
+}
+
+impl MigrationState {
+    #[must_use]
+    pub fn current(&self) -> i64 {
+        self.applied.last().map_or(0, |row| row.version)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingMigration {
+    pub version: i64,
+    pub description: String,
+    pub sql: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationReport {
+    pub current: i64,
+    pub applied: Vec<i64>,
+    pub adopted: usize,
+}
+
+#[must_use]
+pub fn all() -> &'static [Migration] {
+    MIGRATIONS
+}
+
+#[must_use]
+pub fn latest_version() -> i64 {
+    SCHEMA_VERSION
+}
+
+#[must_use]
+pub fn checksum(migration: &Migration) -> String {
+    blake3::hash(migration.sql.as_bytes()).to_hex().to_string()
+}
+
+#[must_use]
+pub fn legacy_checksum(migration: &Migration) -> Vec<u8> {
+    use sha2::{Digest as _, Sha384};
+    Sha384::digest(migration.sql.as_bytes()).to_vec()
+}
+
+fn find(version: i64) -> Option<&'static Migration> {
+    MIGRATIONS.iter().find(|m| m.version == version)
+}
+
+fn newer_schema_error(found: i64) -> CoreError {
+    CoreError::Schema(format!(
+        "database schema version {found} is newer than this binary supports \
+         ({SCHEMA_VERSION}, saispace {}). Update saispace to a release newer than {} \
+         before opening this database: `sai upgrade`",
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_VERSION")
+    ))
+}
+
+fn validate_target(target: i64) -> CoreResult<()> {
+    if target > SCHEMA_VERSION {
+        return Err(CoreError::Schema(format!(
+            "target schema version {target} is newer than this binary supports ({SCHEMA_VERSION}); \
+             update saispace first"
+        )));
+    }
+    if find(target).is_none() {
+        return Err(CoreError::Schema(format!(
+            "unknown schema version {target}: valid versions are {}..={SCHEMA_VERSION}",
+            MIGRATIONS[0].version
+        )));
+    }
+    Ok(())
+}
+
+async fn table_exists(pool: &SqlitePool, table: &str) -> CoreResult<bool> {
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1")
+            .bind(table)
+            .fetch_one(pool)
+            .await?;
+    Ok(count > 0)
+}
+
+async fn ensure_bookkeeping(pool: &SqlitePool) -> CoreResult<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY NOT NULL,
+            applied_at TEXT NOT NULL,
+            checksum TEXT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+    // Same shape sqlx uses, so binaries from 0.1.x keep working.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+            version BIGINT PRIMARY KEY,
+            description TEXT NOT NULL,
+            installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            success BOOLEAN NOT NULL,
+            checksum BLOB NOT NULL,
+            execution_time BIGINT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Reads the version rows without creating or changing anything. A fresh
+/// database (or one from before this table existed) reports no `applied` rows
+/// and, when present, the legacy rows for adoption.
+///
+/// # Errors
+///
+/// Returns an error if the database cannot be read.
+pub async fn inspect(pool: &SqlitePool) -> CoreResult<MigrationState> {
+    let applied = if table_exists(pool, SCHEMA_MIGRATIONS_TABLE).await? {
+        sqlx::query_as::<_, (i64, String)>(
+            "SELECT version, checksum FROM schema_migrations ORDER BY version",
+        )
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|(version, checksum)| AppliedMigration { version, checksum })
+        .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut legacy = BTreeMap::new();
+    let mut dirty_legacy = None;
+    if table_exists(pool, LEGACY_MIGRATIONS_TABLE).await? {
+        let rows = sqlx::query_as::<_, (i64, Vec<u8>, bool)>(
+            "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version",
+        )
+        .fetch_all(pool)
+        .await?;
+        for (version, checksum, success) in rows {
+            if success {
+                legacy.insert(version, checksum);
+            } else if dirty_legacy.is_none() {
+                dirty_legacy = Some(version);
+            }
+        }
+    }
+
+    Ok(MigrationState {
+        applied,
+        legacy,
+        dirty_legacy,
+    })
+}
+
+/// Pending migrations up to `target` (all when `None`). Read-only.
+///
+/// # Errors
+///
+/// Returns an error for a newer or unknown target, an inconsistent checksum,
+/// or a database migrated by a newer binary.
+pub async fn pending(pool: &SqlitePool, target: Option<i64>) -> CoreResult<Vec<PendingMigration>> {
+    let target = target.unwrap_or(SCHEMA_VERSION);
+    validate_target(target)?;
+
+    let state = inspect(pool).await?;
+    verify_state(&state)?;
+
+    let current = state
+        .current()
+        .max(state.legacy.keys().next_back().copied().unwrap_or_default());
+    if current > target {
+        return Err(CoreError::Schema(format!(
+            "database schema version {current} is already past target {target}; \
+             downgrades are not supported"
+        )));
+    }
+
+    Ok(MIGRATIONS
+        .iter()
+        .filter(|m| m.version > current && m.version <= target)
+        .map(|m| PendingMigration {
+            version: m.version,
+            description: m.description(),
+            sql: m.sql,
+        })
+        .collect())
+}
+
+fn verify_state(state: &MigrationState) -> CoreResult<()> {
+    if let Some(version) = state.dirty_legacy {
+        return Err(CoreError::Schema(format!(
+            "migration {version} is recorded as failed in _sqlx_migrations; \
+             restore a backup or remove the failed row before retrying"
+        )));
+    }
+
+    if let Some(row) = state.applied.last()
+        && row.version > SCHEMA_VERSION
+    {
+        return Err(newer_schema_error(row.version));
+    }
+    if let Some(version) = state.legacy.keys().next_back()
+        && *version > SCHEMA_VERSION
+    {
+        return Err(newer_schema_error(*version));
+    }
+    for version in state.legacy.keys() {
+        if find(*version).is_none() {
+            return Err(CoreError::Schema(format!(
+                "_sqlx_migrations records unknown version {version}; this database was migrated \
+                 by a different build"
+            )));
+        }
+    }
+
+    for row in &state.applied {
+        let Some(migration) = find(row.version) else {
+            return Err(CoreError::Schema(format!(
+                "schema_migrations records unknown version {}; this database was migrated \
+                 by a different build",
+                row.version
+            )));
+        };
+        let expected = checksum(migration);
+        if row.checksum != expected {
+            return Err(CoreError::Schema(format!(
+                "checksum mismatch for migration {} ({}): recorded {}, file is {expected}. \
+                 Restore the original migration or a database backup",
+                row.version, migration.name, row.checksum
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn adopt_legacy(pool: &SqlitePool, state: &MigrationState) -> CoreResult<usize> {
+    let already: std::collections::BTreeSet<i64> =
+        state.applied.iter().map(|row| row.version).collect();
+    let mut adopted = 0;
+    for version in state.legacy.keys() {
+        if already.contains(version) {
+            continue;
+        }
+        let Some(migration) = find(*version) else {
+            return Err(CoreError::Schema(format!(
+                "_sqlx_migrations records unknown version {version}; this database was migrated \
+                 by a newer build. Update saispace before opening it"
+            )));
+        };
+        sqlx::query(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at, checksum) VALUES (?1, ?2, ?3)",
+        )
+        .bind(migration.version)
+        .bind(Utc::now().to_rfc3339())
+        .bind(checksum(migration))
+        .execute(pool)
+        .await?;
+        adopted += 1;
+    }
+    Ok(adopted)
+}
+
+/// Adds the rows a 0.1.x binary expects, so it can still open this database
+/// after a newer runner applied a migration.
+async fn sync_legacy(pool: &SqlitePool, state: &MigrationState) -> CoreResult<()> {
+    let applied: BTreeMap<i64, &str> = state
+        .applied
+        .iter()
+        .map(|row| (row.version, row.checksum.as_str()))
+        .collect();
+    for migration in MIGRATIONS
+        .iter()
+        .filter(|m| applied.contains_key(&m.version) && !state.legacy.contains_key(&m.version))
+    {
+        sqlx::query(
+            "INSERT OR IGNORE INTO _sqlx_migrations
+             (version, description, success, checksum, execution_time)
+             VALUES (?1, ?2, TRUE, ?3, -1)",
+        )
+        .bind(migration.version)
+        .bind(migration.description())
+        .bind(legacy_checksum(migration))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn apply_one(pool: &SqlitePool, migration: &Migration) -> CoreResult<()> {
+    let started = Instant::now();
+    let mut tx = pool.begin().await?;
+
+    sqlx::raw_sql(migration.sql).execute(&mut *tx).await?;
+
+    sqlx::query(
+        "INSERT INTO schema_migrations (version, applied_at, checksum) VALUES (?1, ?2, ?3)",
+    )
+    .bind(migration.version)
+    .bind(Utc::now().to_rfc3339())
+    .bind(checksum(migration))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations
+         (version, description, success, checksum, execution_time)
+         VALUES (?1, ?2, TRUE, ?3, ?4)",
+    )
+    .bind(migration.version)
+    .bind(migration.description())
+    .bind(legacy_checksum(migration))
+    .bind(i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Applies pending migrations, optionally stopping at `target`.
+///
+/// # Errors
+///
+/// Returns a hard error on a checksum mismatch, a database from a newer
+/// binary, an unknown target, a downgrade, or a failed SQL statement.
+pub async fn migrate(pool: &SqlitePool, target: Option<i64>) -> CoreResult<MigrationReport> {
+    let target = target.unwrap_or(SCHEMA_VERSION);
+    validate_target(target)?;
+
+    // The guard runs before any write on an existing database. A fresh file
+    // has no tables, so `inspect` returns empty.
+    let before = inspect(pool).await?;
+    verify_state(&before)?;
+
+    ensure_bookkeeping(pool).await?;
+    let mut state = inspect(pool).await?;
+    verify_state(&state)?;
+
+    let adopted = adopt_legacy(pool, &state).await?;
+    if adopted > 0 {
+        state = inspect(pool).await?;
+        verify_state(&state)?;
+    }
+
+    let current = state
+        .current()
+        .max(state.legacy.keys().next_back().copied().unwrap_or_default());
+    if current > target {
+        return Err(CoreError::Schema(format!(
+            "database schema version {current} is already past target {target}; \
+             downgrades are not supported"
+        )));
+    }
+
+    let mut applied = Vec::new();
+    for migration in MIGRATIONS
+        .iter()
+        .filter(|m| m.version > current && m.version <= target)
+    {
+        apply_one(pool, migration).await?;
+        applied.push(migration.version);
+    }
+
+    let after = inspect(pool).await?;
+    verify_state(&after)?;
+    sync_legacy(pool, &after).await?;
+
+    Ok(MigrationReport {
+        current: after.current(),
+        applied,
+        adopted,
+    })
+}
+
+/// SQL that `migrate --dry-run` would execute, without creating the file or
+/// its bookkeeping tables.
+///
+/// # Errors
+///
+/// Returns an error for an unknown target or an inconsistent database.
+pub async fn dry_run(pool: &SqlitePool, target: Option<i64>) -> CoreResult<Vec<PendingMigration>> {
+    pending(pool, target).await
+}
+
+/// Pending migrations for a database that does not exist yet.
+///
+/// # Errors
+///
+/// Returns an error for an unknown or future target.
+pub fn pending_initial(target: Option<i64>) -> CoreResult<Vec<PendingMigration>> {
+    let target = target.unwrap_or(SCHEMA_VERSION);
+    validate_target(target)?;
+    Ok(MIGRATIONS
+        .iter()
+        .filter(|m| m.version <= target)
+        .map(|m| PendingMigration {
+            version: m.version,
+            description: m.description(),
+            sql: m.sql,
+        })
+        .collect())
+}
+
+/// Versions in file order. Kept as a function so the ordering invariant is
+/// testable without exposing the raw static.
+#[must_use]
+pub fn versions() -> Vec<i64> {
+    MIGRATIONS.iter().map(|m| m.version).collect()
+}

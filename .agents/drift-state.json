@@ -1,17 +1,17 @@
 [
   {
     "link_id": "cli-docs-drift",
-    "source_hash": "2e56013fe69c70f4",
+    "source_hash": "bbefd3e8ee3cd185",
     "target_ref": "docs/cli.md##CLI reference",
     "status": "acked",
-    "ack_reason": "learn filtering only; command reference unchanged"
+    "ack_reason": "sai migrate is documented in docs/cli.md; the lint allow adds no command"
   },
   {
     "link_id": "mcp-docs-drift",
-    "source_hash": "c4d9e0b4968b6b65",
+    "source_hash": "f8f29b654285fe1d",
     "target_ref": "docs/mcp.md##Tools",
     "status": "acked",
-    "ack_reason": "Reviewed after the main merge; the target docs still match"
+    "ack_reason": "docs/mcp.md links the new contract; the tool list is unchanged and snapshotted"
   },
   {
     "link_id": "release-docs-drift",
@@ -22,9 +22,9 @@
   },
   {
     "link_id": "rules-docs-drift",
-    "source_hash": "4ab0413caef20b45",
+    "source_hash": "b830c1af85c74ee1",
     "target_ref": "docs/checks.md# Static checks",
     "status": "acked",
-    "ack_reason": "YAML comment/indent handling only; docs/checks.md unchanged"
+    "ack_reason": "crate-level lint allow only; docs/checks.md is unchanged"
   }
 ]

@@ -153,7 +153,7 @@ fn dry_run_describes_workflow_and_cursor_changes_without_touching_disk() {
     let mdc = sb.repo().join(".cursor/rules/saispace.mdc");
 
     let out = sb.sai(&sb.repo(), &["setup", "rules", "--dry-run"]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace('\\', "/");
     assert!(
         stdout.contains("modifies ~/.codex/AGENTS.md: adds the saispace workflow"),
         "{stdout}"

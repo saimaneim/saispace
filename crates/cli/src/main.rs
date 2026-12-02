@@ -1,3 +1,8 @@
+// `RulesError` is larger on Windows and is embedded in `CliError`, so every
+// function returning `CliResult` trips this platform-size lint. Boxing the
+// public error would be a breaking change; the variant stays as is.
+#![allow(clippy::result_large_err)]
+
 #[macro_export]
 macro_rules! out {
     ($($arg:tt)*) => {{
@@ -20,6 +25,7 @@ mod kpi;
 mod learn;
 mod link;
 mod memory;
+mod migrate;
 mod nudge;
 mod plan;
 mod recall;
@@ -79,6 +85,8 @@ enum Command {
     #[command(about = "Turn pull request reviews into links, checks, tests or memories")]
     #[command(subcommand)]
     Learn(learn::LearnCommand),
+    #[command(about = "Apply embedded schema migrations, or print their SQL")]
+    Migrate(migrate::MigrateArgs),
     #[command(about = "Check the database, index, vault key and connected agents (read-only)")]
     Doctor(doctor::DoctorArgs),
     #[command(about = "Coherence reviews opened when a watched input changes its target")]
@@ -169,11 +177,15 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     // `sai bench` owns throwaway databases and promises not to touch the real
     // one, so it skips the cleanup below.
-    let touches_real_db = !matches!(cli.command, Command::Bench(_));
+    let touches_real_db = !matches!(
+        &cli.command,
+        Command::Bench(_) | Command::Migrate(migrate::MigrateArgs { dry_run: true, .. })
+    );
     let result = match cli.command {
         Command::Check(args) => rules::check(&args),
         Command::Link(cmd) => link::run(&cmd),
         Command::Learn(cmd) => learn::run(&cmd),
+        Command::Migrate(args) => migrate::run(&args),
         Command::Drift(args) => drift::run(&args),
         Command::Doctor(args) => doctor::run(&args),
         Command::Upgrade(args) => upgrade::run(&args),
