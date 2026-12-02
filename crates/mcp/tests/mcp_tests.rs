@@ -1,6 +1,8 @@
 use rmcp::model::{CallToolRequestParams, ClientConfig};
 use rmcp::{ClientHandler, ServiceExt};
 use saispace_core::Db;
+use saispace_core::anchor::AnchorKind;
+use saispace_core::{MemoryKind, SaveMemoryInput};
 use saispace_mcp::SaiSpaceServer;
 use serde_json::json;
 
@@ -1497,4 +1499,87 @@ async fn test_tidy_memories_plans_then_applies() {
 
     client.cancel().await.expect("cancel client failed");
     let _ = server_task.await;
+}
+
+#[tokio::test]
+async fn mem_anchor_status_is_read_only() {
+    let server = setup_test_server().await;
+    let db = server.db.clone();
+
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Note,
+            title: "read only".to_string(),
+            content: "mem_anchor_status must not write".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("memory");
+    sqlx::query(
+        "INSERT INTO symbols
+         (file_path, lang, kind, qualified_name, start_byte, end_byte, start_line, end_line,
+          content_hash, signature_hash, body_hash, last_seen_commit, removed_at)
+         VALUES ('src/lib.rs', 'rust', 'function', 'read_only', 0, 10, 1, 1,
+                 'c', 's', 'b', 'deadbeef', NULL)",
+    )
+    .execute(db.pool())
+    .await
+    .expect("symbol");
+    db.add_symbol_anchor(memory.id, 1, AnchorKind::Body)
+        .await
+        .expect("anchor");
+
+    async fn rows(db: &Db, sql: &'static str) -> Vec<String> {
+        sqlx::query_scalar(sql)
+            .fetch_all(db.pool())
+            .await
+            .expect("snapshot")
+    }
+    let symbols_sql = "SELECT id || '|' || file_path || '|' || qualified_name || '|' ||
+                              body_hash || '|' || signature_hash || '|' || COALESCE(removed_at, '')
+                       FROM symbols ORDER BY id";
+    let anchors_sql = "SELECT id || '|' || hex(memory_id) || '|' || symbol_id || '|' ||
+                              anchor_kind || '|' || anchor_hash || '|' || staleness_state
+                       FROM symbol_anchors ORDER BY id";
+    let file_sql = "SELECT hex(memory_id) || '|' || repo_root || '|' || file_path ||
+                           '|' || anchor_commit || '|' || staleness_state
+                    FROM memory_anchors ORDER BY memory_id, repo_root, file_path";
+    let meta_sql =
+        "SELECT file_path || '|' || blob_sha || '|' || parser_version || '|' || parsed_at
+                    FROM symbol_parse_meta ORDER BY file_path";
+    let before = (
+        rows(&db, symbols_sql).await,
+        rows(&db, anchors_sql).await,
+        rows(&db, file_sql).await,
+        rows(&db, meta_sql).await,
+    );
+
+    let (client, server_task) = connect(server).await;
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("mem_anchor_status").with_arguments(
+                json!({"memory_id": memory.id.to_string()})
+                    .as_object()
+                    .expect("object")
+                    .clone(),
+            ),
+        )
+        .await
+        .expect("call mem_anchor_status");
+    assert_eq!(result.is_error, Some(false));
+    let body = text_json(&result);
+    assert_eq!(body["anchors"].as_array().map(Vec::len), Some(1));
+    server_task.abort();
+
+    let after = (
+        rows(&db, symbols_sql).await,
+        rows(&db, anchors_sql).await,
+        rows(&db, file_sql).await,
+        rows(&db, meta_sql).await,
+    );
+    assert_eq!(before, after);
+    // write_log does not exist in v0.3.0; when integrity lands, add its
+    // snapshot to this test.
 }
