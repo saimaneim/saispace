@@ -169,6 +169,12 @@ pub fn kpi_label(name: &str, lang: Lang) -> &'static str {
         ("recalls_7d", Lang::Es) => "Recuperaciones (7d)",
         ("lesson_conversion_7d", Lang::En) => "Lesson conversion (7d)",
         ("lesson_conversion_7d", Lang::Es) => "Conversión de lecciones (7d)",
+        ("pr_reviews_ingested_7d", Lang::En) => "PR reviews ingested (7d)",
+        ("pr_reviews_ingested_7d", Lang::Es) => "Revisiones de PR (7d)",
+        ("promoted_to_rule_or_link_7d", Lang::En) => "Review findings promoted (7d)",
+        ("promoted_to_rule_or_link_7d", Lang::Es) => "Hallazgos promovidos (7d)",
+        ("repeated_review_categories_7d", Lang::En) => "Repeated review categories (7d)",
+        ("repeated_review_categories_7d", Lang::Es) => "Categorías repetidas (7d)",
         _ => "",
     }
 }

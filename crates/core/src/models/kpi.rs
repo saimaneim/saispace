@@ -35,6 +35,15 @@ pub struct LearningKpis {
     /// Lessons handed back by a trigger after a tool call (7d).
     #[serde(default)]
     pub recalls_7d: f64,
+    /// Pull requests whose reviews were ingested (7d).
+    #[serde(default)]
+    pub pr_reviews_ingested_7d: f64,
+    /// Review findings promoted to a static link, check or test (7d).
+    #[serde(default)]
+    pub promoted_to_rule_or_link_7d: f64,
+    /// Review categories seen again after the first PR (7d).
+    #[serde(default)]
+    pub repeated_review_categories_7d: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

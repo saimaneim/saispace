@@ -37,3 +37,20 @@ sai context src/app.ts
 
 Prints the rules that apply to those paths, their guides and the project
 memory attached to them, so an agent gets the rule before writing code.
+
+## Installed checks
+
+Every rule in `.agents/checks`, kept in step by `.agents/links/checks-docs.toml`.
+
+- `component-size`
+- `desktop-launcher-never-removed`
+- `mcp-client-paths-single-source`
+- `mcp-no-stdout`
+- `rust-no-dbg`
+- `rust-no-print-in-libs`
+- `rust-no-unwrap`
+- `ui-design-guide`
+- `ui-no-any`
+- `ui-no-console`
+- `ui-no-raw-colors`
+- `ui-pre-wraps`

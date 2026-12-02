@@ -1,12 +1,14 @@
 use crate::{CliError, CliResult};
 use clap::{Args, Subcommand, ValueEnum};
 use saispace_rules::{
-    Check, Engine, Finding, RuleDef, Severity, find_root, load_rules, remove_rule, write_rule,
+    Check, Engine, Finding, RuleDef, Severity, evaluate, find_root, fix, load_links, load_rules,
+    remove_rule, watchers, write_rule,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Args)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct CheckArgs {
     #[arg(help = "Only these paths (files or folders)")]
     pub paths: Vec<PathBuf>,
@@ -19,6 +21,12 @@ pub struct CheckArgs {
     #[arg(help = "Fail on warnings too")]
     #[arg(long)]
     pub strict: bool,
+    #[arg(help = "Rewrite deterministic link targets before checking")]
+    #[arg(long)]
+    pub fix: bool,
+    #[arg(help = "Only files changed in the working tree")]
+    #[arg(long)]
+    pub changed: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -199,34 +207,89 @@ pub fn check(args: &CheckArgs) -> CliResult<ExitCode> {
         defs.retain(|d| args.rules.contains(&d.id));
     }
     let engine = Engine::new(&defs)?;
-    let only: Vec<PathBuf> = args.paths.iter().map(|p| absolute(&root, p)).collect();
+    let only: Vec<PathBuf> = if args.changed {
+        changed_paths(&root)?
+    } else {
+        args.paths.iter().map(|p| absolute(&root, p)).collect()
+    };
     let report = engine.check_tree(&root, &only);
+
+    let links = load_links(&root)?;
+    if args.fix {
+        match fix(&root, &links) {
+            Ok(fixed) => {
+                for id in fixed {
+                    if !args.json {
+                        crate::out!("fixed link {id}");
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("warning: autofix skipped: {err}");
+            }
+        }
+    }
+    let link_findings = evaluate(&root, &links);
 
     record_failures(&report.findings);
     if args.json {
-        crate::out!("{}", serde_json::to_string_pretty(&report)?);
+        let mut value = serde_json::to_value(&report)?;
+        if let serde_json::Value::Object(map) = &mut value {
+            map.insert("links".to_string(), serde_json::to_value(&link_findings)?);
+        }
+        crate::out!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         print_findings(&report.findings);
         explain_findings(&report.findings, &root);
-        let status = if report.findings.is_empty() {
+        crate::link::print_findings(&link_findings);
+        let status = if report.findings.is_empty() && link_findings.is_empty() {
             crate::style::green("ok")
         } else {
             crate::style::red("failures")
         };
+        let link_errors = link_findings
+            .iter()
+            .filter(|finding| finding.severity == "error")
+            .count();
         crate::out!(
-            "\n{status}: {} errors, {} warnings · {} rules · {} files",
-            crate::style::bold(report.errors()),
+            "\n{status}: {} errors, {} warnings · {} link errors · {} rules · {} files",
+            crate::style::bold(report.errors() + link_errors),
             crate::style::bold(report.warnings()),
+            link_errors,
             report.rules,
             report.files_scanned
         );
     }
-    let failed = report.errors() > 0 || (args.strict && report.warnings() > 0);
+    let failed = report.errors() > 0
+        || crate::link::failed(&link_findings, args.strict)
+        || (args.strict && report.warnings() > 0);
     Ok(if failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// Files touched since HEAD plus untracked ones, as absolute paths.
+fn changed_paths(root: &Path) -> CliResult<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for command in [
+        vec!["diff", "--name-only", "HEAD"],
+        vec!["ls-files", "--others", "--exclude-standard"],
+    ] {
+        let output = std::process::Command::new("git")
+            .args(&command)
+            .current_dir(root)
+            .output()?;
+        if output.status.success() {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                if !line.trim().is_empty() {
+                    paths.push(root.join(line.trim()));
+                }
+            }
+        }
+    }
+    Ok(paths)
 }
 
 pub fn rule(cmd: RuleCommand) -> CliResult<()> {
@@ -342,6 +405,7 @@ pub fn context(args: &ContextArgs) -> CliResult<()> {
     }
     let root = root()?;
     let rules = load_rules(&root)?;
+    let links = load_links(&root)?;
     let engine = Engine::new(&rules)?;
     let mut out = Vec::new();
     for file in &args.files {
@@ -352,7 +416,23 @@ pub fn context(args: &ContextArgs) -> CliResult<()> {
             .to_string_lossy()
             .replace('\\', "/");
         let applying: Vec<&RuleDef> = engine.rules_for(&rel);
-        out.push(serde_json::json!({ "file": rel, "rules": applying }));
+        let dependent = watchers(&links, &rel);
+        let links_json: Vec<serde_json::Value> = dependent
+            .iter()
+            .map(|link| {
+                serde_json::json!({
+                    "id": link.id,
+                    "kind": link.kind,
+                    "target": link.target,
+                    "prompt": link.prompt,
+                })
+            })
+            .collect();
+        out.push(serde_json::json!({
+            "file": rel,
+            "rules": applying,
+            "links": links_json,
+        }));
         if !args.json {
             crate::out!("{rel}");
             if applying.is_empty() {
@@ -365,6 +445,14 @@ pub fn context(args: &ContextArgs) -> CliResult<()> {
                         crate::out!("      {line}");
                     }
                 }
+            }
+            for link in dependent {
+                let action = if link.is_drift() {
+                    format!("review {}: {}", link.target, link.prompt)
+                } else {
+                    format!("stays in step with {}", link.target)
+                };
+                crate::out!("  [link:{}] {action}", link.id);
             }
         }
     }

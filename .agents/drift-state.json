@@ -1,0 +1,30 @@
+[
+  {
+    "link_id": "cli-docs-drift",
+    "source_hash": "2e56013fe69c70f4",
+    "target_ref": "docs/cli.md##CLI reference",
+    "status": "acked",
+    "ack_reason": "learn filtering only; command reference unchanged"
+  },
+  {
+    "link_id": "mcp-docs-drift",
+    "source_hash": "c4d9e0b4968b6b65",
+    "target_ref": "docs/mcp.md##Tools",
+    "status": "acked",
+    "ack_reason": "Reviewed after the main merge; the target docs still match"
+  },
+  {
+    "link_id": "release-docs-drift",
+    "source_hash": "828f714d92590d3c",
+    "target_ref": "docs/build.md##Releases",
+    "status": "acked",
+    "ack_reason": "Reviewed after the main merge; the target docs still match"
+  },
+  {
+    "link_id": "rules-docs-drift",
+    "source_hash": "4ab0413caef20b45",
+    "target_ref": "docs/checks.md# Static checks",
+    "status": "acked",
+    "ack_reason": "YAML comment/indent handling only; docs/checks.md unchanged"
+  }
+]

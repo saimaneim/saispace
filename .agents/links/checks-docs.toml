@@ -1,0 +1,5 @@
+id = "checks-docs"
+kind = "set"
+description = "Every .agents/checks rule is listed in docs/checks.md"
+source = "glob:.agents/checks/*.toml"
+target = "docs/checks.md##Installed checks"

@@ -226,7 +226,7 @@ jobs:
         run: bun test
 
   docs:
-    # Warns when a change skips the docs it affects (.agents/docs-map.toml).
+    # Strict link parity; drift needs the local baseline and runs pre-push.
     name: Docs in step
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -236,4 +236,5 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
       # The checkout is the PR merged into its base: the first parent is the base the PR was tested against.
-      - run: bun scripts/docs-sync.ts --base "$(git rev-parse HEAD^1)" --annotate
+      - name: Links stay in step
+        run: cargo run -q --locked -p saispace-cli --bin sai -- link check --strict

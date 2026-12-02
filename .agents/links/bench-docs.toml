@@ -1,0 +1,7 @@
+id = "bench-docs"
+kind = "value"
+description = "docs/bench.md shows the newest bench/history.jsonl record"
+source = "bench/history.jsonl#last"
+target = "docs/bench.md##Latest recorded run"
+autofix = true
+render = "bench"

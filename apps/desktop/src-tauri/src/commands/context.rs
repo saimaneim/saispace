@@ -31,7 +31,7 @@ const ROOT_FILES: [(&str, ContextFileKind); 9] = [
 const WRITABLE_ROOT_FILES: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "DESIGN.md"];
 
 /// saispace's own bookkeeping, not context an agent reads.
-const SKIPPED_FILES: &[&str] = &[".agents/docs-map.toml"];
+const SKIPPED_FILES: &[&str] = &[".agents/drift-state.json"];
 
 const SCAN_DIRS: [(&str, ContextFileKind); 6] = [
     (".agents", ContextFileKind::AgentsDir),
@@ -501,7 +501,7 @@ mod tests {
     #[test]
     fn hides_saispace_config_from_the_context_list() {
         let project = TempProject::new();
-        project.write(".agents/docs-map.toml", "[couple]");
+        project.write(".agents/drift-state.json", "[]");
         project.write(".agents/notes.md", "agent reads this");
         let listed: Vec<String> = scan_project(project.path())
             .into_iter()
@@ -512,7 +512,7 @@ mod tests {
             "{listed:?}"
         );
         assert!(
-            !listed.contains(&".agents/docs-map.toml".to_string()),
+            !listed.contains(&".agents/drift-state.json".to_string()),
             "{listed:?}"
         );
     }

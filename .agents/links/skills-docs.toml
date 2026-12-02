@@ -1,0 +1,5 @@
+id = "skills-docs"
+kind = "set"
+description = "Every bundled skill is listed in docs/cli.md"
+source = "glob:.agents/skills/*/SKILL.md"
+target = "docs/cli.md##Bundled skills"

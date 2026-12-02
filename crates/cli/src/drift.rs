@@ -1,0 +1,323 @@
+//! `sai drift`: the coherence review queue behind `.agents/links` drift links.
+
+use crate::{CliError, CliResult};
+use clap::{Args, Subcommand};
+use saispace_core::{Db, default_db_path};
+use saispace_rules::{drift_inputs, find_root, load_links};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::Path;
+use std::process::ExitCode;
+
+#[derive(Args)]
+pub struct DriftArgs {
+    #[command(subcommand)]
+    pub command: Option<DriftCommand>,
+    #[arg(long, help = "JSON output for agents")]
+    pub json: bool,
+}
+
+#[derive(Subcommand)]
+pub enum DriftCommand {
+    #[command(about = "List the reviews opened for this project")]
+    List {
+        #[arg(long, help = "Include acknowledged and updated ones")]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Compare watched inputs with the last verified state")]
+    Check {
+        #[arg(
+            long,
+            help = "Only files changed in the working tree (still counts target updates)"
+        )]
+        changed: bool,
+        #[arg(long, help = "Fail while an unacknowledged review is open")]
+        strict: bool,
+        #[arg(long, help = "Print nothing when there is nothing to review")]
+        quiet: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Close a review whose target is still accurate")]
+    Ack {
+        link_id: String,
+        #[arg(long, help = "Why the target is still accurate")]
+        reason: String,
+    },
+}
+
+pub fn run(args: &DriftArgs) -> CliResult<ExitCode> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(run_async(args))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run_async(args: &DriftArgs) -> CliResult<ExitCode> {
+    let db = Db::open(&default_db_path()?).await?;
+    let Some(project) = crate::memory::current_project(&db, true).await? else {
+        return Err(CliError::Usage(
+            "this directory is not a project: cd into the project folder".to_string(),
+        ));
+    };
+    let root = find_root(&std::env::current_dir()?);
+    match args.command.as_ref().unwrap_or(&DriftCommand::List {
+        all: false,
+        json: args.json,
+    }) {
+        DriftCommand::List { all, json } => {
+            let status = if *all { None } else { Some("open") };
+            let drifts = db.list_drifts(project.id, status).await?;
+            if *json {
+                crate::out!("{}", serde_json::to_string_pretty(&drifts)?);
+            } else if drifts.is_empty() {
+                crate::out!("{}: no open reviews", crate::style::green("ok"));
+            } else {
+                for drift in drifts {
+                    let reason = drift.ack_reason.map_or_else(String::new, |reason| {
+                        format!(" · {}", crate::style::dim(reason))
+                    });
+                    crate::out!(
+                        "{}  {:<24} {:<8} {}{reason}",
+                        crate::style::bold(drift.link_id),
+                        drift.target_ref,
+                        drift.status,
+                        drift.updated_at.format("%Y-%m-%d")
+                    );
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        DriftCommand::Check {
+            changed,
+            strict,
+            quiet,
+            json,
+        } => {
+            let links = load_links(&root)?;
+            let inputs = drift_inputs(&root, &links);
+            if inputs.is_empty() {
+                if !quiet && !json {
+                    crate::out!(
+                        "no drift links in {}",
+                        saispace_rules::links_dir(&root).display()
+                    );
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let touched = changed_files(&root, *changed)?;
+            // The committed state is the shared truth for a hash: it can close
+            // an `open` row left on another machine and seed a fresh database.
+            let states = import_state(&root);
+            for input in &inputs {
+                if let Some(state) = states
+                    .iter()
+                    .find(|state| state.link_id == input.link_id && state.source_hash == input.hash)
+                {
+                    db.save_drift(
+                        project.id,
+                        &state.link_id,
+                        &state.source_hash,
+                        &state.target_ref,
+                        &state.status,
+                        state.ack_reason.as_deref(),
+                    )
+                    .await?;
+                }
+            }
+            for input in inputs {
+                let stored = db.drift_for(project.id, &input.link_id).await?;
+                let target = input
+                    .target
+                    .split("##")
+                    .next()
+                    .unwrap_or(&input.target)
+                    .to_string();
+                match stored {
+                    None => {
+                        db.save_drift(
+                            project.id,
+                            &input.link_id,
+                            &input.hash,
+                            &input.target,
+                            "acked",
+                            Some("baseline"),
+                        )
+                        .await?;
+                    }
+                    Some(_) if touched.contains(&target) => {
+                        db.save_drift(
+                            project.id,
+                            &input.link_id,
+                            &input.hash,
+                            &input.target,
+                            "updated",
+                            None,
+                        )
+                        .await?;
+                    }
+                    Some(drift) if drift.source_hash == input.hash => {}
+                    Some(_) => {
+                        db.save_drift(
+                            project.id,
+                            &input.link_id,
+                            &input.hash,
+                            &input.target,
+                            "open",
+                            None,
+                        )
+                        .await?;
+                    }
+                }
+            }
+            export_state(&root, &db, project.id).await?;
+            let active: std::collections::HashSet<String> =
+                links.iter().map(|link| link.id.clone()).collect();
+            let open: Vec<_> = db
+                .list_drifts(project.id, Some("open"))
+                .await?
+                .into_iter()
+                .filter(|drift| active.contains(&drift.link_id))
+                .collect();
+            if *json {
+                crate::out!("{}", serde_json::to_string_pretty(&open)?);
+            } else if !open.is_empty() {
+                for drift in &open {
+                    let link = links.iter().find(|link| link.id == drift.link_id);
+                    let prompt = link.map_or("Review the target.", |link| link.prompt.as_str());
+                    crate::out!(
+                        "{}  [{}] {}  {}",
+                        crate::style::yellow("drift"),
+                        drift.link_id,
+                        drift.target_ref,
+                        prompt
+                    );
+                }
+                crate::out!(
+                    "{} unacknowledged review(s): update the target or `sai drift ack <link> --reason \"...\"`",
+                    open.len()
+                );
+            } else if !quiet {
+                crate::out!(
+                    "{}: {} drift link(s) in step",
+                    crate::style::green("ok"),
+                    links.len()
+                );
+            }
+            Ok(if *strict && !open.is_empty() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        DriftCommand::Ack { link_id, reason } => {
+            let links = load_links(&root)?;
+            let Some(input) = drift_inputs(&root, &links)
+                .into_iter()
+                .find(|input| &input.link_id == link_id)
+            else {
+                return Err(CliError::Usage(format!("link {link_id} not found")));
+            };
+            db.save_drift(
+                project.id,
+                link_id,
+                &input.hash,
+                &input.target,
+                "acked",
+                Some(reason),
+            )
+            .await?;
+            export_state(&root, &db, project.id).await?;
+            crate::out!("acknowledged {link_id}");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DriftState {
+    link_id: String,
+    source_hash: String,
+    target_ref: String,
+    status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ack_reason: Option<String>,
+}
+
+fn state_path(root: &Path) -> std::path::PathBuf {
+    root.join(".agents/drift-state.json")
+}
+
+/// Seeds the local database from the committed state, so CI and a fresh clone
+/// start from the last verified hashes instead of adopting everything.
+fn import_state(root: &Path) -> Vec<DriftState> {
+    let path = state_path(root);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<DriftState>>(&text) {
+        Ok(states) => states,
+        Err(err) => {
+            // A partial write or a hand edit must not brick every drift
+            // command: warn and fall back to the local database.
+            eprintln!("warning: ignoring {}: {err}", path.display());
+            Vec::new()
+        }
+    }
+}
+
+/// Writes the queue back in a deterministic order, so a change is reviewable
+/// in the diff. Never fails the command: the database is still the queue.
+async fn export_state(root: &Path, db: &Db, project_id: uuid::Uuid) -> CliResult<()> {
+    let mut drifts = db.list_drifts(project_id, None).await?;
+    drifts.sort_by(|a, b| a.link_id.cmp(&b.link_id));
+    let states: Vec<DriftState> = drifts
+        .into_iter()
+        .map(|drift| DriftState {
+            link_id: drift.link_id,
+            source_hash: drift.source_hash,
+            target_ref: drift.target_ref,
+            status: drift.status,
+            ack_reason: drift.ack_reason,
+        })
+        .collect();
+    let text = serde_json::to_string_pretty(&states)? + "\n";
+    let path = state_path(root);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        // Write-then-rename: a Stop hook and an editor can race here.
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)?;
+    }
+    Ok(())
+}
+
+/// Files changed since HEAD plus untracked ones (repository relative). With
+/// `changed` false the target-update check is skipped: everything touched by
+/// `cargo fmt` is not a target update.
+fn changed_files(root: &Path, changed: bool) -> CliResult<HashSet<String>> {
+    let mut files = HashSet::new();
+    if !changed {
+        return Ok(files);
+    }
+    for command in [
+        vec!["diff", "--name-only", "HEAD"],
+        vec!["ls-files", "--others", "--exclude-standard"],
+    ] {
+        let output = std::process::Command::new("git")
+            .args(&command)
+            .current_dir(root)
+            .output()?;
+        if output.status.success() {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                if !line.trim().is_empty() {
+                    files.insert(line.trim().to_string());
+                }
+            }
+        }
+    }
+    Ok(files)
+}

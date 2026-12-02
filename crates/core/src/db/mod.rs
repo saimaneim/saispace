@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub mod activity;
 pub mod capture;
 pub mod check_failures;
+pub mod drift;
 pub mod goal;
 pub mod import;
 pub mod import_claude_code;

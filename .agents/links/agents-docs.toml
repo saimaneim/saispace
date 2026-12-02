@@ -1,0 +1,5 @@
+id = "agents-docs"
+kind = "set"
+description = "Every integration folder is listed as a supported agent in docs/cli.md"
+source = "glob:integrations/*"
+target = "docs/cli.md##Supported agents"

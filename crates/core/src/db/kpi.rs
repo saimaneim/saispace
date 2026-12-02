@@ -135,6 +135,30 @@ pub const KPI_CATALOG: &[KpiMetricDef] = &[
         project_only: true,
     },
     KpiMetricDef {
+        name: "pr_reviews_ingested_7d",
+        label: "PR reviews ingested (7d)",
+        unit: "count",
+        higher_is_better: None,
+        global_only: true,
+        project_only: false,
+    },
+    KpiMetricDef {
+        name: "promoted_to_rule_or_link_7d",
+        label: "Review findings promoted (7d)",
+        unit: "count",
+        higher_is_better: Some(true),
+        global_only: true,
+        project_only: false,
+    },
+    KpiMetricDef {
+        name: "repeated_review_categories_7d",
+        label: "Repeated review categories (7d)",
+        unit: "count",
+        higher_is_better: Some(false),
+        global_only: true,
+        project_only: false,
+    },
+    KpiMetricDef {
         name: "corrections_7d",
         label: "Corrections (7d)",
         unit: "count",
@@ -318,6 +342,10 @@ struct RawKpiEvent {
     saved: Option<bool>,
     #[serde(default)]
     blocked: Option<bool>,
+    #[serde(default)]
+    promoted: Option<usize>,
+    #[serde(default)]
+    categories: Option<Vec<String>>,
 }
 
 fn parse_rotated_ms(name: &str) -> Option<u128> {
@@ -387,6 +415,9 @@ pub fn compute_learning_kpis(log_path: &Path, now: DateTime<Utc>) -> CoreResult<
     let mut corrections_7d: usize = 0;
     let mut stop_blocks_7d: usize = 0;
     let mut recalls_7d: usize = 0;
+    let mut pr_reviews_ingested_7d: usize = 0;
+    let mut promoted_to_rule_or_link_7d: usize = 0;
+    let mut review_categories: HashMap<String, usize> = HashMap::new();
     let mut last_stop_by_session: HashMap<String, (DateTime<Utc>, usize, bool)> = HashMap::new();
 
     for path in collect_event_log_paths(log_path)? {
@@ -418,6 +449,13 @@ pub fn compute_learning_kpis(log_path: &Path, now: DateTime<Utc>) -> CoreResult<
             match ev.event.as_str() {
                 "correction" => corrections_7d += 1,
                 "recall" => recalls_7d += 1,
+                "pr_review" => {
+                    pr_reviews_ingested_7d += 1;
+                    promoted_to_rule_or_link_7d += ev.promoted.unwrap_or(0);
+                    for category in ev.categories.unwrap_or_default() {
+                        *review_categories.entry(category).or_default() += 1;
+                    }
+                }
                 "stop" => {
                     if ev.blocked == Some(true) {
                         stop_blocks_7d += 1;
@@ -462,6 +500,15 @@ pub fn compute_learning_kpis(log_path: &Path, now: DateTime<Utc>) -> CoreResult<
         stop_blocks_7d: stop_blocks_7d as f64,
         lesson_conversion_7d,
         recalls_7d: recalls_7d as f64,
+        #[allow(clippy::cast_precision_loss)]
+        pr_reviews_ingested_7d: pr_reviews_ingested_7d as f64,
+        #[allow(clippy::cast_precision_loss)]
+        promoted_to_rule_or_link_7d: promoted_to_rule_or_link_7d as f64,
+        #[allow(clippy::cast_precision_loss)]
+        repeated_review_categories_7d: review_categories
+            .values()
+            .filter(|count| **count > 1)
+            .count() as f64,
     })
 }
 
@@ -875,6 +922,18 @@ impl Db {
                 .global
                 .metrics
                 .insert("recalls_7d".to_string(), learning.recalls_7d);
+            computation.global.metrics.insert(
+                "pr_reviews_ingested_7d".to_string(),
+                learning.pr_reviews_ingested_7d,
+            );
+            computation.global.metrics.insert(
+                "promoted_to_rule_or_link_7d".to_string(),
+                learning.promoted_to_rule_or_link_7d,
+            );
+            computation.global.metrics.insert(
+                "repeated_review_categories_7d".to_string(),
+                learning.repeated_review_categories_7d,
+            );
             if let Some(conversion) = learning.lesson_conversion_7d {
                 computation
                     .global
