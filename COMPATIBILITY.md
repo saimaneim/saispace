@@ -18,7 +18,7 @@ pattern.
 | 0.1.0 – 0.1.10 | `20261206000000` | 15 |
 | 0.1.11 | `20261207000000` | 16 |
 | 0.1.12 | `20261210000000` | 19 |
-| next release (unreleased) | `20261211000000` | 20 |
+| 0.2.0 | `20261211000000` | 20 |
 
 `sai migrate --dry-run` prints the current database version and the pending
 SQL without touching the file; `sai migrate` applies everything, and
