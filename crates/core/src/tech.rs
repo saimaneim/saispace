@@ -104,7 +104,7 @@ fn detect_by_files(root: &Path) -> Vec<DetectedTechnology> {
                 .strip_prefix(root)
                 .unwrap_or(&entry.path())
                 .to_string_lossy()
-                .into_owned();
+                .replace('\\', "/");
             for (tech, ecosystem) in file_signals(&name, &source) {
                 found
                     .entry(tech.to_string())
