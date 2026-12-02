@@ -1,0 +1,218 @@
+//! The embedded migration runner: fresh databases, legacy sqlx databases,
+//! checksums, target versions and the newer-schema guard.
+
+use saispace_core::db::migrations;
+use saispace_core::{CoreError, Db};
+use std::path::Path;
+
+async fn migrator() -> sqlx::migrate::Migrator {
+    sqlx::migrate::Migrator::new(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations"
+    )))
+    .await
+    .expect("migrations directory")
+}
+
+#[test]
+fn versions_are_sorted_unique_and_end_at_schema_version() {
+    let versions = migrations::versions();
+    assert_eq!(
+        versions,
+        migrations::all()
+            .iter()
+            .map(|m| m.version)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(versions.last().copied(), Some(migrations::SCHEMA_VERSION));
+    assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(versions.len(), 20);
+}
+
+#[tokio::test]
+async fn fresh_database_applies_everything_once() {
+    let db = Db::connect_in_memory().await.expect("db");
+
+    let first = db.migrate_to(None).await.expect("first migrate");
+    assert_eq!(first.current, migrations::SCHEMA_VERSION);
+    assert_eq!(first.applied.len(), 20);
+    assert_eq!(first.adopted, 0);
+
+    let state = db.migration_state().await.expect("state");
+    assert_eq!(state.current(), migrations::SCHEMA_VERSION);
+    assert_eq!(state.applied.len(), 20);
+    assert_eq!(state.legacy.len(), 20);
+    assert_eq!(db.pending_migrations(None).await.expect("pending").len(), 0);
+
+    let second = db.migrate_to(None).await.expect("second migrate");
+    assert_eq!(second.applied.len(), 0);
+    assert_eq!(second.current, migrations::SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn target_version_stops_there_and_the_rest_stays_pending() {
+    let db = Db::connect_in_memory().await.expect("db");
+    let first = migrations::versions()[0];
+
+    let report = db.migrate_to(Some(first)).await.expect("migrate to first");
+    assert_eq!(report.current, first);
+    assert_eq!(report.applied, vec![first]);
+
+    let pending = db.pending_migrations(None).await.expect("pending");
+    assert_eq!(pending.len(), 19);
+    assert_eq!(pending[0].version, migrations::versions()[1]);
+
+    let report = db.migrate_to(None).await.expect("migrate rest");
+    assert_eq!(report.applied.len(), 19);
+    assert_eq!(report.current, migrations::SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn pending_is_read_only() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate_to(Some(migrations::versions()[0]))
+        .await
+        .expect("first");
+    let before = db.migration_state().await.expect("before");
+
+    let pending = migrations::dry_run(db.pool(), None).await.expect("dry run");
+    assert_eq!(pending.len(), 19);
+
+    let after = db.migration_state().await.expect("after");
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn a_legacy_sqlx_database_is_adopted_without_replaying_ddl() {
+    let db = Db::connect_in_memory().await.expect("db");
+    migrator()
+        .await
+        .run(db.pool())
+        .await
+        .expect("sqlx baseline");
+
+    let legacy = db.migration_state().await.expect("legacy state");
+    assert_eq!(legacy.applied.len(), 0);
+    assert_eq!(legacy.legacy.len(), 20);
+
+    let report = db.migrate_to(None).await.expect("adopt");
+    assert_eq!(report.adopted, 20);
+    assert_eq!(report.applied.len(), 0);
+    assert_eq!(report.current, migrations::SCHEMA_VERSION);
+
+    let state = db.migration_state().await.expect("state");
+    assert_eq!(state.applied.len(), 20);
+    assert_eq!(state.current(), migrations::SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn a_missing_schema_row_is_re_adopted_from_the_legacy_table() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate().await.expect("migrate");
+    let version = migrations::versions()[3];
+    sqlx::query("DELETE FROM schema_migrations WHERE version = ?1")
+        .bind(version)
+        .execute(db.pool())
+        .await
+        .expect("delete row");
+
+    let report = db.migrate_to(None).await.expect("re-adopt");
+    assert_eq!(report.adopted, 1);
+    assert_eq!(report.applied.len(), 0);
+    let state = db.migration_state().await.expect("state");
+    assert_eq!(state.applied.len(), 20);
+}
+
+#[tokio::test]
+async fn an_old_sqlx_binary_can_still_open_after_the_runner_migrated() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate().await.expect("runner");
+
+    // Exactly what a 0.1.x binary does on open: sqlx validates every applied
+    // checksum and must find nothing pending.
+    migrator().await.run(db.pool()).await.expect("legacy open");
+}
+
+#[tokio::test]
+async fn a_changed_migration_file_fails_hard() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate().await.expect("migrate");
+    let version = migrations::versions()[0];
+    sqlx::query("UPDATE schema_migrations SET checksum = 'tampered' WHERE version = ?1")
+        .bind(version)
+        .execute(db.pool())
+        .await
+        .expect("tamper");
+
+    let err = db.migrate().await.expect_err("checksum mismatch");
+    assert!(
+        matches!(&err, CoreError::Schema(message) if message.contains("checksum mismatch")),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_schema_aborts_with_an_actionable_message() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate().await.expect("migrate");
+    let future = migrations::SCHEMA_VERSION + 1;
+    sqlx::query(
+        "INSERT INTO schema_migrations (version, applied_at, checksum) VALUES (?1, 'now', 'future')",
+    )
+    .bind(future)
+    .execute(db.pool())
+    .await
+    .expect("future row");
+
+    let err = db.migrate().await.expect_err("newer schema");
+    let CoreError::Schema(message) = &err else {
+        panic!("unexpected error: {err}");
+    };
+    assert!(message.contains(&future.to_string()));
+    assert!(message.contains("newer"));
+    assert!(message.contains("sai upgrade"));
+}
+
+#[tokio::test]
+async fn unknown_and_newer_targets_are_rejected() {
+    let db = Db::connect_in_memory().await.expect("db");
+
+    let err = db.migrate_to(Some(123)).await.expect_err("unknown target");
+    assert!(matches!(&err, CoreError::Schema(m) if m.contains("unknown schema version")));
+
+    let err = db
+        .migrate_to(Some(migrations::SCHEMA_VERSION + 1))
+        .await
+        .expect_err("newer target");
+    assert!(matches!(&err, CoreError::Schema(m) if m.contains("newer than this binary")));
+}
+
+#[tokio::test]
+async fn downgrades_are_rejected() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate().await.expect("migrate");
+
+    let err = db
+        .migrate_to(Some(migrations::versions()[0]))
+        .await
+        .expect_err("downgrade");
+    assert!(matches!(&err, CoreError::Schema(m) if m.contains("downgrades are not supported")));
+}
+
+#[tokio::test]
+async fn a_dirty_legacy_row_blocks_the_runner() {
+    let db = Db::connect_in_memory().await.expect("db");
+    migrator()
+        .await
+        .run(db.pool())
+        .await
+        .expect("sqlx baseline");
+    sqlx::query("UPDATE _sqlx_migrations SET success = FALSE WHERE version = ?1")
+        .bind(migrations::versions()[0])
+        .execute(db.pool())
+        .await
+        .expect("dirty row");
+
+    let err = db.migrate().await.expect_err("dirty legacy");
+    assert!(matches!(&err, CoreError::Schema(m) if m.contains("recorded as failed")));
+}

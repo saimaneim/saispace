@@ -32,6 +32,7 @@ pub mod memory_tidy;
 pub mod memory_topics;
 pub mod memory_triggers;
 pub mod memory_usage;
+pub mod migrations;
 pub mod obsidian;
 pub mod project;
 pub mod project_layout;
@@ -51,16 +52,11 @@ pub use memory_stale::StaleReport;
 
 /// Shared settings for file databases: WAL so the app, `sai` and the MCP read
 /// while one writes, and a capped WAL so it never grows without bound.
-/// A migration race with another process: the database was locked, or its
-/// version row was written between our check and our insert.
-fn retryable_migration(err: &sqlx::migrate::MigrateError) -> bool {
-    retryable_open(&err.to_string())
-}
-
 /// A race with another process holding the database's write lock.
 fn retryable_open(message: &str) -> bool {
     message.contains("database is locked")
         || message.contains("database table is locked")
+        || message.contains("UNIQUE constraint failed: schema_migrations")
         || message.contains("UNIQUE constraint failed: _sqlx_migrations")
         // The other process applied the same ALTER between our check and ours.
         || message.contains("duplicate column name")
@@ -140,6 +136,29 @@ impl Db {
     ///
     /// Returns an error if the parent directory cannot be created or the database cannot be opened.
     pub async fn open(path: &Path) -> CoreResult<Self> {
+        Self::open_to(path, None).await
+    }
+
+    /// Opens a database and applies migrations up to `target` (all when
+    /// `None`). Used by `sai migrate --to`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the parent directory cannot be created, the
+    /// database cannot be opened, or the requested migrations fail.
+    pub async fn open_to(path: &Path, target: Option<i64>) -> CoreResult<Self> {
+        Self::open_with_report(path, target).await.map(|(db, _)| db)
+    }
+
+    /// Same as [`Db::open_to`], but returns what the migration run applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened or a migration fails.
+    pub async fn open_with_report(
+        path: &Path,
+        target: Option<i64>,
+    ) -> CoreResult<(Self, migrations::MigrationReport)> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 CoreError::Validation(format!("cannot create {}: {e}", parent.display()))
@@ -157,12 +176,12 @@ impl Db {
                     .connect_with(options)
                     .await?;
                 let db = Self { pool };
-                db.migrate().await?;
-                Ok::<Self, CoreError>(db)
+                let report = db.migrate_to(target).await?;
+                Ok::<_, CoreError>((db, report))
             }
             .await;
             match opened {
-                Ok(db) => return Ok(db),
+                Ok(pair) => return Ok(pair),
                 Err(err) if attempt < 5 && retryable_open(&err.to_string()) => {
                     attempt += 1;
                     tokio::time::sleep(std::time::Duration::from_millis(u64::from(attempt) * 150))
@@ -208,29 +227,56 @@ impl Db {
 
     /// # Errors
     ///
-    /// Returns an error if a migration fails.
+    /// Returns an error if a migration fails, its checksum no longer matches,
+    /// or the file was written by a newer binary.
     pub async fn migrate(&self) -> CoreResult<()> {
-        // The app, `sai` and the MCP share one database but update separately:
-        // an older binary must keep working after a newer one migrated it.
-        // Migrations are additive, so unknown applied ones are safe to skip.
-        let mut migrator = sqlx::migrate!("./migrations");
-        migrator.set_ignore_missing(true);
+        self.migrate_to(None).await.map(|_| ())
+    }
+
+    /// Applies pending migrations up to `target` (all when `None`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unknown target, a downgrade, a checksum
+    /// mismatch, a newer schema, or a failed SQL statement.
+    pub async fn migrate_to(&self, target: Option<i64>) -> CoreResult<migrations::MigrationReport> {
         // Agents open the same database at the same time (Claude, OpenCode,
         // the app on a fresh machine). SQLite serialises the writes, so the
         // loser of the race sees a busy database or a duplicate version:
         // retry until the winner is done and the schema is in place.
         let mut attempt = 0_u32;
         loop {
-            match migrator.run(&self.pool).await {
-                Ok(()) => return Ok(()),
-                Err(err) if attempt < 5 && retryable_migration(&err) => {
+            match migrations::migrate(&self.pool, target).await {
+                Ok(report) => return Ok(report),
+                Err(err) if attempt < 5 && retryable_open(&err.to_string()) => {
                     attempt += 1;
                     tokio::time::sleep(std::time::Duration::from_millis(u64::from(attempt) * 100))
                         .await;
                 }
-                Err(err) => return Err(err.into()),
+                Err(err) => return Err(err),
             }
         }
+    }
+
+    /// Pending migrations without touching the database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be read or is inconsistent.
+    pub async fn pending_migrations(
+        &self,
+        target: Option<i64>,
+    ) -> CoreResult<Vec<migrations::PendingMigration>> {
+        migrations::pending(&self.pool, target).await
+    }
+
+    /// Current version and applied rows without touching the database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be read.
+    pub async fn migration_state(&self) -> CoreResult<migrations::MigrationState> {
+        migrations::inspect(&self.pool).await
     }
 
     /// Resolves a full UUID or a unique hex suffix (the 8-digit short id

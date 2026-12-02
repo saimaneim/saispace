@@ -8,6 +8,9 @@ pub enum CoreError {
     #[error("Migration error: {0}")]
     Migration(#[from] sqlx::migrate::MigrateError),
 
+    #[error("Schema error: {0}")]
+    Schema(String),
+
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
