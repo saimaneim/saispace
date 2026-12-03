@@ -12,7 +12,7 @@ async fn anchor_comment_change_is_fresh() {
     let db = db().await;
     index(&db, &repo, true).await;
     let memory_id = memory(&db, "foo", "The foo function adds one.").await;
-    anchor(&db, memory_id, "src/lib.rs", "foo", AnchorKind::Body).await;
+    anchor(&db, &repo, memory_id, "src/lib.rs", "foo", AnchorKind::Body).await;
     let before = status(&db, memory_id).await;
     assert_eq!(before[0].verdict, "fresh");
 

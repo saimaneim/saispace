@@ -24,6 +24,7 @@ async fn anchor_corpus_has_zero_false_positives() {
         let memory_id = memory(&db, &format!("f{i}"), &format!("target_{i} returns {i}")).await;
         anchor(
             &db,
+            &repo,
             memory_id,
             &format!("src/f{i}.rs"),
             &format!("target_{i}"),

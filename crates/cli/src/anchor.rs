@@ -70,7 +70,11 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
             if kind == AnchorKind::File {
                 runtime.block_on(db.add_file_anchor(memory_id, &root, &file))?;
             } else {
-                let Some(symbol_id) = runtime.block_on(db.symbol_id(&file, &args.symbol))? else {
+                let repo = root.canonicalize().unwrap_or_else(|_| root.clone());
+                let repo_root = repo.to_string_lossy().to_string();
+                let Some(symbol_id) =
+                    runtime.block_on(db.symbol_id(&repo_root, &file, &args.symbol))?
+                else {
                     return Err(CliError::Usage(format!(
                         "symbol '{}' not found in {}; run `sai anchor index` first",
                         args.symbol, file
@@ -96,19 +100,14 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
             let db = runtime.block_on(Db::open(&db_path))?;
             let memory_id = runtime.block_on(db.resolve_memory_id(memory_id))?;
             let mut rows = runtime.block_on(db.symbol_anchor_status(memory_id))?;
-            let anchors = runtime.block_on(db.memory_anchors(memory_id))?;
             for row in &mut rows {
-                let anchored = anchors
-                    .iter()
-                    .find(|anchor| anchor.file_path == row.file_path)
-                    .map(|anchor| std::path::PathBuf::from(&anchor.repo_root));
-                let recorded_here = row
-                    .commit
-                    .as_deref()
-                    .is_some_and(|commit| has_commit(&root, commit));
-                let Some(repo) = anchored.or_else(|| recorded_here.then(|| root.clone())) else {
+                if row.repo_root.is_empty() {
                     continue;
-                };
+                }
+                let repo = std::path::PathBuf::from(&row.repo_root);
+                if !repo.is_dir() {
+                    continue;
+                }
                 if let Some(commit) = causing_commit(&repo, &row.file_path) {
                     row.commit = Some(commit);
                 }
@@ -146,19 +145,6 @@ fn normalized_file(root: &std::path::Path, file: &str) -> CliResult<String> {
     };
     saispace_core::db::memory_anchors::relative_posix(root, &absolute)
         .ok_or_else(|| CliError::Usage(format!("{file} does not exist in {}", root.display())))
-}
-
-fn has_commit(root: &std::path::Path, commit: &str) -> bool {
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(root)
-        .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
-        .env("GIT_TERMINAL_PROMPT", "0");
-    for var in saispace_core::git_history::REPO_ENV_VARS {
-        command.env_remove(var);
-    }
-    command.output().is_ok_and(|output| output.status.success())
 }
 
 fn causing_commit(root: &std::path::Path, file: &str) -> Option<String> {

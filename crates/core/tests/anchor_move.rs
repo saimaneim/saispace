@@ -12,7 +12,7 @@ async fn anchor_move_between_files_is_orphaned() {
     let db = db().await;
     index(&db, &repo, true).await;
     let memory_id = memory(&db, "moved", "The moved function returns one.").await;
-    anchor(&db, memory_id, "src/a.rs", "moved", AnchorKind::Body).await;
+    anchor(&db, &repo, memory_id, "src/a.rs", "moved", AnchorKind::Body).await;
 
     repo.remove("src/a.rs");
     repo.write("src/b.rs", "pub fn moved() -> u8 { 1 }\n");

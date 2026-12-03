@@ -45,9 +45,9 @@ async fn anchor_refresh_is_idempotent() {
     let fresh = memory(&db, "fresh", "fresh returns one.").await;
     let stale = memory(&db, "stale", "stale returns two.").await;
     let orphan = memory(&db, "orphan", "orphan returns three.").await;
-    anchor(&db, fresh, "src/lib.rs", "fresh", AnchorKind::Body).await;
-    anchor(&db, stale, "src/lib.rs", "stale", AnchorKind::Body).await;
-    anchor(&db, orphan, "src/lib.rs", "orphan", AnchorKind::Body).await;
+    anchor(&db, &repo, fresh, "src/lib.rs", "fresh", AnchorKind::Body).await;
+    anchor(&db, &repo, stale, "src/lib.rs", "stale", AnchorKind::Body).await;
+    anchor(&db, &repo, orphan, "src/lib.rs", "orphan", AnchorKind::Body).await;
 
     repo.write(
         "src/lib.rs",
