@@ -66,7 +66,7 @@ impl Repo {
             assert!(command.status().expect("git").success());
         };
         run(&["add", "-A"]);
-        run(&["commit", "-qm", message]);
+        run(&["-c", "commit.gpgSign=false", "commit", "-qm", message]);
     }
 }
 

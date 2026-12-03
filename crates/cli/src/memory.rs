@@ -1238,7 +1238,7 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
     let root = match db.memory_anchors(id).await?.first() {
         Some(anchor) => Some(PathBuf::from(&anchor.repo_root)),
         None => saispace_core::db::memory_anchors::repo_root(&std::env::current_dir()?)
-            .filter(|root| symbols.iter().all(|s| root.join(&s.file_path).is_file())),
+            .filter(|root| symbols.iter().any(|s| root.join(&s.file_path).is_file())),
     };
     let Some(root) = root.filter(|root| root.is_dir()) else {
         return Err(CliError::Usage(

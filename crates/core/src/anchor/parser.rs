@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-2";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -196,7 +196,8 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
             Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
             "class_definition" | "class_declaration" | "class",
         ) => Some("class"),
-        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go, "function_declaration") => {
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go, "function_declaration")
+        | (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "generator_function_declaration") => {
             Some("function")
         }
         (
@@ -480,6 +481,14 @@ mod tools {
         let value = parse("fn f() { g((1)); }\n");
         let tuple = parse("fn f() { g((1,)); }\n");
         assert_ne!(value.body_hash, tuple.body_hash);
+    }
+
+    #[test]
+    fn javascript_generators_are_symbols() {
+        let symbols =
+            parse_file("a.js", "function* items() { yield 1; }\n", Lang::JavaScript).unwrap();
+        assert_eq!(symbols[0].qualified_name, "items");
+        assert_eq!(symbols[0].kind, "function");
     }
 
     #[test]

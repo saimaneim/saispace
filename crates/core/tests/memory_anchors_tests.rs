@@ -249,3 +249,22 @@ async fn memories_sharing_a_file_reach_each_other_one_hop_away() {
         "superseded neighbor came back"
     );
 }
+
+#[tokio::test]
+async fn a_reanchor_keeps_each_file_in_its_own_repository() {
+    let first = tempfile::tempdir().expect("tempdir");
+    let second = tempfile::tempdir().expect("tempdir");
+    init_repo(first.path());
+    init_repo(second.path());
+    let db = Db::open(&first.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(first.path(), &db, "app.rs", "Entry point").await;
+    db.add_file_anchor(id, second.path(), "app.rs")
+        .await
+        .expect("second anchor");
+
+    assert_eq!(db.reanchor_memory(id).await.expect("reanchor"), 2);
+    let anchors = db.memory_anchors(id).await.expect("anchors");
+    assert_ne!(anchors[0].repo_root, anchors[1].repo_root);
+}

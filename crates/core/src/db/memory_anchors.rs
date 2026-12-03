@@ -451,41 +451,61 @@ impl Db {
                 "none of the anchored symbols exist any more".to_string(),
             ));
         }
-        let refreshed = if let Some(first) = anchors.first() {
-            let root = PathBuf::from(&first.repo_root);
-            let files: Vec<String> = anchors
-                .iter()
-                .map(|a| a.file_path.clone())
-                .filter(|file| root.join(file).is_file())
-                .collect();
-            if files.is_empty() {
-                if live_symbols == 0 {
-                    return Err(crate::error::CoreError::Validation(
-                        "none of the anchored files exist any more".to_string(),
-                    ));
-                }
-                0
-            } else {
-                let commit = head_commit(&root).ok_or_else(|| {
-                    crate::error::CoreError::Validation(format!(
-                        "{} is not a Git repository with a commit",
-                        root.display()
-                    ))
-                })?;
-                self.set_memory_anchors(memory_id, &root, &files, &commit)
-                    .await?;
-                files.len()
+        let mut refreshed = Vec::new();
+        for anchor in &anchors {
+            let root = Path::new(&anchor.repo_root);
+            if !root.join(&anchor.file_path).is_file() {
+                continue;
             }
-        } else {
-            0
-        };
-        if live_symbols > 0 {
-            self.refresh_symbol_snapshots(memory_id).await?;
+            let commit = head_commit(root).ok_or_else(|| {
+                crate::error::CoreError::Validation(format!(
+                    "{} is not a Git repository with a commit",
+                    root.display()
+                ))
+            })?;
+            let blob = git(root, &["rev-parse", &format!("HEAD:{}", anchor.file_path)])
+                .map(|sha| sha.trim().to_string());
+            refreshed.push((anchor, commit, blob));
         }
-        Ok(refreshed)
+        if refreshed.is_empty() && live_symbols == 0 {
+            return Err(crate::error::CoreError::Validation(
+                "none of the anchored files exist any more".to_string(),
+            ));
+        }
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+        if !refreshed.is_empty() {
+            sqlx::query("DELETE FROM memory_anchors WHERE memory_id = ?1")
+                .bind(memory_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        for (anchor, commit, blob) in &refreshed {
+            sqlx::query(
+                "INSERT INTO memory_anchors
+                   (memory_id, repo_root, file_path, anchor_commit, blob_sha, staleness_state, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'fresh', ?6)",
+            )
+            .bind(memory_id)
+            .bind(&anchor.repo_root)
+            .bind(&anchor.file_path)
+            .bind(commit)
+            .bind(blob)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if live_symbols > 0 {
+            Self::refresh_symbol_snapshots(&mut tx, memory_id).await?;
+        }
+        tx.commit().await?;
+        Ok(refreshed.len())
     }
 
-    async fn refresh_symbol_snapshots(&self, memory_id: Uuid) -> CoreResult<()> {
+    async fn refresh_symbol_snapshots(
+        tx: &mut sqlx::SqliteConnection,
+        memory_id: Uuid,
+    ) -> CoreResult<()> {
         let now = Utc::now().to_rfc3339();
         sqlx::query(
             "UPDATE symbol_anchors
@@ -503,7 +523,7 @@ impl Db {
         )
         .bind(memory_id)
         .bind(now)
-        .execute(self.pool())
+        .execute(tx)
         .await?;
         Ok(())
     }
