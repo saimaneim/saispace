@@ -1,6 +1,6 @@
 mod support;
 
-use support::{Repo, db, index, memory};
+use support::{Repo, db, index, memory, status};
 
 #[tokio::test]
 async fn backfill_keeps_file_anchor_when_symbol_moved() {
@@ -32,4 +32,23 @@ async fn backfill_keeps_file_anchor_when_symbol_moved() {
         .await
         .expect("count");
     assert_eq!(file_anchors, 1, "the legacy file anchor stays");
+}
+
+#[tokio::test]
+async fn backfill_prefers_the_qualified_name() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "struct Alpha; struct Beta;\nimpl Alpha { fn run() {} }\nimpl Beta { fn run() {} }\n",
+    );
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "runner", "Alpha::run starts the job").await;
+    db.add_file_anchor(id, repo.path(), "src/lib.rs")
+        .await
+        .expect("anchor");
+
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+    assert_eq!(status(&db, id).await[0].qualified_name, "Alpha::run");
 }

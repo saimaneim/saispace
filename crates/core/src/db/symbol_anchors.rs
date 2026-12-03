@@ -118,6 +118,16 @@ impl AnchorDbRow {
     }
 }
 
+fn mentions_qualified(text: &str, name: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
+    name.contains("::")
+        && text.match_indices(name).any(|(start, found)| {
+            !text[..start].ends_with(part)
+                && !text[start + found.len()..]
+                    .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+        })
+}
+
 fn mentions_identifier(text: &str, name: &str) -> bool {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .any(|word| word == name)
@@ -586,9 +596,15 @@ impl Db {
             .bind(&file_path)
             .fetch_all(self.pool())
             .await?;
+            let names_qualified = symbols
+                .iter()
+                .any(|(_, qualified, _)| mentions_qualified(&text, qualified));
             let matches: Vec<_> = symbols
                 .into_iter()
                 .filter(|(_, qualified, _)| {
+                    if names_qualified {
+                        return mentions_qualified(&text, qualified);
+                    }
                     qualified
                         .rsplit("::")
                         .next()

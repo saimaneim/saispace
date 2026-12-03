@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-3";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-4";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -78,7 +78,10 @@ impl Lang {
         match self {
             Self::Rust => "[(function_item) (struct_item) (trait_item)] @symbol",
             Self::Python => "[(function_definition) (class_definition)] @symbol",
-            Self::TypeScript | Self::Tsx | Self::JavaScript => {
+            Self::TypeScript | Self::Tsx => {
+                "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration) (abstract_class_declaration)] @symbol"
+            }
+            Self::JavaScript => {
                 "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration)] @symbol"
             }
             Self::Go => {
@@ -125,7 +128,10 @@ fn has_method_parent(node: Node<'_>, lang: Lang) -> bool {
             Lang::Rust => matches!(parent.kind(), "impl_item" | "trait_item"),
             Lang::Python => parent.kind() == "class_definition",
             Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
-                matches!(parent.kind(), "class_declaration" | "class")
+                matches!(
+                    parent.kind(),
+                    "class_declaration" | "abstract_class_declaration" | "class"
+                )
             }
             Lang::Go => false,
         };
@@ -149,7 +155,7 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
             }
             (
                 Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
-                "class_definition" | "class_declaration" | "class",
+                "class_definition" | "class_declaration" | "abstract_class_declaration" | "class",
             )
             | (Lang::Go, "type_declaration") => name_of(parent, source),
             _ => None,
@@ -194,7 +200,7 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
         (Lang::Rust, "trait_item") => Some("trait"),
         (
             Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
-            "class_definition" | "class_declaration" | "class",
+            "class_definition" | "class_declaration" | "abstract_class_declaration" | "class",
         ) => Some("class"),
         (Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go, "function_declaration")
         | (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "generator_function_declaration") => {
@@ -246,12 +252,12 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
     false
 }
 
-fn rust_attributes(node: Node<'_>) -> Vec<Node<'_>> {
+fn leading_attributes(node: Node<'_>) -> Vec<Node<'_>> {
     let mut attributes = Vec::new();
     let mut previous = node.prev_sibling();
     while let Some(sibling) = previous {
         match sibling.kind() {
-            "attribute_item" => attributes.push(sibling),
+            "attribute_item" | "decorator" => attributes.push(sibling),
             kind if kind.contains("comment") => {}
             _ => break,
         }
@@ -312,16 +318,14 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
         })
         .unwrap_or(node);
     let mut signature_tokens = Vec::new();
-    if lang == Lang::Rust {
-        for attribute in rust_attributes(node) {
-            collect_tokens(
-                attribute,
-                source,
-                attribute.end_byte(),
-                0,
-                &mut signature_tokens,
-            );
-        }
+    for attribute in leading_attributes(node) {
+        collect_tokens(
+            attribute,
+            source,
+            attribute.end_byte(),
+            0,
+            &mut signature_tokens,
+        );
     }
     collect_tokens(
         signature_root,
@@ -489,6 +493,35 @@ mod tools {
             parse_file("a.js", "function* items() { yield 1; }\n", Lang::JavaScript).unwrap();
         assert_eq!(symbols[0].qualified_name, "items");
         assert_eq!(symbols[0].kind, "function");
+    }
+
+    #[test]
+    fn typescript_abstract_classes_and_method_decorators() {
+        for lang in [Lang::TypeScript, Lang::Tsx] {
+            let parse = |source| parse_file("a.ts", source, lang).unwrap();
+            let names = |symbols: Vec<ParsedSymbol>| {
+                let mut names: Vec<_> = symbols.into_iter().map(|s| s.qualified_name).collect();
+                names.sort();
+                names
+            };
+            assert_eq!(
+                names(parse("abstract class A { run() {} }")),
+                ["A", "A::run"]
+            );
+
+            let run = |source| {
+                let symbols = parse(source);
+                let run = symbols
+                    .iter()
+                    .find(|s| s.qualified_name == "A::run")
+                    .unwrap();
+                run.signature_hash.clone()
+            };
+            assert_ne!(
+                run("class A { @first run() {} }"),
+                run("class A { @second run() {} }")
+            );
+        }
     }
 
     #[test]
