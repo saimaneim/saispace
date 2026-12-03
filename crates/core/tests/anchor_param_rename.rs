@@ -13,9 +13,10 @@ async fn anchor_param_rename_is_stale() {
     index(&db, &repo, true).await;
     let body_memory = memory(&db, "baz body", "baz returns input.").await;
     let signature_memory = memory(&db, "baz signature", "baz takes i32.").await;
-    anchor(&db, body_memory, "src/lib.rs", "baz", AnchorKind::Body).await;
+    anchor(&db, &repo, body_memory, "src/lib.rs", "baz", AnchorKind::Body).await;
     anchor(
         &db,
+        &repo,
         signature_memory,
         "src/lib.rs",
         "baz",

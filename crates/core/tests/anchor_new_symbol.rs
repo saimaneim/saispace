@@ -16,8 +16,8 @@ async fn anchor_new_symbol_keeps_others_fresh() {
     index(&db, &repo, true).await;
     let one = memory(&db, "one", "existing_one returns one.").await;
     let two = memory(&db, "two", "existing_two returns two.").await;
-    anchor(&db, one, "src/lib.rs", "existing_one", AnchorKind::Body).await;
-    anchor(&db, two, "src/lib.rs", "existing_two", AnchorKind::Body).await;
+    anchor(&db, &repo, one, "src/lib.rs", "existing_one", AnchorKind::Body).await;
+    anchor(&db, &repo, two, "src/lib.rs", "existing_two", AnchorKind::Body).await;
     let one_before = status(&db, one).await[0].observed_hash.clone();
     let two_before = status(&db, two).await[0].observed_hash.clone();
 

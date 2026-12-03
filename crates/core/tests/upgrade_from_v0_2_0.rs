@@ -61,7 +61,10 @@ async fn upgrade_from_v0_2_0() {
         .await
         .expect("upgrade fixture");
     assert_eq!(report.adopted, 0);
-    assert_eq!(report.applied, vec![migrations::SCHEMA_VERSION]);
+    assert_eq!(
+        report.applied,
+        vec![20_261_212_000_000, migrations::SCHEMA_VERSION]
+    );
     assert_eq!(report.current, migrations::SCHEMA_VERSION);
     assert_eq!(counts(&db).await, before);
 

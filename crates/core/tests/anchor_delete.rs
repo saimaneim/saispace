@@ -4,6 +4,10 @@ use saispace_core::MemoryScope;
 use saispace_core::anchor::AnchorKind;
 use support::{Repo, anchor, db, index, memory, status};
 
+fn repo_root(repo: &Repo) -> String {
+    repo.path().canonicalize().expect("canonical").to_string_lossy().to_string()
+}
+
 #[tokio::test]
 async fn anchor_delete_is_orphaned() {
     let repo = Repo::new();
@@ -13,7 +17,7 @@ async fn anchor_delete_is_orphaned() {
     let db = db().await;
     index(&db, &repo, true).await;
     let memory_id = memory(&db, "deleted", "The deleted function did nothing.").await;
-    anchor(&db, memory_id, "src/lib.rs", "deleted", AnchorKind::Body).await;
+    anchor(&db, &repo, memory_id, "src/lib.rs", "deleted", AnchorKind::Body).await;
 
     repo.write("src/lib.rs", "fn kept() {}\n");
     repo.commit("delete");
@@ -45,7 +49,7 @@ async fn full_index_retires_deleted_files_and_sets_metadata() {
     let db = db().await;
     index(&db, &repo, true).await;
     let memory_id = memory(&db, "gone", "The gone function is anchored.").await;
-    anchor(&db, memory_id, "src/b.rs", "gone", AnchorKind::Body).await;
+    anchor(&db, &repo, memory_id, "src/b.rs", "gone", AnchorKind::Body).await;
 
     repo.remove("src/b.rs");
     repo.commit("delete file");
@@ -60,7 +64,7 @@ async fn full_index_retires_deleted_files_and_sets_metadata() {
             .expect("symbol");
     assert!(removed.is_some());
     assert!(
-        db.symbol_parse_meta("src/b.rs")
+        db.symbol_parse_meta(&repo_root(&repo), "src/b.rs")
             .await
             .expect("meta")
             .is_none()

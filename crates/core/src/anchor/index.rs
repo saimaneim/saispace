@@ -48,11 +48,15 @@ fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
 /// Returns an error if a file cannot be read or a symbol cannot be persisted.
 #[allow(clippy::too_many_lines)] // Linear pipeline: select, parse, persist, report.
 pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexReport> {
+    // The repository is the canonical top-level path, so every checkout that
+    // shares this database gets its own symbols.
+    let root = &root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let repo_root = root.to_string_lossy().to_string();
     let head = head_commit(root);
     let last = if full {
         None
     } else {
-        db.last_symbol_commit().await?
+        db.last_symbol_commit(&repo_root).await?
     };
     let changed = if full {
         None
@@ -62,8 +66,9 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     };
     let meta: HashMap<String, (String, String)> = sqlx::query_as::<_, (String, String, String)>(
         "SELECT file_path, blob_sha, parser_version FROM symbol_parse_meta
-             WHERE file_path <> ''",
+             WHERE repo_root = ?1 AND file_path <> ''",
     )
+    .bind(&repo_root)
     .fetch_all(db.pool())
     .await?
     .into_iter()
@@ -106,10 +111,13 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             .iter()
             .map(|(relative, _)| relative.as_str())
             .collect();
-        let indexed: Vec<String> =
-            sqlx::query_scalar("SELECT DISTINCT file_path FROM symbols WHERE removed_at IS NULL")
-                .fetch_all(db.pool())
-                .await?;
+        let indexed: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT file_path FROM symbols
+             WHERE repo_root = ?1 AND removed_at IS NULL",
+        )
+        .bind(&repo_root)
+        .fetch_all(db.pool())
+        .await?;
         to_retire.extend(
             indexed
                 .into_iter()
@@ -155,16 +163,20 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         report.parsed += 1;
     }
 
-    let (removed, symbols) = db.index_files(&parsed_files, head.as_deref()).await?;
+    let (removed, symbols) = db
+        .index_files(&repo_root, &parsed_files, head.as_deref())
+        .await?;
     report.removed += removed;
     report.symbols = symbols;
     for path in to_retire {
-        report.removed += db.mark_file_symbols_removed(&path, head.as_deref()).await?;
+        report.removed += db
+            .mark_file_symbols_removed(&repo_root, &path, head.as_deref())
+            .await?;
     }
     if let Some(commit) = head
         && !walk_errors
     {
-        db.set_symbol_index_commit(&commit).await?;
+        db.set_symbol_index_commit(&repo_root, &commit).await?;
     }
     Ok(report)
 }

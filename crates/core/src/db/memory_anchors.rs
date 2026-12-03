@@ -97,7 +97,12 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
     };
     let out = git(start, &["rev-parse", "--show-toplevel"])?;
     let line = out.lines().next()?.trim();
-    (!line.is_empty()).then(|| PathBuf::from(line))
+    (!line.is_empty()).then(|| {
+        let root = PathBuf::from(line);
+        // The canonical path is the key every table stores, so a checkout
+        // reached through a symlink is still the same repository.
+        root.canonicalize().unwrap_or(root)
+    })
 }
 
 /// `file` as a POSIX path relative to `root`, when it lives inside it.

@@ -2,7 +2,7 @@
 //! checksums, target versions and the newer-schema guard.
 
 use saispace_core::db::migrations;
-use saispace_core::{CoreError, Db};
+use saispace_core::{CoreError, Db, SaveMemoryInput};
 use std::path::Path;
 
 async fn migrator() -> sqlx::migrate::Migrator {
@@ -26,7 +26,7 @@ fn versions_are_sorted_unique_and_end_at_schema_version() {
     );
     assert_eq!(versions.last().copied(), Some(migrations::SCHEMA_VERSION));
     assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
-    assert_eq!(versions.len(), 21);
+    assert_eq!(versions.len(), 22);
 }
 
 #[tokio::test]
@@ -35,13 +35,13 @@ async fn fresh_database_applies_everything_once() {
 
     let first = db.migrate_to(None).await.expect("first migrate");
     assert_eq!(first.current, migrations::SCHEMA_VERSION);
-    assert_eq!(first.applied.len(), 21);
+    assert_eq!(first.applied.len(), 22);
     assert_eq!(first.adopted, 0);
 
     let state = db.migration_state().await.expect("state");
     assert_eq!(state.current(), migrations::SCHEMA_VERSION);
-    assert_eq!(state.applied.len(), 21);
-    assert_eq!(state.legacy.len(), 21);
+    assert_eq!(state.applied.len(), 22);
+    assert_eq!(state.legacy.len(), 22);
     assert_eq!(db.pending_migrations(None).await.expect("pending").len(), 0);
 
     let second = db.migrate_to(None).await.expect("second migrate");
@@ -59,11 +59,11 @@ async fn target_version_stops_there_and_the_rest_stays_pending() {
     assert_eq!(report.applied, vec![first]);
 
     let pending = db.pending_migrations(None).await.expect("pending");
-    assert_eq!(pending.len(), 20);
+    assert_eq!(pending.len(), 21);
     assert_eq!(pending[0].version, migrations::versions()[1]);
 
     let report = db.migrate_to(None).await.expect("migrate rest");
-    assert_eq!(report.applied.len(), 20);
+    assert_eq!(report.applied.len(), 21);
     assert_eq!(report.current, migrations::SCHEMA_VERSION);
 }
 
@@ -76,7 +76,7 @@ async fn pending_is_read_only() {
     let before = db.migration_state().await.expect("before");
 
     let pending = migrations::dry_run(db.pool(), None).await.expect("dry run");
-    assert_eq!(pending.len(), 20);
+    assert_eq!(pending.len(), 21);
 
     let after = db.migration_state().await.expect("after");
     assert_eq!(before, after);
@@ -93,15 +93,15 @@ async fn a_legacy_sqlx_database_is_adopted_without_replaying_ddl() {
 
     let legacy = db.migration_state().await.expect("legacy state");
     assert_eq!(legacy.applied.len(), 0);
-    assert_eq!(legacy.legacy.len(), 21);
+    assert_eq!(legacy.legacy.len(), 22);
 
     let report = db.migrate_to(None).await.expect("adopt");
-    assert_eq!(report.adopted, 21);
+    assert_eq!(report.adopted, 22);
     assert_eq!(report.applied.len(), 0);
     assert_eq!(report.current, migrations::SCHEMA_VERSION);
 
     let state = db.migration_state().await.expect("state");
-    assert_eq!(state.applied.len(), 21);
+    assert_eq!(state.applied.len(), 22);
     assert_eq!(state.current(), migrations::SCHEMA_VERSION);
 }
 
@@ -120,7 +120,7 @@ async fn a_missing_schema_row_is_re_adopted_from_the_legacy_table() {
     assert_eq!(report.adopted, 1);
     assert_eq!(report.applied.len(), 0);
     let state = db.migration_state().await.expect("state");
-    assert_eq!(state.applied.len(), 21);
+    assert_eq!(state.applied.len(), 22);
 }
 
 #[tokio::test]
@@ -215,4 +215,112 @@ async fn a_dirty_legacy_row_blocks_the_runner() {
 
     let err = db.migrate().await.expect_err("dirty legacy");
     assert!(matches!(&err, CoreError::Schema(m) if m.contains("recorded as failed")));
+}
+
+async fn save_memory(db: &Db, title: &str) -> uuid::Uuid {
+    db.save_memory(SaveMemoryInput {
+        project_id: None,
+        project_name: None,
+        kind: saispace_core::MemoryKind::Note,
+        title: title.to_string(),
+        content: format!("{title} content"),
+        topic_key: None,
+    })
+    .await
+    .expect("memory")
+    .id
+}
+
+#[tokio::test]
+async fn repo_scope_migration_keeps_symbol_ids_and_anchors() {
+    let db = Db::connect_in_memory().await.expect("db");
+    let previous = migrations::versions()[migrations::versions().len() - 2];
+    db.migrate_to(Some(previous)).await.expect("previous schema");
+
+    let known = save_memory(&db, "known").await;
+    let first = save_memory(&db, "first root").await;
+    let second = save_memory(&db, "second root").await;
+
+    for (memory_id, root) in [(&known, "/repo"), (&first, "/a"), (&second, "/b")] {
+        let file = if *memory_id == known {
+            "src/lib.rs"
+        } else {
+            "src/ambiguous.rs"
+        };
+        sqlx::query(
+            "INSERT INTO memory_anchors
+             (memory_id, repo_root, file_path, anchor_commit, blob_sha, staleness_state, created_at)
+             VALUES (?1, ?2, ?3, 'abc', 'blob', 'fresh', 'now')",
+        )
+        .bind(memory_id)
+        .bind(root)
+        .bind(file)
+        .execute(db.pool())
+        .await
+        .expect("file anchor");
+    }
+
+    for (id, file) in [(7, "src/lib.rs"), (8, "src/ambiguous.rs")] {
+        sqlx::query(
+            "INSERT INTO symbols
+             (id, file_path, lang, kind, qualified_name, start_byte, end_byte, start_line,
+              end_line, content_hash, signature_hash, body_hash, last_seen_commit, removed_at)
+             VALUES (?1, ?2, 'rust', 'function', 'f', 0, 1, 1, 1, 'c', 's', 'body', 'abc', NULL)",
+        )
+        .bind(id)
+        .bind(file)
+        .execute(db.pool())
+        .await
+        .expect("symbol");
+    }
+    sqlx::query(
+        "INSERT INTO symbol_anchors
+         (id, memory_id, symbol_id, anchor_kind, anchor_hash, created_at)
+         VALUES (9, ?1, 7, 'body', 'body', 'now')",
+    )
+    .bind(known)
+    .execute(db.pool())
+    .await
+    .expect("symbol anchor");
+    sqlx::query(
+        "INSERT INTO symbol_parse_meta (file_path, blob_sha, parser_version, parsed_at)
+         VALUES ('src/lib.rs', 'blob', '1', 'now')",
+    )
+    .execute(db.pool())
+    .await
+    .expect("parse meta");
+
+    db.migrate_to(None).await.expect("migrate");
+
+    let (id, repo_root, body): (i64, String, String) = sqlx::query_as(
+        "SELECT id, repo_root, body_hash FROM symbols WHERE qualified_name = 'f'
+         AND file_path = 'src/lib.rs'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("kept symbol");
+    assert_eq!((id, repo_root.as_str(), body.as_str()), (7, "/repo", "body"));
+
+    let unknown: String = sqlx::query_scalar(
+        "SELECT repo_root FROM symbols WHERE file_path = 'src/ambiguous.rs'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("ambiguous symbol");
+    assert_eq!(unknown, "", "two roots leave the symbol unknown");
+
+    let (anchor_id, symbol_id): (i64, i64) =
+        sqlx::query_as("SELECT id, symbol_id FROM symbol_anchors WHERE memory_id = ?1")
+            .bind(known)
+            .fetch_one(db.pool())
+            .await
+            .expect("kept anchor");
+    assert_eq!((anchor_id, symbol_id), (9, 7));
+
+    let meta_root: String =
+        sqlx::query_scalar("SELECT repo_root FROM symbol_parse_meta WHERE file_path = 'src/lib.rs'")
+            .fetch_one(db.pool())
+            .await
+            .expect("meta");
+    assert_eq!(meta_root, "/repo");
 }

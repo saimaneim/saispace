@@ -29,6 +29,7 @@ pub struct SymbolRow {
 pub struct AnchorStatus {
     pub memory_id: Uuid,
     pub symbol_id: Option<i64>,
+    pub repo_root: String,
     pub file_path: String,
     pub qualified_name: String,
     pub kind: String,
@@ -67,6 +68,7 @@ struct AnchorDbRow {
     anchor_id: i64,
     symbol_id: i64,
     memory_id: Uuid,
+    repo_root: String,
     file_path: String,
     qualified_name: String,
     kind: String,
@@ -105,6 +107,7 @@ impl AnchorDbRow {
         AnchorStatus {
             memory_id: self.memory_id,
             symbol_id: Some(self.symbol_id),
+            repo_root: self.repo_root,
             file_path: self.file_path,
             qualified_name: self.qualified_name,
             kind: self.kind,
@@ -147,6 +150,7 @@ impl Db {
     /// Returns an error if the transaction fails.
     pub async fn index_files(
         &self,
+        repo_root: &str,
         files: &[ParsedFile],
         commit: Option<&str>,
     ) -> CoreResult<(usize, usize)> {
@@ -160,8 +164,9 @@ impl Db {
         let mut existing: HashMap<String, Vec<(i64, String, String)>> = HashMap::new();
         for (id, file_path, qualified_name, kind) in
             sqlx::query_as::<_, (i64, String, String, String)>(
-                "SELECT id, file_path, qualified_name, kind FROM symbols",
+                "SELECT id, file_path, qualified_name, kind FROM symbols WHERE repo_root = ?1",
             )
+            .bind(repo_root)
             .fetch_all(&mut *tx)
             .await?
         {
@@ -179,10 +184,11 @@ impl Db {
             for symbol in &file.symbols {
                 sqlx::query(
                     "INSERT INTO symbols
-                     (file_path, lang, kind, qualified_name, start_byte, end_byte, start_line,
-                      end_line, content_hash, signature_hash, body_hash, last_seen_commit, removed_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL)
-                     ON CONFLICT(file_path, qualified_name, kind) DO UPDATE SET
+                     (repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
+                      start_line, end_line, content_hash, signature_hash, body_hash,
+                      last_seen_commit, removed_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL)
+                     ON CONFLICT(repo_root, file_path, qualified_name, kind) DO UPDATE SET
                        lang = excluded.lang,
                        start_byte = excluded.start_byte,
                        end_byte = excluded.end_byte,
@@ -194,6 +200,7 @@ impl Db {
                        last_seen_commit = excluded.last_seen_commit,
                        removed_at = NULL",
                 )
+                .bind(repo_root)
                 .bind(&file.file_path)
                 .bind(file.lang.as_str())
                 .bind(&symbol.kind)
@@ -225,13 +232,15 @@ impl Db {
                 removed += usize::try_from(updated.rows_affected()).unwrap_or(0);
             }
             sqlx::query(
-                "INSERT INTO symbol_parse_meta (file_path, blob_sha, parser_version, parsed_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(file_path) DO UPDATE SET
+                "INSERT INTO symbol_parse_meta
+                   (repo_root, file_path, blob_sha, parser_version, parsed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(repo_root, file_path) DO UPDATE SET
                    blob_sha = excluded.blob_sha,
                    parser_version = excluded.parser_version,
                    parsed_at = excluded.parsed_at",
             )
+            .bind(repo_root)
             .bind(&file.file_path)
             .bind(&file.blob_sha)
             .bind(crate::anchor::PARSER_VERSION)
@@ -252,6 +261,7 @@ impl Db {
     /// Returns an error if the transaction fails.
     pub async fn index_symbols(
         &self,
+        repo_root: &str,
         file_path: &str,
         lang: Lang,
         commit: Option<&str>,
@@ -260,8 +270,12 @@ impl Db {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
         let existing: Vec<(i64, String, String)> =
-            sqlx::query_as("SELECT id, qualified_name, kind FROM symbols WHERE file_path = ?1")
-                .bind(file_path)
+            sqlx::query_as(
+                "SELECT id, qualified_name, kind FROM symbols
+                 WHERE repo_root = ?1 AND file_path = ?2",
+            )
+            .bind(repo_root)
+            .bind(file_path)
                 .fetch_all(&mut *tx)
                 .await?;
         let fresh: BTreeSet<(&str, &str)> = symbols
@@ -272,10 +286,11 @@ impl Db {
         for symbol in symbols {
             sqlx::query(
                 "INSERT INTO symbols
-                 (file_path, lang, kind, qualified_name, start_byte, end_byte, start_line,
-                  end_line, content_hash, signature_hash, body_hash, last_seen_commit, removed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL)
-                 ON CONFLICT(file_path, qualified_name, kind) DO UPDATE SET
+                 (repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
+                  start_line, end_line, content_hash, signature_hash, body_hash,
+                  last_seen_commit, removed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL)
+                 ON CONFLICT(repo_root, file_path, qualified_name, kind) DO UPDATE SET
                    lang = excluded.lang,
                    start_byte = excluded.start_byte,
                    end_byte = excluded.end_byte,
@@ -287,6 +302,7 @@ impl Db {
                    last_seen_commit = excluded.last_seen_commit,
                    removed_at = NULL",
             )
+            .bind(repo_root)
             .bind(file_path)
             .bind(lang.as_str())
             .bind(&symbol.kind)
@@ -320,7 +336,8 @@ impl Db {
             removed += usize::try_from(updated.rows_affected()).unwrap_or(0);
         }
         // This path has no blob hash, so the next index must reparse the file.
-        sqlx::query("DELETE FROM symbol_parse_meta WHERE file_path = ?1")
+        sqlx::query("DELETE FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ?2")
+            .bind(repo_root)
             .bind(file_path)
             .execute(&mut *tx)
             .await?;
@@ -335,6 +352,7 @@ impl Db {
     /// Returns an error if the update fails.
     pub async fn mark_file_symbols_removed(
         &self,
+        repo_root: &str,
         file_path: &str,
         commit: Option<&str>,
     ) -> CoreResult<usize> {
@@ -342,14 +360,16 @@ impl Db {
         let mut tx = self.pool().begin().await?;
         let updated = sqlx::query(
             "UPDATE symbols SET removed_at = COALESCE(removed_at, ?1), last_seen_commit = ?2
-             WHERE file_path = ?3 AND removed_at IS NULL",
+             WHERE repo_root = ?3 AND file_path = ?4 AND removed_at IS NULL",
         )
         .bind(now)
         .bind(commit)
+        .bind(repo_root)
         .bind(file_path)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM symbol_parse_meta WHERE file_path = ?1")
+        sqlx::query("DELETE FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ?2")
+            .bind(repo_root)
             .bind(file_path)
             .execute(&mut *tx)
             .await?;
@@ -403,19 +423,22 @@ impl Db {
     /// Returns an error if the metadata cannot be written.
     pub async fn record_symbol_parse(
         &self,
+        repo_root: &str,
         file_path: &str,
         blob_sha: &str,
         parser_version: &str,
         parsed_at: &str,
     ) -> CoreResult<()> {
         sqlx::query(
-            "INSERT INTO symbol_parse_meta (file_path, blob_sha, parser_version, parsed_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(file_path) DO UPDATE SET
+            "INSERT INTO symbol_parse_meta
+               (repo_root, file_path, blob_sha, parser_version, parsed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(repo_root, file_path) DO UPDATE SET
                blob_sha = excluded.blob_sha,
                parser_version = excluded.parser_version,
                parsed_at = excluded.parsed_at",
         )
+        .bind(repo_root)
         .bind(file_path)
         .bind(blob_sha)
         .bind(parser_version)
@@ -430,11 +453,14 @@ impl Db {
     /// Returns an error if the metadata cannot be read.
     pub async fn symbol_parse_meta(
         &self,
+        repo_root: &str,
         file_path: &str,
     ) -> CoreResult<Option<(String, String, String)>> {
         Ok(sqlx::query_as(
-            "SELECT blob_sha, parser_version, parsed_at FROM symbol_parse_meta WHERE file_path = ?1",
+            "SELECT blob_sha, parser_version, parsed_at FROM symbol_parse_meta
+             WHERE repo_root = ?1 AND file_path = ?2",
         )
+        .bind(repo_root)
         .bind(file_path)
         .fetch_optional(self.pool())
         .await?)
@@ -443,12 +469,13 @@ impl Db {
     /// # Errors
     ///
     /// Returns an error if the last commit cannot be read.
-    pub async fn last_symbol_commit(&self) -> CoreResult<Option<String>> {
-        Ok(
-            sqlx::query_scalar("SELECT blob_sha FROM symbol_parse_meta WHERE file_path = ''")
-                .fetch_optional(self.pool())
-                .await?,
+    pub async fn last_symbol_commit(&self, repo_root: &str) -> CoreResult<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT blob_sha FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ''",
         )
+        .bind(repo_root)
+        .fetch_optional(self.pool())
+        .await?)
     }
 
     /// Stores the commit the incremental index starts from.
@@ -456,8 +483,9 @@ impl Db {
     /// # Errors
     ///
     /// Returns an error if the marker cannot be written.
-    pub async fn set_symbol_index_commit(&self, commit: &str) -> CoreResult<()> {
+    pub async fn set_symbol_index_commit(&self, repo_root: &str, commit: &str) -> CoreResult<()> {
         self.record_symbol_parse(
+            repo_root,
             "",
             commit,
             crate::anchor::PARSER_VERSION,
@@ -471,13 +499,15 @@ impl Db {
     /// Returns an error if the symbol cannot be resolved.
     pub async fn symbol_id(
         &self,
+        repo_root: &str,
         file_path: &str,
         qualified_name: &str,
     ) -> CoreResult<Option<i64>> {
         let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM symbols WHERE file_path = ?1 AND qualified_name = ?2
-             AND removed_at IS NULL ORDER BY id LIMIT 2",
+            "SELECT id FROM symbols WHERE repo_root = ?1 AND file_path = ?2
+             AND qualified_name = ?3 AND removed_at IS NULL ORDER BY id LIMIT 2",
         )
+        .bind(repo_root)
         .bind(file_path)
         .bind(qualified_name)
         .fetch_all(self.pool())
@@ -548,8 +578,8 @@ impl Db {
     /// Returns an error if the anchors cannot be read.
     pub async fn symbol_anchor_status(&self, memory_id: Uuid) -> CoreResult<Vec<AnchorStatus>> {
         let rows: Vec<AnchorDbRow> = sqlx::query_as(
-            "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.file_path,
-                    s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
+            "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
+                    s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
@@ -566,8 +596,8 @@ impl Db {
     /// Returns an error if the anchors cannot be read.
     pub async fn all_symbol_anchor_status(&self) -> CoreResult<Vec<AnchorStatus>> {
         let rows: Vec<AnchorDbRow> = sqlx::query_as(
-            "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.file_path,
-                    s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
+            "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
+                    s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
@@ -585,19 +615,20 @@ impl Db {
     ///
     /// Returns an error if the data cannot be read or written.
     pub async fn backfill_file_anchors(&self) -> CoreResult<usize> {
-        let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
-            "SELECT a.memory_id, a.file_path, m.title, m.content
+        let rows: Vec<(Uuid, String, String, String, String)> = sqlx::query_as(
+            "SELECT a.memory_id, a.repo_root, a.file_path, m.title, m.content
              FROM memory_anchors a JOIN memories m ON m.id = a.memory_id",
         )
         .fetch_all(self.pool())
         .await?;
         let mut moved = 0;
-        for (memory_id, file_path, title, content) in rows {
+        for (memory_id, repo_root, file_path, title, content) in rows {
             let text = format!("{title}\n{content}");
             let symbols: Vec<(i64, String, String)> = sqlx::query_as(
                 "SELECT id, qualified_name, body_hash FROM symbols
-                 WHERE file_path = ?1 AND removed_at IS NULL",
+                 WHERE repo_root = ?1 AND file_path = ?2 AND removed_at IS NULL",
             )
+            .bind(&repo_root)
             .bind(&file_path)
             .fetch_all(self.pool())
             .await?;
@@ -644,8 +675,8 @@ impl Db {
     /// Returns an error if the anchors cannot be refreshed.
     pub async fn refresh_symbol_anchors(&self) -> CoreResult<RefreshReport> {
         let rows: Vec<AnchorDbRow> = sqlx::query_as(
-            "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.file_path,
-                    s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
+            "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
+                    s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id

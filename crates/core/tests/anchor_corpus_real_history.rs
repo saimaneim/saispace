@@ -79,6 +79,11 @@ async fn anchor_corpus_real_history() {
     let db = Db::connect_in_memory().await.expect("db");
     db.migrate().await.expect("migrate");
     index_repo(&db, &repo, true).await.expect("index old");
+    let repo_root = repo
+        .canonicalize()
+        .unwrap_or_else(|_| repo.clone())
+        .to_string_lossy()
+        .to_string();
 
     let mut old: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
     for file in &changed {
@@ -104,7 +109,7 @@ async fn anchor_corpus_real_history() {
             })
             .await
             .expect("memory");
-        let Some(symbol_id) = db.symbol_id(file, qualified).await.expect("symbol") else {
+        let Some(symbol_id) = db.symbol_id(&repo_root, file, qualified).await.expect("symbol") else {
             continue;
         };
         db.add_symbol_anchor(memory.id, symbol_id, AnchorKind::Body)

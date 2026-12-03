@@ -94,9 +94,17 @@ pub async fn memory(db: &Db, title: &str, content: &str) -> Uuid {
     .id
 }
 
-pub async fn anchor(db: &Db, memory_id: Uuid, file: &str, symbol: &str, kind: AnchorKind) -> i64 {
+pub async fn anchor(
+    db: &Db,
+    repo: &Repo,
+    memory_id: Uuid,
+    file: &str,
+    symbol: &str,
+    kind: AnchorKind,
+) -> i64 {
+    let repo_root = repo.path().canonicalize().expect("canonical repo");
     let symbol_id = db
-        .symbol_id(file, symbol)
+        .symbol_id(&repo_root.to_string_lossy(), file, symbol)
         .await
         .expect("symbol query")
         .unwrap_or_else(|| panic!("symbol {symbol} in {file}"));

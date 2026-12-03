@@ -1232,21 +1232,23 @@ async fn get(db: &Db, id: &str, json: bool) -> CliResult<()> {
 /// never records hashes from an outdated index.
 async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
     let symbols = db.symbol_anchor_status(id).await?;
-    if symbols.is_empty() {
-        return Ok(());
-    }
-    let root = match db.memory_anchors(id).await?.first() {
-        Some(anchor) => Some(PathBuf::from(&anchor.repo_root)),
-        None => saispace_core::db::memory_anchors::repo_root(&std::env::current_dir()?)
-            .filter(|root| symbols.iter().any(|s| root.join(&s.file_path).is_file())),
-    };
-    let Some(root) = root.filter(|root| root.is_dir()) else {
+    let roots: std::collections::BTreeSet<PathBuf> = symbols
+        .iter()
+        .filter(|symbol| !symbol.repo_root.is_empty())
+        .map(|symbol| PathBuf::from(&symbol.repo_root))
+        .filter(|root| root.is_dir())
+        .collect();
+    if roots.is_empty() {
+        if symbols.is_empty() {
+            return Ok(());
+        }
         return Err(CliError::Usage(
-            "the anchored files are not in this repository; run the refresh from theirs"
-                .to_string(),
+            "the anchored symbols have no repository; re-anchor them from their checkout".to_string(),
         ));
-    };
-    saispace_core::anchor::index_repo(db, &root, false).await?;
+    }
+    for root in roots {
+        saispace_core::anchor::index_repo(db, &root, false).await?;
+    }
     Ok(())
 }
 
