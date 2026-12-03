@@ -3,8 +3,10 @@
 ## Tree-sitter
 
 The runtime is `tree-sitter 0.27.2`. Every grammar uses
-`tree-sitter-language 0.1`, which is the ABI the runtime expects, so the
-grammar versions do not need to match the runtime version.
+`tree-sitter-language 0.1`, the Rust binding crate; that is not the generated
+grammar ABI the runtime validates. Tree-sitter `0.27.2` accepts generated ABI
+versions 13 to 15, so a grammar update must stay inside that range; check the
+generated `parser.c` when a grammar crate moves.
 
 | Crate | Version | Languages |
 | --- | --- | --- |
@@ -15,8 +17,10 @@ grammar versions do not need to match the runtime version.
 | `tree-sitter-javascript` | `=0.25.0` | JavaScript, JSX |
 | `tree-sitter-go` | `=0.25.0` | Go |
 
-Exact pins make `anchor::PARSER_VERSION` deterministic: a parser update
-invalidates `symbol_parse_meta` instead of silently changing hashes.
+Exact pins make `anchor::PARSER_VERSION` deterministic. A dependency pin alone
+does not invalidate `symbol_parse_meta`: bump the `PARSER_VERSION` literal in
+`crates/core/src/anchor/parser.rs` whenever a grammar update or a change to
+token normalization affects parser output.
 
 ## Other
 

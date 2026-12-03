@@ -200,7 +200,7 @@ async fn backfill_accepts_a_prose_colon_after_the_name() {
     repo.commit("first");
     let db = db().await;
     index(&db, &repo, true).await;
-    let id = memory(&db, "stable", "stable: returns one").await;
+    let id = memory(&db, "Return value", "stable: returns one").await;
     db.add_file_anchor(id, repo.path(), "src/lib.rs")
         .await
         .expect("anchor");

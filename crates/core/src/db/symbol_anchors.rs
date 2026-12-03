@@ -2,7 +2,6 @@
 
 use crate::anchor::{
     AnchorKind, AnchorSnapshot, Lang, ParsedSymbol, Policy, SymbolSnapshot, evaluate_staleness,
-    parse_file,
 };
 use crate::db::Db;
 use crate::db::memory_anchors::{AnchorFile, git_blob_hash, read_anchor_file};
@@ -111,45 +110,65 @@ enum FileSnapshot {
     Loaded(LiveFile),
 }
 
-/// One disk check per file per request.
+/// One disk check per file per request, tagged with the index blob it was
+/// read for so a retry that saw a newer index cannot answer for an older row.
 #[derive(Default)]
-struct FileCache(HashMap<(String, String), FileSnapshot>);
+struct FileCache(HashMap<(String, String), (Option<String>, FileSnapshot)>);
 
 impl FileCache {
     fn snapshot(&mut self, root: &str, file: &str, indexed: Option<&str>) -> &FileSnapshot {
-        self.0
-            .entry((root.to_string(), file.to_string()))
-            .or_insert_with(|| match read_anchor_file(root, file) {
-                AnchorFile::Missing => FileSnapshot::Missing,
-                AnchorFile::Unreadable => FileSnapshot::Unreadable,
-                AnchorFile::Bytes(bytes) => {
-                    let hash = blake3::hash(&bytes).to_hex().to_string();
-                    // A clean file needs no parse: the index verdict stands.
-                    let symbols = if indexed == Some(hash.as_str()) {
-                        LiveSymbols::NotNeeded
-                    } else {
-                        match Lang::from_path(Path::new(file)).and_then(|lang| {
-                            parse_file(file, &crate::anchor::decode_source(&bytes), lang).ok()
-                        }) {
-                            Some(symbols) => LiveSymbols::Ready(
-                                symbols
-                                    .into_iter()
-                                    .map(|symbol| {
-                                        (
-                                            symbol.qualified_name,
-                                            symbol.kind,
-                                            symbol.body_hash,
-                                            symbol.signature_hash,
-                                        )
-                                    })
-                                    .collect(),
-                            ),
-                            None => LiveSymbols::Failed,
-                        }
-                    };
-                    FileSnapshot::Loaded(LiveFile { hash, symbols })
-                }
+        let key = (root.to_string(), file.to_string());
+        if self
+            .0
+            .get(&key)
+            .is_some_and(|(cached, _)| cached.as_deref() != indexed)
+        {
+            self.0.remove(&key);
+        }
+        &self
+            .0
+            .entry(key)
+            .or_insert_with(|| {
+                let snapshot = match read_anchor_file(root, file) {
+                    AnchorFile::Missing => FileSnapshot::Missing,
+                    AnchorFile::Unreadable => FileSnapshot::Unreadable,
+                    AnchorFile::Bytes(bytes) => {
+                        let hash = blake3::hash(&bytes).to_hex().to_string();
+                        // A clean file needs no parse: the index verdict stands.
+                        let symbols = if indexed == Some(hash.as_str()) {
+                            LiveSymbols::NotNeeded
+                        } else {
+                            match Lang::from_path(Path::new(file)).and_then(|lang| {
+                                crate::anchor::parse_file_checked(
+                                    file,
+                                    &crate::anchor::decode_source(file, &bytes),
+                                    lang,
+                                )
+                                .ok()
+                                .and_then(|(symbols, broken)| (!broken).then_some(symbols))
+                            }) {
+                                Some(symbols) => LiveSymbols::Ready(
+                                    symbols
+                                        .into_iter()
+                                        .map(|symbol| {
+                                            (
+                                                symbol.qualified_name,
+                                                symbol.kind,
+                                                symbol.body_hash,
+                                                symbol.signature_hash,
+                                            )
+                                        })
+                                        .collect(),
+                                ),
+                                None => LiveSymbols::Failed,
+                            }
+                        };
+                        FileSnapshot::Loaded(LiveFile { hash, symbols })
+                    }
+                };
+                (indexed.map(str::to_string), snapshot)
             })
+            .1
     }
 
     /// Drops a memoized read so a retry sees what changed since the first try.
@@ -255,10 +274,40 @@ fn unchanged_snapshot(
     }
     let root = std::path::Path::new(repo_root);
     if let Some(blob) = blob {
-        return git_blob_hash(root, file, bytes).is_some_and(|current| current == blob);
+        return git_blob_hash(root, bytes).is_some_and(|current| current == blob);
     }
     crate::db::memory_anchors::changed_paths(root, commit)
         .is_some_and(|paths| !paths.contains(file))
+}
+
+/// Reads the symbol rows only for the files being reindexed.
+async fn prefetch_symbols(
+    tx: &mut sqlx::SqliteConnection,
+    repo_root: &str,
+    files: &[ParsedFile],
+) -> CoreResult<HashMap<String, Vec<(i64, String, String)>>> {
+    let mut existing: HashMap<String, Vec<(i64, String, String)>> = HashMap::new();
+    let mut prefetch = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT id, file_path, qualified_name, kind FROM symbols WHERE repo_root = ",
+    );
+    prefetch.push_bind(repo_root);
+    prefetch.push(" AND file_path IN (");
+    let mut paths = prefetch.separated(", ");
+    for file in files {
+        paths.push_bind(&file.file_path);
+    }
+    paths.push_unseparated(")");
+    for (id, file_path, qualified_name, kind) in prefetch
+        .build_query_as::<(i64, String, String, String)>()
+        .fetch_all(&mut *tx)
+        .await?
+    {
+        existing
+            .entry(file_path)
+            .or_default()
+            .push((id, qualified_name, kind));
+    }
+    Ok(existing)
 }
 
 impl Db {
@@ -281,20 +330,7 @@ impl Db {
         let mut tx = self.pool().begin().await?;
         let mut removed = 0usize;
         let mut parsed_symbols = 0usize;
-        let mut existing: HashMap<String, Vec<(i64, String, String)>> = HashMap::new();
-        for (id, file_path, qualified_name, kind) in
-            sqlx::query_as::<_, (i64, String, String, String)>(
-                "SELECT id, file_path, qualified_name, kind FROM symbols WHERE repo_root = ?1",
-            )
-            .bind(repo_root)
-            .fetch_all(&mut *tx)
-            .await?
-        {
-            existing
-                .entry(file_path)
-                .or_default()
-                .push((id, qualified_name, kind));
-        }
+        let mut existing = prefetch_symbols(&mut tx, repo_root, files).await?;
         for file in files {
             let fresh: BTreeSet<(&str, &str)> = file
                 .symbols
@@ -677,6 +713,35 @@ impl Db {
         }
     }
 
+    /// Resolves a symbol by file and name without requiring a checkout root,
+    /// so an anchor migrated with an unknown root can still be replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if more than one symbol matches.
+    pub async fn symbol_id_anywhere(
+        &self,
+        file_path: &str,
+        qualified_name: &str,
+    ) -> CoreResult<Option<i64>> {
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM symbols WHERE file_path = ?1 AND qualified_name = ?2
+             ORDER BY id LIMIT 2",
+        )
+        .bind(file_path)
+        .bind(qualified_name)
+        .fetch_all(self.pool())
+        .await?;
+        match ids.as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some(*id)),
+            _ => Err(CoreError::Validation(format!(
+                "symbol '{qualified_name}' in {file_path} exists in several checkouts; \
+                 run the command from the right one"
+            ))),
+        }
+    }
+
     /// Moves a memory's anchor from an old symbol to a new one in a single
     /// transaction, for a symbol that moved to another file.
     ///
@@ -933,7 +998,8 @@ impl Db {
              WHERE id = ?5 AND anchor_hash = ?6 AND symbol_id = ?7
                AND (SELECT body_hash FROM symbols WHERE id = symbol_anchors.symbol_id) = ?8
                AND (SELECT signature_hash FROM symbols WHERE id = symbol_anchors.symbol_id) = ?9
-               AND (SELECT removed_at FROM symbols WHERE id = symbol_anchors.symbol_id) IS ?10",
+               AND (SELECT removed_at FROM symbols WHERE id = symbol_anchors.symbol_id) IS ?10
+               AND (checked_at IS NULL OR checked_at <= ?11)",
         )
         .bind(&status.verdict)
         .bind(&status.reason)
@@ -945,6 +1011,7 @@ impl Db {
         .bind(&row.body_hash)
         .bind(&row.signature_hash)
         .bind(&row.removed_at)
+        .bind(now)
         .execute(self.pool())
         .await?;
         Ok(written.rows_affected() > 0)

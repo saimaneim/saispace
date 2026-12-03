@@ -263,3 +263,20 @@ async fn a_restored_file_clears_a_tombstone_verdict() {
         "the restored file holds the anchored symbol again"
     );
 }
+
+#[tokio::test]
+async fn a_syntax_broken_file_is_not_orphaned() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn needle() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "needle", "needle starts at one.").await;
+    anchor(&db, &repo, id, "src/lib.rs", "needle", AnchorKind::Body).await;
+
+    repo.write("src/lib.rs", "fn {{ broken\n");
+
+    let rows = support::status(&db, id).await;
+    assert_eq!(rows[0].verdict, "stale", "a partial parse proves nothing");
+}

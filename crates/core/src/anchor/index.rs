@@ -162,7 +162,7 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             continue;
         };
         let blob = blake3::hash(&bytes).to_hex().to_string();
-        let source = crate::anchor::decode_source(&bytes);
+        let source = crate::anchor::decode_source(&relative, &bytes);
         if !full && meta.get(&relative) == Some(&(blob.clone(), PARSER_VERSION.to_string())) {
             report.skipped += 1;
             continue;
@@ -278,6 +278,34 @@ mod tests {
                 .removed,
             0,
             "an old tombstone is not a new removal"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_declared_python_encoding_changes_the_hashes() {
+        let dir = repo();
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        let mut hashes = Vec::new();
+        for literal in [b"\xe9".as_slice(), b"\xc3\xa9".as_slice()] {
+            let source = [
+                b"# -*- coding: latin-1 -*-\ndef f():\n    return '".as_slice(),
+                literal,
+                b"'\n",
+            ]
+            .concat();
+            std::fs::write(dir.path().join("old.py"), source).expect("write");
+            index_repo(&db, dir.path(), true).await.expect("index");
+            let hash: String =
+                sqlx::query_scalar("SELECT body_hash FROM symbols WHERE file_path = 'old.py'")
+                    .fetch_one(db.pool())
+                    .await
+                    .expect("hash");
+            hashes.push(hash);
+        }
+        assert_ne!(
+            hashes[0], hashes[1],
+            "the declared encoding decides the text"
         );
     }
 
