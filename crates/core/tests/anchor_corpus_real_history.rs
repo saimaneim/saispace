@@ -48,12 +48,15 @@ async fn anchor_corpus_real_history() {
     };
     let temp = tempfile::tempdir().expect("tempdir");
     let repo: PathBuf = temp.path().join("repo");
-    let clone = Command::new("git")
+    let mut clone_command = Command::new("git");
+    clone_command
         .args(["clone", "--quiet", "--no-hardlinks", "--depth", "5"])
         .arg(&source)
-        .arg(&repo)
-        .output()
-        .expect("git clone");
+        .arg(&repo);
+    for var in saispace_core::git_history::REPO_ENV_VARS {
+        clone_command.env_remove(var);
+    }
+    let clone = clone_command.output().expect("git clone");
     assert!(
         clone.status.success(),
         "git clone: {}",

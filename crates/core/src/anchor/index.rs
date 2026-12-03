@@ -8,9 +8,7 @@ use crate::db::symbol_anchors::{IndexReport, ParsedFile};
 use crate::error::{CoreError, CoreResult};
 use ignore::WalkBuilder;
 use std::collections::{BTreeSet, HashMap};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
@@ -19,48 +17,6 @@ fn relative(root: &Path, path: &Path) -> String {
         .map(|part| part.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
-}
-
-fn blob_shas(root: &Path, paths: &[String]) -> HashMap<String, String> {
-    if paths.is_empty() {
-        return HashMap::new();
-    }
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(root)
-        .args(["hash-object", "--stdin-paths"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    for var in crate::git_history::REPO_ENV_VARS {
-        command.env_remove(var);
-    }
-    let Ok(mut child) = command.spawn() else {
-        return HashMap::new();
-    };
-    let Some(mut stdin) = child.stdin.take() else {
-        return HashMap::new();
-    };
-    let paths_owned = paths.to_vec();
-    let writer = std::thread::spawn(move || {
-        for path in paths_owned {
-            let _ = writeln!(stdin, "{path}");
-        }
-    });
-    let output = child.wait_with_output();
-    let _ = writer.join();
-    let Ok(output) = output else {
-        return HashMap::new();
-    };
-    if !output.status.success() {
-        return HashMap::new();
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .zip(paths.iter())
-        .map(|(sha, path)| (path.clone(), sha.trim().to_string()))
-        .collect()
 }
 
 fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
@@ -116,11 +72,18 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
 
     let (files, walk_errors) = supported_files(root);
     let mut to_retire = Vec::new();
-    let all_paths: Vec<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
-    let all_shas = blob_shas(root, &all_paths);
+    let mut all_blobs = HashMap::new();
+    for (relative, path) in &files {
+        if let Ok(source) = std::fs::read_to_string(path) {
+            all_blobs.insert(
+                relative.clone(),
+                blake3::hash(source.as_bytes()).to_hex().to_string(),
+            );
+        }
+    }
     let mut targets = Vec::new();
     for (relative, path) in &files {
-        let current_blob = all_shas.get(relative).cloned().unwrap_or_default();
+        let current_blob = all_blobs.get(relative).cloned().unwrap_or_default();
         let needs = full
             || changed
                 .as_ref()
@@ -177,10 +140,7 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         let Some(lang) = Lang::from_path(&path) else {
             continue;
         };
-        let blob = all_shas
-            .get(&relative)
-            .cloned()
-            .unwrap_or_else(|| blake3::hash(source.as_bytes()).to_hex().to_string());
+        let blob = blake3::hash(source.as_bytes()).to_hex().to_string();
         if !full && meta.get(&relative) == Some(&(blob.clone(), PARSER_VERSION.to_string())) {
             report.skipped += 1;
             continue;

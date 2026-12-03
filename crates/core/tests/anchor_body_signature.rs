@@ -1,5 +1,6 @@
 mod support;
 
+use saispace_core::MemoryScope;
 use saispace_core::anchor::{
     AnchorKind, AnchorSnapshot, Policy, StaleReason, StalenessVerdict, SymbolSnapshot,
     evaluate_staleness,
@@ -37,6 +38,16 @@ async fn anchor_body_vs_signature_policy() {
     assert_eq!(body[0].reason.as_deref(), Some("body_changed"));
     assert_eq!(signature[0].observed_hash, signature_before);
     assert_eq!(signature[0].verdict, "fresh");
+
+    let hits = db
+        .search_scoped("qux", MemoryScope::All, Some(5))
+        .await
+        .expect("search");
+    assert!(
+        hits.iter()
+            .any(|hit| hit.title == "qux body" && hit.anchor.as_deref() == Some("stale")),
+        "{hits:?}"
+    );
 
     let file_verdict = evaluate_staleness(
         &AnchorSnapshot {
