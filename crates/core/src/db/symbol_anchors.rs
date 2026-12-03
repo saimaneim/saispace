@@ -132,6 +132,33 @@ impl AnchorDbRow {
     }
 }
 
+/// How far the index behind a verdict can be trusted against the disk.
+enum IndexTrust {
+    /// The file on disk is the content the symbols were parsed from.
+    Matches,
+    /// The file no longer exists.
+    Missing,
+    /// Unindexed repository, deleted parse record or an edited file.
+    Outdated,
+}
+
+impl IndexTrust {
+    fn check(repo_root: &str, file_path: &str, indexed: Option<&str>) -> Self {
+        if repo_root.is_empty() {
+            return Self::Outdated;
+        }
+        let Ok(bytes) = std::fs::read(std::path::Path::new(repo_root).join(file_path)) else {
+            return Self::Missing;
+        };
+        let disk = blake3::hash(&bytes).to_hex().to_string();
+        if indexed == Some(disk.as_str()) {
+            Self::Matches
+        } else {
+            Self::Outdated
+        }
+    }
+}
+
 /// Byte ranges where `text` names the full `name`, not part of a longer one.
 fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
@@ -142,14 +169,18 @@ fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
         .map(|(start, found)| start..start + found.len())
         .filter(|range| {
             !text[..range.start].ends_with(|c: char| word(c) || c == ':')
-                && !text[range.end..].starts_with(word)
+                && !text[range.end..].starts_with(|c: char| word(c) || c == ':')
         })
         .collect()
 }
 
+/// A bare `name`, never part of a longer identifier or of `Other::name`.
 fn mentions_identifier(text: &str, name: &str) -> bool {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .any(|word| word == name)
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(start, found)| {
+        !text[..start].ends_with(|c: char| word(c) || c == ':')
+            && !text[start + found.len()..].starts_with(|c: char| word(c) || c == ':')
+    })
 }
 
 /// Whether `file` still has the content the legacy anchor recorded.
@@ -701,6 +732,73 @@ impl Db {
         Ok(())
     }
 
+    /// Reads one anchor with the symbol fields a verdict needs.
+    async fn anchor_row(&self, anchor_id: i64) -> CoreResult<Option<AnchorDbRow>> {
+        Ok(sqlx::query_as(
+            "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
+                    s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
+                    s.body_hash, s.signature_hash, s.removed_at,
+                    s.last_seen_commit AS last_commit
+             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             WHERE a.id = ?1",
+        )
+        .bind(anchor_id)
+        .fetch_optional(self.pool())
+        .await?)
+    }
+
+    /// A verdict is only fresh when the index that produced the hashes still
+    /// describes the file on disk. Search applies the same rule.
+    async fn checked_status(&self, row: AnchorDbRow) -> CoreResult<AnchorStatus> {
+        let removed = row.removed_at.is_some();
+        let repo_root = row.repo_root.clone();
+        let file_path = row.file_path.clone();
+        let mut status = row.status();
+        if status.verdict == "fresh" && !removed {
+            let indexed = self
+                .symbol_parse_meta(&repo_root, &file_path)
+                .await?
+                .map(|(blob, _, _)| blob);
+            let trust = IndexTrust::check(&repo_root, &file_path, indexed.as_deref());
+            match trust {
+                IndexTrust::Matches => {}
+                IndexTrust::Missing => {
+                    status.verdict = "orphaned".to_string();
+                    status.reason = Some("file_removed".to_string());
+                }
+                IndexTrust::Outdated => {
+                    status.verdict = "stale".to_string();
+                    status.reason = Some("file_changed".to_string());
+                }
+            }
+        }
+        Ok(status)
+    }
+
+    /// Writes a verdict only when the anchor still holds the hash it was
+    /// computed from; a concurrent re-anchor must not be overwritten.
+    async fn write_verdict(
+        &self,
+        anchor_id: i64,
+        expected_hash: &str,
+        status: &AnchorStatus,
+        now: &str,
+    ) -> CoreResult<bool> {
+        let written = sqlx::query(
+            "UPDATE symbol_anchors SET staleness_state = ?1, stale_reason = ?2,
+             checked_at = ?3, observed_hash = ?4 WHERE id = ?5 AND anchor_hash = ?6",
+        )
+        .bind(&status.verdict)
+        .bind(&status.reason)
+        .bind(now)
+        .bind(&status.observed_hash)
+        .bind(anchor_id)
+        .bind(expected_hash)
+        .execute(self.pool())
+        .await?;
+        Ok(written.rows_affected() > 0)
+    }
+
     /// # Errors
     ///
     /// Returns an error if the anchors cannot be read.
@@ -716,7 +814,11 @@ impl Db {
         .bind(memory_id)
         .fetch_all(self.pool())
         .await?;
-        Ok(rows.into_iter().map(AnchorDbRow::status).collect())
+        let mut statuses = Vec::with_capacity(rows.len());
+        for row in rows {
+            statuses.push(self.checked_status(row).await?);
+        }
+        Ok(statuses)
     }
 
     /// # Errors
@@ -733,7 +835,11 @@ impl Db {
         )
         .fetch_all(self.pool())
         .await?;
-        Ok(rows.into_iter().map(AnchorDbRow::status).collect())
+        let mut statuses = Vec::with_capacity(rows.len());
+        for row in rows {
+            statuses.push(self.checked_status(row).await?);
+        }
+        Ok(statuses)
     }
 
     /// Backfills legacy file anchors by matching a unique symbol name in the
@@ -755,6 +861,18 @@ impl Db {
             // A symbol parsed now only describes what the memory saw when the
             // file has not moved since the legacy anchor's commit.
             if !file_unchanged(&repo_root, &file_path, &anchor_commit, blob_sha.as_deref()) {
+                continue;
+            }
+            // The legacy anchor proves what the memory saw; the index must
+            // also describe that same content, or its hashes are outdated.
+            let disk = std::fs::read(std::path::Path::new(&repo_root).join(&file_path))
+                .ok()
+                .map(|bytes| blake3::hash(&bytes).to_hex().to_string());
+            let indexed = self
+                .symbol_parse_meta(&repo_root, &file_path)
+                .await?
+                .map(|(blob, _, _)| blob);
+            if indexed.is_none() || indexed != disk {
                 continue;
             }
             let text = format!("{title}\n{content}");
@@ -786,7 +904,7 @@ impl Db {
             let [(symbol_id, _, body_hash)] = matches.as_slice() else {
                 continue;
             };
-            sqlx::query(
+            let inserted = sqlx::query(
                 "INSERT OR IGNORE INTO symbol_anchors
                  (memory_id, symbol_id, anchor_kind, anchor_hash, created_at)
                  VALUES (?1, ?2, 'body', ?3, ?4)",
@@ -797,7 +915,7 @@ impl Db {
             .bind(Utc::now().to_rfc3339())
             .execute(self.pool())
             .await?;
-            moved += 1;
+            moved += usize::try_from(inserted.rows_affected()).unwrap_or(0);
         }
         Ok(moved)
     }
@@ -822,23 +940,132 @@ impl Db {
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
             let anchor_id = row.anchor_id;
-            let status = row.status();
-            sqlx::query(
-                "UPDATE symbol_anchors SET staleness_state = ?1, stale_reason = ?2,
-                 checked_at = ?3, observed_hash = ?4 WHERE id = ?5",
-            )
-            .bind(&status.verdict)
-            .bind(&status.reason)
-            .bind(&now)
-            .bind(&status.observed_hash)
-            .bind(anchor_id)
-            .execute(self.pool())
-            .await?;
+            let mut status = self.checked_status(row).await?;
+            // A re-anchor between the read and this write changes the hash the
+            // verdict was computed from; retry against the current row.
+            for attempt in 0..3 {
+                let expected = status.anchor_hash.clone();
+                if self
+                    .write_verdict(anchor_id, &expected, &status, &now)
+                    .await?
+                {
+                    break;
+                }
+                if attempt == 2 {
+                    break;
+                }
+                match self.anchor_row(anchor_id).await? {
+                    Some(row) => status = self.checked_status(row).await?,
+                    None => break,
+                }
+            }
             results.push(status);
         }
         Ok(RefreshReport {
             checked: results.len(),
             rows: results,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn anchor_with_sentinel() -> (Db, i64) {
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        sqlx::query(
+            "INSERT INTO symbols
+             (id, repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
+              start_line, end_line, content_hash, signature_hash, body_hash,
+              last_seen_commit, removed_at)
+             VALUES (1, '', 'a.rs', 'rust', 'function', 'f', 0, 1, 1, 1,
+                     'content', 'signature', 'body', NULL, NULL)",
+        )
+        .execute(db.pool())
+        .await
+        .expect("symbol");
+        let memory = db
+            .save_memory(crate::SaveMemoryInput {
+                project_id: None,
+                project_name: None,
+                kind: crate::MemoryKind::Note,
+                title: "f".to_string(),
+                content: "f runs.".to_string(),
+                topic_key: None,
+            })
+            .await
+            .expect("memory")
+            .id;
+        db.add_symbol_anchor(memory, 1, AnchorKind::Body)
+            .await
+            .expect("anchor");
+        let anchor_id: i64 =
+            sqlx::query_scalar("SELECT id FROM symbol_anchors WHERE symbol_id = 1")
+                .fetch_one(db.pool())
+                .await
+                .expect("id");
+        sqlx::query("UPDATE symbol_anchors SET staleness_state = 'stale' WHERE id = ?1")
+            .bind(anchor_id)
+            .execute(db.pool())
+            .await
+            .expect("sentinel");
+        (db, anchor_id)
+    }
+
+    fn fresh_status(memory_id: Uuid) -> AnchorStatus {
+        AnchorStatus {
+            memory_id,
+            symbol_id: Some(1),
+            repo_root: String::new(),
+            file_path: "a.rs".to_string(),
+            qualified_name: "f".to_string(),
+            kind: "function".to_string(),
+            anchor_kind: "body".to_string(),
+            anchor_hash: "body".to_string(),
+            observed_hash: "body".to_string(),
+            verdict: "fresh".to_string(),
+            reason: None,
+            commit: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_verdict_is_only_written_for_the_hash_it_was_computed_from() {
+        let (db, anchor_id) = anchor_with_sentinel().await;
+        let memory_id: Uuid =
+            sqlx::query_scalar("SELECT memory_id FROM symbol_anchors WHERE id = ?1")
+                .bind(anchor_id)
+                .fetch_one(db.pool())
+                .await
+                .expect("memory");
+        let status = fresh_status(memory_id);
+
+        assert!(
+            !db.write_verdict(anchor_id, "another-hash", &status, "now")
+                .await
+                .expect("write")
+        );
+        let state: String =
+            sqlx::query_scalar("SELECT staleness_state FROM symbol_anchors WHERE id = ?1")
+                .bind(anchor_id)
+                .fetch_one(db.pool())
+                .await
+                .expect("state");
+        assert_eq!(state, "stale", "a re-anchored row keeps its verdict");
+
+        assert!(
+            db.write_verdict(anchor_id, "body", &status, "now")
+                .await
+                .expect("write")
+        );
+        let state: String =
+            sqlx::query_scalar("SELECT staleness_state FROM symbol_anchors WHERE id = ?1")
+                .bind(anchor_id)
+                .fetch_one(db.pool())
+                .await
+                .expect("state");
+        assert_eq!(state, "fresh");
     }
 }

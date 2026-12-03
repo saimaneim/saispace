@@ -20,6 +20,9 @@ const MAX_EVALUATED: usize = 64;
 /// More changed paths than this and the commit is treated as "everything
 /// moved": the exact list stops being useful.
 const MAX_CHANGED_PATHS: usize = 4_000;
+/// A source file this large is not a checkout file we should read on the
+/// search path, so its anchor is never proven fresh.
+const MAX_ANCHOR_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Files whose state a symbol anchor of that memory already decides.
 type SymbolFiles = BTreeSet<(Uuid, String, String)>;
@@ -163,16 +166,31 @@ pub fn files_in_text(root: &Path, text: &str, max: usize) -> Vec<String> {
     found.into_iter().collect()
 }
 
-/// blake3 of the file on disk, read at most once per query.
+/// blake3 of the file on disk, read at most once per query. The path must
+/// resolve inside the checkout and stay a small regular file, so a moved
+/// symlink cannot make a search read an arbitrary file.
 fn file_hash(
     root: &str,
     file: &str,
     cache: &mut HashMap<(String, String), Option<String>>,
+    roots: &mut HashMap<String, Option<PathBuf>>,
 ) -> Option<String> {
     cache
         .entry((root.to_string(), file.to_string()))
         .or_insert_with(|| {
-            std::fs::read(Path::new(root).join(file))
+            let canonical_root = roots
+                .entry(root.to_string())
+                .or_insert_with(|| Path::new(root).canonicalize().ok())
+                .clone()?;
+            let candidate = Path::new(root).join(file).canonicalize().ok()?;
+            if !candidate.starts_with(&canonical_root) {
+                return None;
+            }
+            let metadata = std::fs::metadata(&candidate).ok()?;
+            if !metadata.is_file() || metadata.len() > MAX_ANCHOR_FILE_BYTES {
+                return None;
+            }
+            std::fs::read(&candidate)
                 .ok()
                 .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
         })
@@ -437,6 +455,9 @@ impl Db {
     ) -> CoreResult<(HashMap<Uuid, AnchorState>, SymbolFiles)> {
         let mut symbol_files = SymbolFiles::new();
         let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
+        // Both reads share one snapshot: an index commit must not land between
+        // the symbol rows and their parse metadata.
+        let mut tx = self.pool.begin().await?;
         let mut symbol_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT a.memory_id, a.anchor_kind, a.anchor_hash, s.body_hash,
                     s.signature_hash, s.removed_at, s.repo_root, s.file_path
@@ -449,7 +470,7 @@ impl Db {
         }
         symbol_separated.push_unseparated(")");
         let symbol_rows: Vec<SymbolStateRow> =
-            symbol_query.build_query_as().fetch_all(&self.pool).await?;
+            symbol_query.build_query_as().fetch_all(&mut *tx).await?;
 
         let mut indexed: HashMap<(String, String), String> = HashMap::new();
         if !symbol_rows.is_empty() {
@@ -463,17 +484,19 @@ impl Db {
             meta_separated.push_unseparated(")");
             for (root, file, blob) in meta_query
                 .build_query_as::<(String, String, String)>()
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             {
                 indexed.insert((root, file), blob);
             }
         }
+        drop(tx);
 
         // The index is only trusted when the file on disk still has the hash
         // it was parsed at; a stale index must not report fresh. Hash each
         // file once per query.
         let mut hashes: HashMap<(String, String), Option<String>> = HashMap::new();
+        let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
         for (memory_id, kind, anchor_hash, body_hash, signature_hash, removed_at, root, file) in
             symbol_rows
         {
@@ -501,12 +524,13 @@ impl Db {
                 crate::anchor::StalenessVerdict::Orphaned(_) => AnchorState::Orphaned,
             };
             if state == AnchorState::Fresh && !root.is_empty() {
-                let disk = file_hash(&root, &file, &mut hashes);
-                let trusted = disk.is_some()
-                    && disk.as_deref() == indexed.get(&(root, file)).map(String::as_str);
-                if !trusted {
-                    state = AnchorState::Stale;
-                }
+                let disk = file_hash(&root, &file, &mut hashes, &mut roots);
+                state = match disk {
+                    // A deleted file is orphaned, not merely stale.
+                    None => AnchorState::Orphaned,
+                    Some(hash) if indexed.get(&(root, file)) != Some(&hash) => AnchorState::Stale,
+                    Some(_) => AnchorState::Fresh,
+                };
             } else if state == AnchorState::Fresh {
                 // An unknown root belongs to no repository: never fresh.
                 state = AnchorState::Stale;
@@ -595,35 +619,61 @@ impl Db {
             .await?;
         }
         if live_symbols > 0 {
-            Self::refresh_symbol_snapshots(&mut tx, memory_id).await?;
+            let roots: BTreeSet<String> = sqlx::query_scalar(
+                "SELECT DISTINCT s.repo_root FROM symbol_anchors a
+                 JOIN symbols s ON s.id = a.symbol_id WHERE a.memory_id = ?1",
+            )
+            .bind(memory_id)
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .filter(|root: &String| Path::new(root).is_dir())
+            .collect();
+            Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots).await?;
         }
         tx.commit().await?;
         Ok(refreshed.len())
     }
 
+    /// Refreshes only repositories this refresh actually reached: an
+    /// unavailable checkout keeps its recorded snapshot instead of receiving
+    /// hashes from an index nobody revalidated.
     async fn refresh_symbol_snapshots(
         tx: &mut sqlx::SqliteConnection,
         memory_id: Uuid,
+        roots: &BTreeSet<String>,
     ) -> CoreResult<()> {
+        if roots.is_empty() {
+            return Ok(());
+        }
         let now = Utc::now().to_rfc3339();
-        sqlx::query(
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "UPDATE symbol_anchors
              SET anchor_hash = CASE anchor_kind
                      WHEN 'signature' THEN (SELECT signature_hash FROM symbols WHERE id = symbol_id)
                      ELSE (SELECT body_hash FROM symbols WHERE id = symbol_id)
                  END,
-                 staleness_state = 'fresh', stale_reason = NULL, checked_at = ?2,
-                 observed_hash = CASE anchor_kind
+                 staleness_state = 'fresh', stale_reason = NULL, checked_at = ",
+        );
+        query.push_bind(&now);
+        query.push(
+            ", observed_hash = CASE anchor_kind
                      WHEN 'signature' THEN (SELECT signature_hash FROM symbols WHERE id = symbol_id)
                      ELSE (SELECT body_hash FROM symbols WHERE id = symbol_id)
                  END
-             WHERE memory_id = ?1
-               AND symbol_id IN (SELECT id FROM symbols WHERE removed_at IS NULL)",
-        )
-        .bind(memory_id)
-        .bind(now)
-        .execute(tx)
-        .await?;
+             WHERE memory_id = ",
+        );
+        query.push_bind(memory_id);
+        query.push(
+            " AND symbol_id IN (SELECT id FROM symbols
+                                WHERE removed_at IS NULL AND repo_root IN (",
+        );
+        let mut separated = query.separated(", ");
+        for root in roots {
+            separated.push_bind(root);
+        }
+        separated.push_unseparated("))");
+        query.build().execute(tx).await?;
         Ok(())
     }
 }
