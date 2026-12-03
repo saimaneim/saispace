@@ -10,6 +10,10 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+
+fn identifier_continue(c: char) -> bool {
+    unicode_ident::is_xid_continue(c) || c == '$'
+}
 use uuid::Uuid;
 
 type LegacyAnchorRow = (Uuid, String, String, String, Option<String>, String, String);
@@ -229,12 +233,11 @@ impl AnchorDbRow {
 /// Whether the span sits inside a longer identifier or a `Type::name` path.
 /// A single prose colon (`stable: returns one`) is still a boundary.
 fn inside_identifier(text: &str, start: usize, end: usize) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let left = &text[..start];
     let right = &text[end..];
-    left.chars().next_back().is_some_and(word)
+    left.chars().next_back().is_some_and(identifier_continue)
         || left.ends_with("::")
-        || right.chars().next().is_some_and(word)
+        || right.chars().next().is_some_and(identifier_continue)
         || right.starts_with("::")
 }
 
@@ -336,6 +339,14 @@ impl Db {
         let mut parsed_symbols = 0usize;
         let mut existing = prefetch_symbols(&mut tx, repo_root, files).await?;
         for file in files {
+            // A run that read the file before someone else changed it must
+            // not store its hashes: only the bytes currently on disk count.
+            let on_disk = std::fs::read(std::path::Path::new(repo_root).join(&file.file_path))
+                .ok()
+                .map(|bytes| blake3::hash(&bytes).to_hex().to_string());
+            if on_disk.as_deref() != Some(file.blob_sha.as_str()) {
+                continue;
+            }
             let fresh: BTreeSet<(&str, &str)> = file
                 .symbols
                 .iter()
