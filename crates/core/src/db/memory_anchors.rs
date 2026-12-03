@@ -149,6 +149,22 @@ pub fn files_in_text(root: &Path, text: &str, max: usize) -> Vec<String> {
     found.into_iter().collect()
 }
 
+/// blake3 of the file on disk, read at most once per query.
+fn file_hash(
+    root: &str,
+    file: &str,
+    cache: &mut HashMap<(String, String), Option<String>>,
+) -> Option<String> {
+    cache
+        .entry((root.to_string(), file.to_string()))
+        .or_insert_with(|| {
+            std::fs::read(Path::new(root).join(file))
+                .ok()
+                .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
+        })
+        .clone()
+}
+
 impl Db {
     /// Records the files a memory is anchored to, and the commit it saw.
     /// Replaces the previous anchors of that memory.
@@ -360,7 +376,7 @@ impl Db {
         let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
         let mut symbol_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT a.memory_id, a.anchor_kind, a.anchor_hash, s.body_hash,
-                    s.signature_hash, s.removed_at
+                    s.signature_hash, s.removed_at, s.repo_root, s.file_path
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              WHERE a.memory_id IN (",
         );
@@ -369,9 +385,41 @@ impl Db {
             symbol_separated.push_bind(*id);
         }
         symbol_separated.push_unseparated(")");
-        let symbol_rows: Vec<(Uuid, String, String, String, String, Option<String>)> =
-            symbol_query.build_query_as().fetch_all(&self.pool).await?;
-        for (memory_id, kind, anchor_hash, body_hash, signature_hash, removed_at) in symbol_rows {
+        let symbol_rows: Vec<(
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+        )> = symbol_query.build_query_as().fetch_all(&self.pool).await?;
+
+        let mut indexed: HashMap<(String, String), String> = HashMap::new();
+        let mut meta_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT repo_root, file_path, blob_sha FROM symbol_parse_meta WHERE file_path IN (",
+        );
+        let mut meta_separated = meta_query.separated(", ");
+        for (_, _, _, _, _, _, _, file_path) in &symbol_rows {
+            meta_separated.push_bind(file_path);
+        }
+        meta_separated.push_unseparated(")");
+        for (root, file, blob) in meta_query
+            .build_query_as::<(String, String, String)>()
+            .fetch_all(&self.pool)
+            .await?
+        {
+            indexed.insert((root, file), blob);
+        }
+
+        // The index is only trusted when the file on disk still has the hash
+        // it was parsed at; a stale index must not report fresh. Hash each
+        // file once per query.
+        let mut hashes: HashMap<(String, String), Option<String>> = HashMap::new();
+        for (memory_id, kind, anchor_hash, body_hash, signature_hash, removed_at, root, file) in
+            symbol_rows
+        {
             let Some(kind) = AnchorKind::parse(&kind) else {
                 continue;
             };
@@ -389,11 +437,21 @@ impl Db {
                 }),
                 &Policy { anchor_kind: kind },
             );
-            let state = match verdict {
+            let mut state = match verdict {
                 crate::anchor::StalenessVerdict::Fresh => AnchorState::Fresh,
                 crate::anchor::StalenessVerdict::Stale(_) => AnchorState::Stale,
                 crate::anchor::StalenessVerdict::Orphaned(_) => AnchorState::Orphaned,
             };
+            if state == AnchorState::Fresh && !root.is_empty() {
+                let disk = file_hash(&root, &file, &mut hashes);
+                let trusted = disk.is_some() && disk.as_deref() == indexed.get(&(root, file)).map(String::as_str);
+                if !trusted {
+                    state = AnchorState::Stale;
+                }
+            } else if state == AnchorState::Fresh {
+                // An unknown root belongs to no repository: never fresh.
+                state = AnchorState::Stale;
+            }
             symbol_states
                 .entry(memory_id)
                 .and_modify(|current| *current = current.worst(state))
@@ -420,8 +478,13 @@ impl Db {
                 .and_modify(|current| *current = current.worst(state))
                 .or_insert(state);
         }
+        // A symbol verdict may not hide a file anchor of another file: merge
+        // both instead of replacing.
         for (memory_id, state) in symbol_states {
-            states.insert(memory_id, state);
+            states
+                .entry(memory_id)
+                .and_modify(|current| *current = current.worst(state))
+                .or_insert(state);
         }
         Ok(states)
     }
