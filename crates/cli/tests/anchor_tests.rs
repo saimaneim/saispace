@@ -198,3 +198,43 @@ fn anchor_explain_shows_hashes_and_commit() {
     assert!(text.contains("commit="), "{text}");
     assert!(!text.contains("commit=-"), "{text}");
 }
+
+#[test]
+fn memory_refresh_reindexes_its_repo_and_rejects_another() {
+    let sb = Sandbox::new("refresh");
+    fs::write(sb.repo().join("src.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "foo",
+        "--content",
+        "returns one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src.rs",
+    ]));
+    fs::write(sb.repo().join("src.rs"), "fn foo() -> i32 { 2 }\n").expect("write");
+    sb.commit("body");
+
+    let other = sb.root.join("other");
+    fs::create_dir_all(&other).expect("other");
+    let outside = Command::new(env!("CARGO_BIN_EXE_sai"))
+        .args(["memory", "anchors", "--refresh", &memory])
+        .current_dir(&other)
+        .env("SAISPACE_DB_PATH", sb.db())
+        .output()
+        .expect("sai");
+    assert!(!outside.status.success(), "{}", stdout(&outside));
+
+    assert_ok(&sb.sai(&["memory", "anchors", "--refresh", &memory]));
+    let before = sb.sai(&["anchor", "refresh"]);
+    assert_ok(&before);
+    assert!(stdout(&before).contains("fresh"), "{}", stdout(&before));
+}

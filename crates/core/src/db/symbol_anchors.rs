@@ -230,7 +230,7 @@ impl Db {
     }
 
     /// Replaces one file's symbols, marking missing ones as removed instead of
-    /// deleting them, and records the parse metadata.
+    /// deleting them, and drops its parse metadata.
     ///
     /// # Errors
     ///
@@ -304,6 +304,11 @@ impl Db {
             .await?;
             removed += usize::try_from(updated.rows_affected()).unwrap_or(0);
         }
+        // This path has no blob hash, so the next index must reparse the file.
+        sqlx::query("DELETE FROM symbol_parse_meta WHERE file_path = ?1")
+            .bind(file_path)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(removed)
     }
