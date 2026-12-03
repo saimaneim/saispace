@@ -40,7 +40,8 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
         .build()?;
     let db_path = default_db_path()?;
     let cwd = std::env::current_dir()?;
-    let root = saispace_rules::find_root(&cwd);
+    let root = saispace_core::db::memory_anchors::repo_root(&cwd)
+        .unwrap_or_else(|| saispace_rules::find_root(&cwd));
 
     match command {
         super::AnchorCommand::Index(args) => {
@@ -66,11 +67,7 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
                 .ok_or_else(|| CliError::Usage(format!("unknown anchor kind '{}'", args.kind)))?;
             let file = normalized_file(&root, &args.file)?;
             if kind == AnchorKind::File {
-                runtime.block_on(db.anchor_memory(
-                    memory_id,
-                    &root,
-                    std::slice::from_ref(&file),
-                ))?;
+                runtime.block_on(db.add_file_anchor(memory_id, &root, &file))?;
             } else {
                 let Some(symbol_id) = runtime.block_on(db.symbol_id(&file, &args.symbol))? else {
                     return Err(CliError::Usage(format!(

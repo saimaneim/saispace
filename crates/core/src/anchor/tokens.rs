@@ -43,7 +43,7 @@ pub fn normalize(tokens: &[Token]) -> Vec<Token> {
 
 fn hash_tokens(tokens: &[Token]) -> String {
     let mut hasher = blake3::Hasher::new();
-    for token in normalize(tokens) {
+    for token in tokens.iter().filter(|token| !token.ignorable()) {
         hasher.update(token.kind.as_bytes());
         hasher.update(b"\0");
         hasher.update(token.text.as_bytes());

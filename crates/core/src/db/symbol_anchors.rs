@@ -335,6 +335,47 @@ impl Db {
         Ok(usize::try_from(updated.rows_affected()).unwrap_or(0))
     }
 
+    /// Adds or updates one legacy file anchor without deleting the others.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error outside a Git repository or without a HEAD commit.
+    pub async fn add_file_anchor(
+        &self,
+        memory_id: Uuid,
+        root: &std::path::Path,
+        file: &str,
+    ) -> CoreResult<()> {
+        let repo = crate::db::memory_anchors::repo_root(root)
+            .ok_or_else(|| CoreError::Validation("not a git repository".to_string()))?;
+        let commit = crate::db::memory_anchors::head_commit(&repo).ok_or_else(|| {
+            CoreError::Validation("the repository has no HEAD commit".to_string())
+        })?;
+        let candidate = repo.join(file);
+        let relative = crate::db::memory_anchors::relative_posix(&repo, &candidate)
+            .ok_or_else(|| CoreError::Validation(format!("{file} is outside the repository")))?;
+        let blob = crate::db::memory_anchors::git(&repo, &["hash-object", "--", &relative])
+            .map(|out| out.trim().to_string());
+        sqlx::query(
+            "INSERT INTO memory_anchors
+             (memory_id, repo_root, file_path, anchor_commit, blob_sha, staleness_state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'fresh', ?6)
+             ON CONFLICT(memory_id, repo_root, file_path) DO UPDATE SET
+               anchor_commit = excluded.anchor_commit,
+               blob_sha = excluded.blob_sha,
+               staleness_state = 'fresh'",
+        )
+        .bind(memory_id)
+        .bind(repo.to_string_lossy().to_string())
+        .bind(relative)
+        .bind(commit)
+        .bind(blob)
+        .bind(Utc::now().to_rfc3339())
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     /// # Errors
     ///
     /// Returns an error if the metadata cannot be written.

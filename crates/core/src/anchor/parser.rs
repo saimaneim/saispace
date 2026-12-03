@@ -79,7 +79,7 @@ impl Lang {
             Self::Rust => "[(function_item) (struct_item) (trait_item)] @symbol",
             Self::Python => "[(function_definition) (class_definition)] @symbol",
             Self::TypeScript | Self::Tsx | Self::JavaScript => {
-                "[(function_declaration) (method_definition) (class_declaration)] @symbol"
+                "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration)] @symbol"
             }
             Self::Go => {
                 "[(function_declaration) (method_declaration) (type_declaration (type_spec) @symbol)] @symbol"
