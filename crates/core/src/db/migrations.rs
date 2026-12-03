@@ -328,8 +328,8 @@ fn verify_state(state: &MigrationState) -> CoreResult<()> {
         };
         if *recorded != legacy_checksum(migration) && *recorded != crlf_legacy_checksum(migration) {
             return Err(CoreError::Schema(format!(
-                "legacy checksum mismatch for migration {version} ({}): rewrite the migration \
-                 or restore a database backup",
+                "legacy checksum mismatch for migration {version} ({}): restore the original \
+                 migration or a database backup",
                 migration.name
             )));
         }

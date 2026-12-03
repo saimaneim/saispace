@@ -7,7 +7,9 @@ and to catch a real body or signature change.
 ## Semantic policy
 
 - `body` (default): compares `body_hash`. Comments, whitespace and formatting
-  are ignored. Literals are semantic: `1` to `2` is a change.
+  are ignored. Literals are semantic: `1` to `2` is a change, and so is the
+  text of a string (`"a\n"` to `"b\n"`) or a Python format specifier
+  (`{x:03}` to `{x:04}`). Go's optional `;` between statements is formatting.
 - `signature`: compares `signature_hash` (name, parameter names and types,
   return type, generics). A body-only change is fresh.
 - `file`: keeps the old v0.2.0 file-level behavior for legacy anchors.

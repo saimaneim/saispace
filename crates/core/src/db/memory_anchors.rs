@@ -4,7 +4,9 @@
 //! in its text) and read lazily: a search only asks `git` about the handful of
 //! commits behind its own top-K candidates, one call per commit.
 
-use crate::anchor::{AnchorKind, AnchorSnapshot, Policy, SymbolSnapshot, evaluate_staleness};
+use crate::anchor::{
+    AnchorKind, AnchorSnapshot, Lang, Policy, SymbolSnapshot, evaluate_staleness, parse_file,
+};
 use crate::db::Db;
 use crate::error::CoreResult;
 use crate::models::AnchorState;
@@ -34,6 +36,8 @@ type SymbolStateRow = (
     String,
     String,
     Option<String>,
+    String,
+    String,
     String,
     String,
 );
@@ -195,6 +199,128 @@ fn file_hash(
                 .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
         })
         .clone()
+}
+
+/// One anchored symbol and the hashes its index recorded.
+struct SymbolCheck<'a> {
+    kind: AnchorKind,
+    anchor_hash: &'a str,
+    body_hash: &'a str,
+    signature_hash: &'a str,
+    removed: bool,
+    root: &'a str,
+    file: &'a str,
+    qualified_name: &'a str,
+    symbol_kind: &'a str,
+}
+
+type FileHashes = HashMap<(String, String), Option<String>>;
+type RootCache = HashMap<String, Option<PathBuf>>;
+
+/// The verdict for one anchored symbol: the recorded hashes first, then the
+/// file on disk when the index no longer describes it.
+fn symbol_state(
+    check: &SymbolCheck<'_>,
+    indexed: &HashMap<(String, String), String>,
+    hashes: &mut FileHashes,
+    roots: &mut RootCache,
+) -> AnchorState {
+    let verdict = evaluate_staleness(
+        &AnchorSnapshot {
+            kind: check.kind,
+            hash: check.anchor_hash.to_string(),
+        },
+        Some(&SymbolSnapshot {
+            body_hash: check.body_hash.to_string(),
+            signature_hash: check.signature_hash.to_string(),
+            content_hash: String::new(),
+            file_exists: !check.removed,
+            removed: check.removed,
+        }),
+        &Policy {
+            anchor_kind: check.kind,
+        },
+    );
+    let state = match verdict {
+        crate::anchor::StalenessVerdict::Fresh => AnchorState::Fresh,
+        crate::anchor::StalenessVerdict::Stale(_) => AnchorState::Stale,
+        crate::anchor::StalenessVerdict::Orphaned(_) => AnchorState::Orphaned,
+    };
+    if state != AnchorState::Fresh {
+        return state;
+    }
+    if check.root.is_empty() {
+        // An unknown root belongs to no repository: never fresh.
+        return AnchorState::Stale;
+    }
+    match file_hash(check.root, check.file, hashes, roots) {
+        // A deleted file is orphaned, not merely stale.
+        None => AnchorState::Orphaned,
+        Some(hash) => {
+            let key = (check.root.to_string(), check.file.to_string());
+            if indexed.get(&key) == Some(&hash) {
+                AnchorState::Fresh
+            } else {
+                live_symbol_state(
+                    check.root,
+                    check.file,
+                    check.qualified_name,
+                    check.symbol_kind,
+                    check.kind,
+                    check.anchor_hash,
+                )
+            }
+        }
+    }
+}
+
+/// The verdict for a symbol whose file changed after the last index: parse the
+/// file on disk and compare the symbol's own hashes, so a comment or a
+/// reformat elsewhere in the file does not stale it. Never writes the index.
+fn live_symbol_state(
+    root: &str,
+    file: &str,
+    qualified_name: &str,
+    symbol_kind: &str,
+    policy: AnchorKind,
+    anchor_hash: &str,
+) -> AnchorState {
+    let Some(lang) = Lang::from_path(Path::new(file)) else {
+        return AnchorState::Stale;
+    };
+    let Ok(source) = std::fs::read_to_string(Path::new(root).join(file)) else {
+        return AnchorState::Stale;
+    };
+    let Ok(symbols) = parse_file(file, &source, lang) else {
+        return AnchorState::Stale;
+    };
+    let Some(symbol) = symbols
+        .into_iter()
+        .find(|symbol| symbol.qualified_name == qualified_name && symbol.kind == symbol_kind)
+    else {
+        return AnchorState::Orphaned;
+    };
+    let verdict = evaluate_staleness(
+        &AnchorSnapshot {
+            kind: policy,
+            hash: anchor_hash.to_string(),
+        },
+        Some(&SymbolSnapshot {
+            body_hash: symbol.body_hash,
+            signature_hash: symbol.signature_hash,
+            content_hash: String::new(),
+            file_exists: true,
+            removed: false,
+        }),
+        &Policy {
+            anchor_kind: policy,
+        },
+    );
+    match verdict {
+        crate::anchor::StalenessVerdict::Fresh => AnchorState::Fresh,
+        crate::anchor::StalenessVerdict::Stale(_) => AnchorState::Stale,
+        crate::anchor::StalenessVerdict::Orphaned(_) => AnchorState::Orphaned,
+    }
 }
 
 impl Db {
@@ -460,7 +586,8 @@ impl Db {
         let mut tx = self.pool.begin().await?;
         let mut symbol_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT a.memory_id, a.anchor_kind, a.anchor_hash, s.body_hash,
-                    s.signature_hash, s.removed_at, s.repo_root, s.file_path
+                    s.signature_hash, s.removed_at, s.repo_root, s.file_path,
+                    s.qualified_name, s.kind
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              WHERE a.memory_id IN (",
         );
@@ -478,7 +605,7 @@ impl Db {
                 "SELECT repo_root, file_path, blob_sha FROM symbol_parse_meta WHERE file_path IN (",
             );
             let mut meta_separated = meta_query.separated(", ");
-            for (_, _, _, _, _, _, _, file_path) in &symbol_rows {
+            for (_, _, _, _, _, _, _, file_path, _, _) in &symbol_rows {
                 meta_separated.push_bind(file_path);
             }
             meta_separated.push_unseparated(")");
@@ -495,46 +622,41 @@ impl Db {
         // The index is only trusted when the file on disk still has the hash
         // it was parsed at; a stale index must not report fresh. Hash each
         // file once per query.
-        let mut hashes: HashMap<(String, String), Option<String>> = HashMap::new();
-        let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
-        for (memory_id, kind, anchor_hash, body_hash, signature_hash, removed_at, root, file) in
-            symbol_rows
+        let mut hashes: FileHashes = HashMap::new();
+        let mut roots: RootCache = HashMap::new();
+        for (
+            memory_id,
+            kind,
+            anchor_hash,
+            body_hash,
+            signature_hash,
+            removed_at,
+            root,
+            file,
+            qualified_name,
+            symbol_kind,
+        ) in symbol_rows
         {
             let Some(kind) = AnchorKind::parse(&kind) else {
                 continue;
             };
             symbol_files.insert((memory_id, root.clone(), file.clone()));
-            let verdict = evaluate_staleness(
-                &AnchorSnapshot {
+            let state = symbol_state(
+                &SymbolCheck {
                     kind,
-                    hash: anchor_hash,
-                },
-                Some(&SymbolSnapshot {
-                    body_hash,
-                    signature_hash,
-                    content_hash: String::new(),
-                    file_exists: removed_at.is_none(),
+                    anchor_hash: &anchor_hash,
+                    body_hash: &body_hash,
+                    signature_hash: &signature_hash,
                     removed: removed_at.is_some(),
-                }),
-                &Policy { anchor_kind: kind },
+                    root: &root,
+                    file: &file,
+                    qualified_name: &qualified_name,
+                    symbol_kind: &symbol_kind,
+                },
+                &indexed,
+                &mut hashes,
+                &mut roots,
             );
-            let mut state = match verdict {
-                crate::anchor::StalenessVerdict::Fresh => AnchorState::Fresh,
-                crate::anchor::StalenessVerdict::Stale(_) => AnchorState::Stale,
-                crate::anchor::StalenessVerdict::Orphaned(_) => AnchorState::Orphaned,
-            };
-            if state == AnchorState::Fresh && !root.is_empty() {
-                let disk = file_hash(&root, &file, &mut hashes, &mut roots);
-                state = match disk {
-                    // A deleted file is orphaned, not merely stale.
-                    None => AnchorState::Orphaned,
-                    Some(hash) if indexed.get(&(root, file)) != Some(&hash) => AnchorState::Stale,
-                    Some(_) => AnchorState::Fresh,
-                };
-            } else if state == AnchorState::Fresh {
-                // An unknown root belongs to no repository: never fresh.
-                state = AnchorState::Stale;
-            }
             symbol_states
                 .entry(memory_id)
                 .and_modify(|current| *current = current.worst(state))
@@ -629,6 +751,11 @@ impl Db {
             .into_iter()
             .filter(|root: &String| Path::new(root).is_dir())
             .collect();
+            if roots.is_empty() {
+                return Err(crate::error::CoreError::Validation(
+                    "none of the anchored repositories exist any more".to_string(),
+                ));
+            }
             Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots).await?;
         }
         tx.commit().await?;

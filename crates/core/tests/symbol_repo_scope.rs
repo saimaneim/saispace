@@ -152,3 +152,21 @@ async fn reanchor_leaves_an_unavailable_repository_alone() {
         "an unavailable repository keeps its snapshot"
     );
 }
+
+#[tokio::test]
+async fn reanchor_errors_when_no_anchored_repository_is_reachable() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn shared() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "gone", "shared in a deleted checkout.").await;
+    anchor(&db, &repo, id, "src/lib.rs", "shared", AnchorKind::Body).await;
+
+    std::fs::remove_dir_all(repo.path()).expect("remove checkout");
+    assert!(
+        db.reanchor_memory(id).await.is_err(),
+        "a refresh that reached no repository must not report success"
+    );
+}

@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-7";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-8";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -81,7 +81,7 @@ impl Lang {
             }
             Self::Python => "[(function_definition) (class_definition)] @symbol",
             Self::TypeScript | Self::Tsx => {
-                "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration) (abstract_class_declaration)] @symbol"
+                "[(function_declaration) (generator_function_declaration) (method_definition) (abstract_method_signature) (class_declaration) (abstract_class_declaration)] @symbol"
             }
             Self::JavaScript => {
                 "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration)] @symbol"
@@ -250,7 +250,8 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
         (
             Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go,
             "method_definition" | "method_declaration",
-        ) => Some("method"),
+        )
+        | (Lang::TypeScript | Lang::Tsx, "abstract_method_signature") => Some("method"),
         (Lang::Go, "type_spec") => {
             let ty = node.child_by_field_name("type")?;
             (ty.kind() == "struct_type").then_some("struct")
@@ -307,8 +308,17 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
     false
 }
 
-/// A JavaScript or TypeScript statement may end with or without `;`.
+/// A JavaScript or TypeScript statement may end with or without `;`, and Go
+/// separates the statements of one list the same way: `g(); h()` and a newline
+/// between the calls build the same program.
 fn is_optional_terminator(node: Node<'_>) -> bool {
+    if node.kind() == ";"
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "statement_list")
+    {
+        return true;
+    }
     let Some(parent) = node.parent().filter(|_| node.kind() == ";") else {
         return false;
     };
@@ -364,6 +374,27 @@ fn collect_tokens(
     if node.kind().contains("comment") {
         return;
     }
+    // Rust and Python hide the literal text around an escape sequence behind
+    // zero-width tokens, so visiting only the children keeps `"a\n"` and
+    // `"b\n"` alike. The raw span is the literal itself.
+    if node.kind() == "string_content" {
+        let range = node.byte_range();
+        let visible_end = range.end.min(end_byte);
+        if range.start < visible_end {
+            out.push(Token::new(
+                format!("{}@{depth}", node.kind()),
+                source[range.start..visible_end].to_string(),
+            ));
+        }
+        return;
+    }
+    // Python hides a format specifier's text the same way: `{x:03}` and
+    // `{x:04}` share a `:` child. Keep the literal spans and normalize any
+    // expression the specifier embeds.
+    if node.kind() == "format_specifier" {
+        collect_format_specifier(node, source, end_byte, depth, out);
+        return;
+    }
     if node.child_count() == 0 {
         let range = node.byte_range();
         if range.start < end_byte {
@@ -404,6 +435,40 @@ fn collect_tokens(
         if structural {
             out.push(Token::new("node_end", node.kind()));
         }
+    }
+}
+
+/// Keeps a Python format specifier's literal text (`:03`, `>8`) as a token and
+/// normalizes the expressions it may embed, as in `f"{x:{width}}"`.
+fn collect_format_specifier(
+    node: Node<'_>,
+    source: &str,
+    end_byte: usize,
+    depth: usize,
+    out: &mut Vec<Token>,
+) {
+    let mut literal_start = node.start_byte();
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if !child.is_named() {
+            continue;
+        }
+        let start = child.start_byte().min(end_byte);
+        if start > literal_start {
+            out.push(Token::new(
+                format!("format_literal@{depth}"),
+                source[literal_start..start].to_string(),
+            ));
+        }
+        collect_tokens(child, source, end_byte, depth + 1, out);
+        literal_start = child.end_byte().max(literal_start);
+    }
+    let end = node.end_byte().min(end_byte);
+    if end > literal_start {
+        out.push(Token::new(
+            format!("format_literal@{depth}"),
+            source[literal_start..end].to_string(),
+        ));
     }
 }
 
@@ -633,6 +698,14 @@ mod tools {
                 names(parse("abstract class A { run() {} }")),
                 ["A", "A::run"]
             );
+            let abstract_run = parse("abstract class A { abstract run(): void; }");
+            assert!(
+                abstract_run
+                    .iter()
+                    .any(|s| s.kind == "method" && s.qualified_name == "A::run"),
+                "{:?}",
+                names(abstract_run)
+            );
 
             let run = |source| {
                 let symbols = parse(source);
@@ -691,9 +764,35 @@ mod tools {
                 Lang::JavaScript
             )
         );
+        assert_eq!(
+            body("package p\nfunc f() { g(); h() }\n", Lang::Go),
+            body("package p\nfunc f() {\n\tg()\n\th()\n}\n", Lang::Go)
+        );
+        assert_ne!(
+            body("package p\nfunc f() { g() }\n", Lang::Go),
+            body("package p\nfunc f() { g(); ; }\n", Lang::Go),
+            "an empty statement is not a separator"
+        );
         assert_ne!(
             body("fn f() -> i32 { g() }", Lang::Rust),
             body("fn f() -> i32 { g(); }", Lang::Rust)
+        );
+    }
+
+    #[test]
+    fn literal_text_hidden_behind_zero_width_tokens_is_semantic() {
+        let body = |source: &str, lang| parse_file("a", source, lang).unwrap()[0].body_hash.clone();
+        assert_ne!(
+            body("def f():\n    return \"a\\n\"\n", Lang::Python),
+            body("def f():\n    return \"b\\n\"\n", Lang::Python)
+        );
+        assert_ne!(
+            body("def f():\n    return f\"{x:03}\"\n", Lang::Python),
+            body("def f():\n    return f\"{x:04}\"\n", Lang::Python)
+        );
+        assert_ne!(
+            body("fn f() -> &'static str { \"a\\n\" }", Lang::Rust),
+            body("fn f() -> &'static str { \"b\\n\" }", Lang::Rust)
         );
     }
 

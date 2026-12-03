@@ -136,18 +136,34 @@ fn normalized_gone_file(root: &std::path::Path, file: &str) -> CliResult<String>
     } else {
         std::env::current_dir()?.join(path)
     };
-    let Some(name) = absolute.file_name() else {
+    let Some(_) = absolute.file_name() else {
         return Err(CliError::Usage(format!(
             "{file} is outside {}",
             root.display()
         )));
     };
-    let parent = absolute
-        .parent()
-        .unwrap_or(&absolute)
+    // Moving the file may have removed its directory too: resolve the deepest
+    // ancestor that still exists and append the rest of the path untouched.
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut existing: &std::path::Path = &absolute;
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            return Err(CliError::Usage(format!(
+                "{file} is outside {}",
+                root.display()
+            )));
+        };
+        missing.push(name.to_os_string());
+        existing = existing
+            .parent()
+            .ok_or_else(|| CliError::Usage(format!("{file} is outside {}", root.display())))?;
+    }
+    let mut candidate = existing
         .canonicalize()
         .map_err(|_| CliError::Usage(format!("{file} does not exist in {}", root.display())))?;
-    let candidate = parent.join(name);
+    for part in missing.iter().rev() {
+        candidate.push(part);
+    }
     let relative = candidate
         .strip_prefix(&root)
         .map_err(|_| CliError::Usage(format!("{file} is outside {}", root.display())))?;

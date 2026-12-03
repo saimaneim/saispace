@@ -149,6 +149,10 @@ async fn a_changed_migration_file_fails_hard() {
         matches!(&err, CoreError::Schema(message) if message.contains("checksum mismatch")),
         "unexpected error: {err}"
     );
+    assert!(
+        err.to_string().contains("Restore the original migration"),
+        "the error must not suggest editing an applied migration: {err}"
+    );
 }
 
 #[tokio::test]
