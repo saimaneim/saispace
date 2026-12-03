@@ -32,8 +32,14 @@ async fn two_repos_with_the_same_path_and_symbol_stay_separate() {
     .expect("roots");
     assert_eq!(roots.len(), 2, "each repository keeps its own symbol");
     assert_ne!(roots[0], roots[1]);
-    assert_eq!(db.last_symbol_commit(&root(&one)).await.expect("one"), Some(one.head()));
-    assert_eq!(db.last_symbol_commit(&root(&two)).await.expect("two"), Some(two.head()));
+    assert_eq!(
+        db.last_symbol_commit(&root(&one)).await.expect("one"),
+        Some(one.head())
+    );
+    assert_eq!(
+        db.last_symbol_commit(&root(&two)).await.expect("two"),
+        Some(two.head())
+    );
 
     let first = memory(&db, "first", "shared starts one.").await;
     anchor(&db, &one, first, "src/lib.rs", "shared", AnchorKind::Body).await;

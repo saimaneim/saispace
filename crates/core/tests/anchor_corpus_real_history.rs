@@ -109,7 +109,11 @@ async fn anchor_corpus_real_history() {
             })
             .await
             .expect("memory");
-        let Some(symbol_id) = db.symbol_id(&repo_root, file, qualified).await.expect("symbol") else {
+        let Some(symbol_id) = db
+            .symbol_id(&repo_root, file, qualified)
+            .await
+            .expect("symbol")
+        else {
             continue;
         };
         db.add_symbol_anchor(memory.id, symbol_id, AnchorKind::Body)

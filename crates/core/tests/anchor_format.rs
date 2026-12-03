@@ -13,7 +13,15 @@ async fn anchor_reformat_is_fresh() {
     index(&db, &repo, true).await;
     let body_memory = memory(&db, "bar body", "bar doubles y.").await;
     let signature_memory = memory(&db, "bar signature", "bar takes nothing.").await;
-    anchor(&db, &repo, body_memory, "src/lib.rs", "bar", AnchorKind::Body).await;
+    anchor(
+        &db,
+        &repo,
+        body_memory,
+        "src/lib.rs",
+        "bar",
+        AnchorKind::Body,
+    )
+    .await;
     anchor(
         &db,
         &repo,

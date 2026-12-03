@@ -260,13 +260,7 @@ fn anchor_add_replace_swaps_a_moved_symbol() {
         .expect("runtime")
         .block_on(latest_memory(&sb.db()));
     assert_ok(&sb.sai(&[
-        "anchor",
-        "add",
-        &memory,
-        "--symbol",
-        "foo",
-        "--file",
-        "src/a.rs",
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src/a.rs",
     ]));
 
     fs::remove_file(sb.repo().join("src/a.rs")).expect("remove");
@@ -298,6 +292,9 @@ fn anchor_add_replace_swaps_a_moved_symbol() {
     assert_ok(&explain);
     let text = stdout(&explain);
     assert!(text.contains("src/b.rs"), "{text}");
-    assert!(!text.contains("src/a.rs"), "the old anchor is gone:\n{text}");
+    assert!(
+        !text.contains("src/a.rs"),
+        "the old anchor is gone:\n{text}"
+    );
     assert!(text.contains("fresh"), "{text}");
 }

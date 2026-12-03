@@ -235,7 +235,9 @@ async fn save_memory(db: &Db, title: &str) -> uuid::Uuid {
 async fn repo_scope_migration_keeps_symbol_ids_and_anchors() {
     let db = Db::connect_in_memory().await.expect("db");
     let previous = migrations::versions()[migrations::versions().len() - 2];
-    db.migrate_to(Some(previous)).await.expect("previous schema");
+    db.migrate_to(Some(previous))
+        .await
+        .expect("previous schema");
 
     let known = save_memory(&db, "known").await;
     let first = save_memory(&db, "first root").await;
@@ -299,14 +301,16 @@ async fn repo_scope_migration_keeps_symbol_ids_and_anchors() {
     .fetch_one(db.pool())
     .await
     .expect("kept symbol");
-    assert_eq!((id, repo_root.as_str(), body.as_str()), (7, "/repo", "body"));
+    assert_eq!(
+        (id, repo_root.as_str(), body.as_str()),
+        (7, "/repo", "body")
+    );
 
-    let unknown: String = sqlx::query_scalar(
-        "SELECT repo_root FROM symbols WHERE file_path = 'src/ambiguous.rs'",
-    )
-    .fetch_one(db.pool())
-    .await
-    .expect("ambiguous symbol");
+    let unknown: String =
+        sqlx::query_scalar("SELECT repo_root FROM symbols WHERE file_path = 'src/ambiguous.rs'")
+            .fetch_one(db.pool())
+            .await
+            .expect("ambiguous symbol");
     assert_eq!(unknown, "", "two roots leave the symbol unknown");
 
     let (anchor_id, symbol_id): (i64, i64) =
@@ -317,11 +321,12 @@ async fn repo_scope_migration_keeps_symbol_ids_and_anchors() {
             .expect("kept anchor");
     assert_eq!((anchor_id, symbol_id), (9, 7));
 
-    let meta_root: String =
-        sqlx::query_scalar("SELECT repo_root FROM symbol_parse_meta WHERE file_path = 'src/lib.rs'")
-            .fetch_one(db.pool())
-            .await
-            .expect("meta");
+    let meta_root: String = sqlx::query_scalar(
+        "SELECT repo_root FROM symbol_parse_meta WHERE file_path = 'src/lib.rs'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("meta");
     assert_eq!(meta_root, "/repo");
 }
 
@@ -374,7 +379,10 @@ async fn crlf_migration_checksums_are_accepted_but_nothing_else_is() {
         .execute(db.pool())
         .await
         .expect("tamper legacy");
-    let err = db.migrate().await.expect_err("a different legacy checksum is rejected");
+    let err = db
+        .migrate()
+        .await
+        .expect_err("a different legacy checksum is rejected");
     assert!(
         matches!(&err, CoreError::Schema(message) if message.contains("legacy checksum mismatch")),
         "unexpected error: {err}"

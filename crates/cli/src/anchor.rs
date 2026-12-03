@@ -74,66 +74,7 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
         }
         super::AnchorCommand::Add(args) => {
             let db = runtime.block_on(Db::open(&db_path))?;
-            let memory_id = runtime.block_on(db.resolve_memory_id(&args.memory_id))?;
-            let kind = AnchorKind::parse(&args.kind)
-                .ok_or_else(|| CliError::Usage(format!("unknown anchor kind '{}'", args.kind)))?;
-            if args.replace_file.is_some() && args.replace.is_none() {
-                return Err(CliError::Usage(
-                    "--replace-file needs --replace <old symbol>".to_string(),
-                ));
-            }
-            if args.replace.is_some() && kind == AnchorKind::File {
-                return Err(CliError::Usage(
-                    "--replace only applies to body and signature anchors".to_string(),
-                ));
-            }
-            let file = normalized_file(&root, &args.file)?;
-            let _ = runtime.block_on(index_repo(&db, &root, false))?;
-            if kind == AnchorKind::File {
-                runtime.block_on(db.add_file_anchor(memory_id, &root, &file))?;
-            } else {
-                let repo = root.canonicalize().unwrap_or_else(|_| root.clone());
-                let repo_root = repo.to_string_lossy().to_string();
-                let Some(symbol_id) =
-                    runtime.block_on(db.symbol_id(&repo_root, &file, &args.symbol))?
-                else {
-                    return Err(CliError::Usage(format!(
-                        "symbol '{}' not found in {}; run `sai anchor index` first",
-                        args.symbol, file
-                    )));
-                };
-                if let Some(old_symbol) = args.replace.as_deref() {
-                    let old_file = match args.replace_file.as_deref() {
-                        Some(path) => normalized_file(&root, path)
-                            .or_else(|_| normalized_gone_file(&root, path))?,
-                        None => file.clone(),
-                    };
-                    let Some(old_id) =
-                        runtime.block_on(db.symbol_id_any(&repo_root, &old_file, old_symbol))?
-                    else {
-                        return Err(CliError::Usage(format!(
-                            "old symbol '{old_symbol}' not found in {old_file}"
-                        )));
-                    };
-                    runtime.block_on(db.replace_symbol_anchor(memory_id, old_id, symbol_id, kind))?;
-                    out!(
-                        "replaced {} on {} with {} in {} ({})",
-                        short_id(memory_id),
-                        old_symbol,
-                        args.symbol,
-                        file,
-                        kind.as_str()
-                    );
-                    return Ok(ExitCode::SUCCESS);
-                }
-                runtime.block_on(db.add_symbol_anchor(memory_id, symbol_id, kind))?;
-            }
-            out!(
-                "anchored {} to {} ({})",
-                short_id(memory_id),
-                args.symbol,
-                kind.as_str()
-            );
+            runtime.block_on(add(&db, &root, args))?;
         }
         super::AnchorCommand::Refresh(args) => {
             let db = runtime.block_on(Db::open(&db_path))?;
@@ -186,13 +127,13 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
 fn normalized_gone_file(root: &std::path::Path, file: &str) -> CliResult<String> {
     let path = std::path::Path::new(file);
     if path.is_absolute() {
-        let root = root.canonicalize().map_err(|_| {
-            CliError::Usage(format!("{} does not exist", root.display()))
-        })?;
+        let root = root
+            .canonicalize()
+            .map_err(|_| CliError::Usage(format!("{} does not exist", root.display())))?;
         let parent = path.parent().unwrap_or(path);
-        let parent = parent.canonicalize().map_err(|_| {
-            CliError::Usage(format!("{file} does not exist in {}", root.display()))
-        })?;
+        let parent = parent
+            .canonicalize()
+            .map_err(|_| CliError::Usage(format!("{file} does not exist in {}", root.display())))?;
         let candidate = parent.join(path.file_name().unwrap_or_default());
         return saispace_core::db::memory_anchors::relative_posix(&root, &candidate)
             .ok_or_else(|| CliError::Usage(format!("{file} is outside {}", root.display())));
@@ -211,9 +152,74 @@ fn normalized_gone_file(root: &std::path::Path, file: &str) -> CliResult<String>
         }
     }
     if parts.is_empty() {
-        return Err(CliError::Usage(format!("{file} is outside {}", root.display())));
+        return Err(CliError::Usage(format!(
+            "{file} is outside {}",
+            root.display()
+        )));
     }
     Ok(parts.join("/"))
+}
+
+async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
+    let memory_id = db.resolve_memory_id(&args.memory_id).await?;
+    let kind = AnchorKind::parse(&args.kind)
+        .ok_or_else(|| CliError::Usage(format!("unknown anchor kind '{}'", args.kind)))?;
+    if args.replace_file.is_some() && args.replace.is_none() {
+        return Err(CliError::Usage(
+            "--replace-file needs --replace <old symbol>".to_string(),
+        ));
+    }
+    if args.replace.is_some() && kind == AnchorKind::File {
+        return Err(CliError::Usage(
+            "--replace only applies to body and signature anchors".to_string(),
+        ));
+    }
+    let file = normalized_file(root, &args.file)?;
+    let _ = index_repo(db, root, false).await?;
+    if kind == AnchorKind::File {
+        db.add_file_anchor(memory_id, root, &file).await?;
+    } else {
+        let repo = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let repo_root = repo.to_string_lossy().to_string();
+        let Some(symbol_id) = db.symbol_id(&repo_root, &file, &args.symbol).await? else {
+            return Err(CliError::Usage(format!(
+                "symbol '{}' not found in {}; run `sai anchor index` first",
+                args.symbol, file
+            )));
+        };
+        if let Some(old_symbol) = args.replace.as_deref() {
+            let old_file = match args.replace_file.as_deref() {
+                Some(path) => {
+                    normalized_file(root, path).or_else(|_| normalized_gone_file(root, path))?
+                }
+                None => file.clone(),
+            };
+            let Some(old_id) = db.symbol_id_any(&repo_root, &old_file, old_symbol).await? else {
+                return Err(CliError::Usage(format!(
+                    "old symbol '{old_symbol}' not found in {old_file}"
+                )));
+            };
+            db.replace_symbol_anchor(memory_id, old_id, symbol_id, kind)
+                .await?;
+            out!(
+                "replaced {} on {} with {} in {} ({})",
+                short_id(memory_id),
+                old_symbol,
+                args.symbol,
+                file,
+                kind.as_str()
+            );
+            return Ok(());
+        }
+        db.add_symbol_anchor(memory_id, symbol_id, kind).await?;
+    }
+    out!(
+        "anchored {} to {} ({})",
+        short_id(memory_id),
+        args.symbol,
+        kind.as_str()
+    );
+    Ok(())
 }
 
 fn normalized_file(root: &std::path::Path, file: &str) -> CliResult<String> {
