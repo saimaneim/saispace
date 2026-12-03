@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-5";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-6";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -248,9 +248,11 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
                 | "set"
         )
     });
-    let follows_item = node
-        .prev_sibling()
-        .is_some_and(|previous| !matches!(previous.kind(), "[" | ","));
+    let mut previous = node.prev_sibling();
+    while previous.is_some_and(|sibling| sibling.kind().contains("comment")) {
+        previous = previous.and_then(|sibling| sibling.prev_sibling());
+    }
+    let follows_item = previous.is_some_and(|sibling| !matches!(sibling.kind(), "[" | ","));
     if node.kind() != "," || !in_list || !follows_item {
         return false;
     }
@@ -262,6 +264,30 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
         next = sibling.next_sibling();
     }
     false
+}
+
+/// A JavaScript or TypeScript statement may end with or without `;`.
+fn is_optional_terminator(node: Node<'_>) -> bool {
+    let Some(parent) = node.parent().filter(|_| node.kind() == ";") else {
+        return false;
+    };
+    let ends_statement = matches!(
+        parent.kind(),
+        "expression_statement"
+            | "return_statement"
+            | "throw_statement"
+            | "break_statement"
+            | "continue_statement"
+            | "do_statement"
+            | "debugger_statement"
+            | "lexical_declaration"
+            | "variable_declaration"
+    );
+    let mut root = parent;
+    while let Some(above) = root.parent() {
+        root = above;
+    }
+    ends_statement && root.kind() == "program"
 }
 
 fn leading_attributes(node: Node<'_>) -> Vec<Node<'_>> {
@@ -286,7 +312,10 @@ fn collect_tokens(
     depth: usize,
     out: &mut Vec<Token>,
 ) {
-    if node.start_byte() >= end_byte || is_optional_trailing_comma(node) {
+    if node.start_byte() >= end_byte
+        || is_optional_trailing_comma(node)
+        || is_optional_terminator(node)
+    {
         return;
     }
     if node.child_count() == 0 {
@@ -566,6 +595,21 @@ mod tools {
         assert_ne!(
             body("function f() { g([]); }", Lang::JavaScript),
             body("function f() { g([,]); }", Lang::JavaScript)
+        );
+        assert_ne!(
+            body("function f() { g([]); }", Lang::JavaScript),
+            body("function f() { g([/* note */,]); }", Lang::JavaScript)
+        );
+        assert_eq!(
+            body("function f() { const a = 1\n return a }", Lang::JavaScript),
+            body(
+                "function f() { const a = 1;\n return a; }",
+                Lang::JavaScript
+            )
+        );
+        assert_ne!(
+            body("fn f() -> i32 { g() }", Lang::Rust),
+            body("fn f() -> i32 { g(); }", Lang::Rust)
         );
     }
 

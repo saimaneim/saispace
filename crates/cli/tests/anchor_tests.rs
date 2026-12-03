@@ -54,7 +54,7 @@ impl Sandbox {
 
     fn commit(&self, message: &str) {
         self.git(&["add", "-A"]);
-        self.git(&["commit", "-qm", message]);
+        self.git(&["-c", "commit.gpgSign=false", "commit", "-qm", message]);
     }
 
     fn sai(&self, args: &[&str]) -> Output {
