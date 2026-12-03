@@ -17,7 +17,15 @@ async fn anchor_body_vs_signature_policy() {
     index(&db, &repo, true).await;
     let body_memory = memory(&db, "qux body", "qux adds one.").await;
     let signature_memory = memory(&db, "qux signature", "qux takes i32.").await;
-    anchor(&db, &repo, body_memory, "src/lib.rs", "qux", AnchorKind::Body).await;
+    anchor(
+        &db,
+        &repo,
+        body_memory,
+        "src/lib.rs",
+        "qux",
+        AnchorKind::Body,
+    )
+    .await;
     anchor(
         &db,
         &repo,

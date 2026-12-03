@@ -1243,7 +1243,8 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
             return Ok(());
         }
         return Err(CliError::Usage(
-            "the anchored symbols have no repository; re-anchor them from their checkout".to_string(),
+            "the anchored symbols have no repository; re-anchor them from their checkout"
+                .to_string(),
         ));
     }
     let current = saispace_core::db::memory_anchors::repo_root(&std::env::current_dir()?);

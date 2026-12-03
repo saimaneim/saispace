@@ -21,6 +21,17 @@ const MAX_EVALUATED: usize = 64;
 /// moved": the exact list stops being useful.
 const MAX_CHANGED_PATHS: usize = 4_000;
 
+type SymbolStateRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+);
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct Anchor {
     memory_id: Uuid,
@@ -373,6 +384,45 @@ impl Db {
             }
         }
 
+        let symbol_states = self.symbol_anchor_states(memory_ids).await?;
+
+        let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
+        for anchor in rows {
+            let exists = Path::new(&anchor.repo_root)
+                .join(&anchor.file_path)
+                .exists();
+            let state = if !exists {
+                AnchorState::Orphaned
+            } else if changed
+                .get(&(anchor.repo_root.clone(), anchor.head.clone()))
+                .is_some_and(|paths| paths.contains(&anchor.file_path))
+            {
+                AnchorState::Stale
+            } else {
+                AnchorState::Fresh
+            };
+            states
+                .entry(anchor.memory_id)
+                .and_modify(|current| *current = current.worst(state))
+                .or_insert(state);
+        }
+        // A symbol verdict may not hide a file anchor of another file: merge
+        // both instead of replacing.
+        for (memory_id, state) in symbol_states {
+            states
+                .entry(memory_id)
+                .and_modify(|current| *current = current.worst(state))
+                .or_insert(state);
+        }
+        Ok(states)
+    }
+
+    /// Symbol verdicts for the search path. The index is only trusted when
+    /// the file on disk still has the hash it was parsed at.
+    async fn symbol_anchor_states(
+        &self,
+        memory_ids: &[Uuid],
+    ) -> CoreResult<HashMap<Uuid, AnchorState>> {
         let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
         let mut symbol_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT a.memory_id, a.anchor_kind, a.anchor_hash, s.body_hash,
@@ -385,16 +435,8 @@ impl Db {
             symbol_separated.push_bind(*id);
         }
         symbol_separated.push_unseparated(")");
-        let symbol_rows: Vec<(
-            Uuid,
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-            String,
-            String,
-        )> = symbol_query.build_query_as().fetch_all(&self.pool).await?;
+        let symbol_rows: Vec<SymbolStateRow> =
+            symbol_query.build_query_as().fetch_all(&self.pool).await?;
 
         let mut indexed: HashMap<(String, String), String> = HashMap::new();
         if !symbol_rows.is_empty() {
@@ -446,7 +488,8 @@ impl Db {
             };
             if state == AnchorState::Fresh && !root.is_empty() {
                 let disk = file_hash(&root, &file, &mut hashes);
-                let trusted = disk.is_some() && disk.as_deref() == indexed.get(&(root, file)).map(String::as_str);
+                let trusted = disk.is_some()
+                    && disk.as_deref() == indexed.get(&(root, file)).map(String::as_str);
                 if !trusted {
                     state = AnchorState::Stale;
                 }
@@ -460,35 +503,7 @@ impl Db {
                 .or_insert(state);
         }
 
-        let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
-        for anchor in rows {
-            let exists = Path::new(&anchor.repo_root)
-                .join(&anchor.file_path)
-                .exists();
-            let state = if !exists {
-                AnchorState::Orphaned
-            } else if changed
-                .get(&(anchor.repo_root.clone(), anchor.head.clone()))
-                .is_some_and(|paths| paths.contains(&anchor.file_path))
-            {
-                AnchorState::Stale
-            } else {
-                AnchorState::Fresh
-            };
-            states
-                .entry(anchor.memory_id)
-                .and_modify(|current| *current = current.worst(state))
-                .or_insert(state);
-        }
-        // A symbol verdict may not hide a file anchor of another file: merge
-        // both instead of replacing.
-        for (memory_id, state) in symbol_states {
-            states
-                .entry(memory_id)
-                .and_modify(|current| *current = current.worst(state))
-                .or_insert(state);
-        }
-        Ok(states)
+        Ok(symbol_states)
     }
 
     /// Re-anchors a memory at the current `HEAD`: its files are checked to

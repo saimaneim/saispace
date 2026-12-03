@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
+type LegacyAnchorRow = (Uuid, String, String, String, Option<String>, String, String);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolRow {
     pub id: i64,
@@ -287,15 +289,14 @@ impl Db {
     ) -> CoreResult<usize> {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
-        let existing: Vec<(i64, String, String)> =
-            sqlx::query_as(
-                "SELECT id, qualified_name, kind FROM symbols
+        let existing: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT id, qualified_name, kind FROM symbols
                  WHERE repo_root = ?1 AND file_path = ?2",
-            )
-            .bind(repo_root)
-            .bind(file_path)
-                .fetch_all(&mut *tx)
-                .await?;
+        )
+        .bind(repo_root)
+        .bind(file_path)
+        .fetch_all(&mut *tx)
+        .await?;
         let fresh: BTreeSet<(&str, &str)> = symbols
             .iter()
             .map(|symbol| (symbol.qualified_name.as_str(), symbol.kind.as_str()))
@@ -605,13 +606,12 @@ impl Db {
             }
         };
         let mut tx = self.pool().begin().await?;
-        let deleted = sqlx::query(
-            "DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2",
-        )
-        .bind(memory_id)
-        .bind(old_symbol_id)
-        .execute(&mut *tx)
-        .await?;
+        let deleted =
+            sqlx::query("DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2")
+                .bind(memory_id)
+                .bind(old_symbol_id)
+                .execute(&mut *tx)
+                .await?;
         if deleted.rows_affected() == 0 {
             return Err(CoreError::Validation(format!(
                 "memory {memory_id} has no anchor on the old symbol"
@@ -734,14 +734,13 @@ impl Db {
     ///
     /// Returns an error if the data cannot be read or written.
     pub async fn backfill_file_anchors(&self) -> CoreResult<usize> {
-        let rows: Vec<(Uuid, String, String, String, Option<String>, String, String)> =
-            sqlx::query_as(
-                "SELECT a.memory_id, a.repo_root, a.file_path, a.anchor_commit, a.blob_sha,
+        let rows: Vec<LegacyAnchorRow> = sqlx::query_as(
+            "SELECT a.memory_id, a.repo_root, a.file_path, a.anchor_commit, a.blob_sha,
                         m.title, m.content
                  FROM memory_anchors a JOIN memories m ON m.id = a.memory_id",
-            )
-            .fetch_all(self.pool())
-            .await?;
+        )
+        .fetch_all(self.pool())
+        .await?;
         let mut moved = 0;
         for (memory_id, repo_root, file_path, anchor_commit, blob_sha, title, content) in rows {
             // A symbol parsed now only describes what the memory saw when the

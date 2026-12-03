@@ -5,7 +5,11 @@ use saispace_core::anchor::AnchorKind;
 use support::{Repo, anchor, db, index, memory, status};
 
 fn repo_root(repo: &Repo) -> String {
-    repo.path().canonicalize().expect("canonical").to_string_lossy().to_string()
+    repo.path()
+        .canonicalize()
+        .expect("canonical")
+        .to_string_lossy()
+        .to_string()
 }
 
 #[tokio::test]
@@ -17,7 +21,15 @@ async fn anchor_delete_is_orphaned() {
     let db = db().await;
     index(&db, &repo, true).await;
     let memory_id = memory(&db, "deleted", "The deleted function did nothing.").await;
-    anchor(&db, &repo, memory_id, "src/lib.rs", "deleted", AnchorKind::Body).await;
+    anchor(
+        &db,
+        &repo,
+        memory_id,
+        "src/lib.rs",
+        "deleted",
+        AnchorKind::Body,
+    )
+    .await;
 
     repo.write("src/lib.rs", "fn kept() {}\n");
     repo.commit("delete");
