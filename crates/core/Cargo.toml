@@ -31,6 +31,7 @@ tree-sitter-typescript = { workspace = true }
 tree-sitter-javascript = { workspace = true }
 tree-sitter-go = { workspace = true }
 ignore = { workspace = true }
+unicode-ident = "1"
 
 [lints]
 workspace = true

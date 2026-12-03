@@ -207,3 +207,18 @@ async fn backfill_accepts_a_prose_colon_after_the_name() {
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
 }
+
+#[tokio::test]
+async fn backfill_ignores_a_name_inside_a_unicode_identifier() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn foo() -> u8 { 1 }\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "Return value", "foo\u{203f}bar is unrelated").await;
+    db.add_file_anchor(id, repo.path(), "src/lib.rs")
+        .await
+        .expect("anchor");
+
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
+}

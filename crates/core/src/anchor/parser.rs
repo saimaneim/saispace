@@ -599,6 +599,40 @@ fn collect_format_specifier(
     }
 }
 
+/// TypeScript overloads precede their implementation as siblings; their
+/// declarations decide which calls type-check, so they belong to its
+/// signature without becoming symbols of their own.
+fn collect_typescript_overloads(node: Node<'_>, source: &str, name: &str, out: &mut Vec<Token>) {
+    let anchor = node
+        .parent()
+        .filter(|parent| parent.kind() == "export_statement")
+        .unwrap_or(node);
+    let mut previous = anchor.prev_sibling();
+    while let Some(sibling) = previous {
+        if sibling.kind().contains("comment") {
+            previous = sibling.prev_sibling();
+            continue;
+        }
+        let declaration = if sibling.kind() == "export_statement" {
+            sibling.named_child(0)
+        } else {
+            Some(sibling)
+        };
+        let Some(declaration) = declaration.filter(|node| node.kind() == "function_signature")
+        else {
+            break;
+        };
+        let same_name = declaration
+            .child_by_field_name("name")
+            .is_some_and(|name_node| text(name_node, source) == name);
+        if !same_name {
+            break;
+        }
+        collect_tokens(sibling, source, sibling.end_byte(), 0, out);
+        previous = sibling.prev_sibling();
+    }
+}
+
 fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Option<ParsedSymbol> {
     let kind = symbol_kind(node, lang)?;
     let name = name_of(node, source)?;
@@ -626,6 +660,9 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
             0,
             &mut signature_tokens,
         );
+    }
+    if matches!(lang, Lang::TypeScript | Lang::Tsx) {
+        collect_typescript_overloads(node, source, &name, &mut signature_tokens);
     }
     collect_tokens(
         signature_root,
@@ -961,6 +998,24 @@ mod tools {
         assert_eq!(
             name("class A { [\"run\"]() {} }\n"),
             name("class A { [ \"run\" ]() {} }\n")
+        );
+    }
+
+    #[test]
+    fn typescript_overloads_join_the_implementation() {
+        let signature = |source| {
+            let symbols = parse_file("a.ts", source, Lang::TypeScript).unwrap();
+            let mut found = symbols
+                .iter()
+                .filter(|symbol| symbol.qualified_name == "f")
+                .map(|symbol| symbol.signature_hash.clone());
+            let first = found.next().expect("implementation");
+            assert!(found.next().is_none(), "overloads are not their own rows");
+            first
+        };
+        assert_ne!(
+            signature("function f(x: string): void;\nfunction f(x: unknown) {}\n"),
+            signature("function f(x: number): void;\nfunction f(x: unknown) {}\n")
         );
     }
 
