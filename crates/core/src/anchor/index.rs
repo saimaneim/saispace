@@ -138,7 +138,9 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             continue;
         };
         let blob = blake3::hash(&bytes).to_hex().to_string();
-        let source = String::from_utf8_lossy(&bytes);
+        // Latin-1 maps every byte to its own character, so no edit is lost.
+        let source = String::from_utf8(bytes)
+            .unwrap_or_else(|err| err.as_bytes().iter().map(|&b| char::from(b)).collect());
         if !full && meta.get(&relative) == Some(&(blob.clone(), PARSER_VERSION.to_string())) {
             report.skipped += 1;
             continue;
@@ -207,6 +209,20 @@ mod tests {
         db.migrate().await.expect("migrate");
         let report = index_repo(&db, dir.path(), true).await.expect("index");
         assert_eq!(report.symbols, 2);
+
+        let mut hashes = Vec::new();
+        for byte in [0xe9, 0xe8] {
+            let source = [b"def f():\n    return '".as_slice(), &[byte], b"'\n"].concat();
+            std::fs::write(dir.path().join("old.py"), source).expect("write");
+            index_repo(&db, dir.path(), false).await.expect("index");
+            let hash: String =
+                sqlx::query_scalar("SELECT body_hash FROM symbols WHERE file_path = 'old.py'")
+                    .fetch_one(db.pool())
+                    .await
+                    .expect("hash");
+            hashes.push(hash);
+        }
+        assert_ne!(hashes[0], hashes[1]);
     }
 
     #[tokio::test]
