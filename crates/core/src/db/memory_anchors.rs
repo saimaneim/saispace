@@ -223,9 +223,16 @@ pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
 /// working-tree blob or a committed blob matches.
 pub(crate) fn git_blob_hash(root: &Path, bytes: &[u8]) -> Option<String> {
     // Raw bytes only: a Git filter can map different contents to one blob
-    // (ident, line-ending conversion), and that must not prove the source
-    // unchanged. A legacy blob recorded in another mode simply fails to match.
+    // (ident, line-ending conversion), so this is the only form that can
+    // prove the source bytes unchanged.
     hash_object(root, &["hash-object", "--stdin"], bytes)
+}
+
+/// The blob Git would store for this path, filters applied. Legacy anchors
+/// recorded this mode; a match proves the file is clean, not the bytes equal.
+fn filtered_blob_hash(root: &Path, file: &str, bytes: &[u8]) -> Option<String> {
+    let filtered = format!("--path={file}");
+    hash_object(root, &["hash-object", &filtered, "--stdin"], bytes)
 }
 
 fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
@@ -420,6 +427,36 @@ fn parse_symbols(root: &str, file: &str) -> Option<Vec<(String, String, String, 
             })
             .collect(),
     )
+}
+
+/// The anchors whose file still exists, with the commit and blob to record.
+fn refreshable_anchors(
+    anchors: &[MemoryAnchor],
+) -> crate::error::CoreResult<Vec<(&MemoryAnchor, String, Option<String>)>> {
+    let mut refreshed = Vec::new();
+    for anchor in anchors {
+        let root = Path::new(&anchor.repo_root);
+        if !root.join(&anchor.file_path).is_file() {
+            continue;
+        }
+        let commit = head_commit(root).ok_or_else(|| {
+            crate::error::CoreError::Validation(format!(
+                "{} is not a Git repository with a commit",
+                root.display()
+            ))
+        })?;
+        let blob = git(root, &["rev-parse", &format!("HEAD:{}", anchor.file_path)])
+            .map(|sha| sha.trim().to_string())
+            // An untracked file has no committed blob; hash the working tree
+            // so later edits still compare against content.
+            .or_else(|| {
+                git(root, &["hash-object", "--", &anchor.file_path])
+                    .map(|sha| sha.trim().to_string())
+            })
+            .filter(|sha| !sha.is_empty());
+        refreshed.push((anchor, commit, blob));
+    }
+    Ok(refreshed)
 }
 
 impl Db {
@@ -658,7 +695,10 @@ impl Db {
                     AnchorFile::Unreadable => FileBlob::Unreadable,
                     AnchorFile::Bytes(bytes) => {
                         let root = Path::new(&anchor.repo_root);
-                        FileBlob::Blob(git_blob_hash(root, &bytes))
+                        FileBlob::Blob(
+                            git_blob_hash(root, &bytes)
+                                .or_else(|| filtered_blob_hash(root, &anchor.file_path, &bytes)),
+                        )
                     }
                 }
             });
@@ -825,29 +865,7 @@ impl Db {
                 "none of the anchored symbols exist any more".to_string(),
             ));
         }
-        let mut refreshed = Vec::new();
-        for anchor in &anchors {
-            let root = Path::new(&anchor.repo_root);
-            if !root.join(&anchor.file_path).is_file() {
-                continue;
-            }
-            let commit = head_commit(root).ok_or_else(|| {
-                crate::error::CoreError::Validation(format!(
-                    "{} is not a Git repository with a commit",
-                    root.display()
-                ))
-            })?;
-            let blob = git(root, &["rev-parse", &format!("HEAD:{}", anchor.file_path)])
-                .map(|sha| sha.trim().to_string())
-                // An untracked file has no committed blob; hash the working
-                // tree so later edits still compare against content.
-                .or_else(|| {
-                    git(root, &["hash-object", "--", &anchor.file_path])
-                        .map(|sha| sha.trim().to_string())
-                })
-                .filter(|sha| !sha.is_empty());
-            refreshed.push((anchor, commit, blob));
-        }
+        let refreshed = refreshable_anchors(&anchors)?;
         if refreshed.is_empty() && live_symbols == 0 {
             return Err(crate::error::CoreError::Validation(
                 "none of the anchored files exist any more".to_string(),
@@ -855,11 +873,19 @@ impl Db {
         }
         let now = Utc::now();
         let mut tx = self.pool.begin().await?;
-        if !refreshed.is_empty() {
-            sqlx::query("DELETE FROM memory_anchors WHERE memory_id = ?1")
-                .bind(memory_id)
-                .execute(&mut *tx)
-                .await?;
+        // Delete only the rows this call read, and only now: a file anchor a
+        // concurrent writer adds meanwhile must survive. A missing file is
+        // confirmed here, so its row goes.
+        for anchor in &anchors {
+            sqlx::query(
+                "DELETE FROM memory_anchors
+                 WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3",
+            )
+            .bind(memory_id)
+            .bind(&anchor.repo_root)
+            .bind(&anchor.file_path)
+            .execute(&mut *tx)
+            .await?;
         }
         for (anchor, commit, blob) in &refreshed {
             sqlx::query(

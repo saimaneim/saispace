@@ -132,7 +132,8 @@ pub fn decode_source(path: &str, bytes: &[u8]) -> String {
     }
 }
 
-/// The `# -*- coding: x -*-` / `# coding: x` declaration of the first two lines.
+/// The declared source encoding of the first two lines: PEP 263 `coding:`,
+/// and the Vim `fileencoding=` modeline Python also honors.
 fn python_encoding(bytes: &[u8]) -> Option<String> {
     let head = &bytes[..bytes.len().min(256)];
     let text: String = head.iter().map(|&byte| char::from(byte)).collect();
@@ -141,19 +142,17 @@ fn python_encoding(bytes: &[u8]) -> Option<String> {
         let Some(rest) = line.strip_prefix('#') else {
             continue;
         };
-        let rest = rest.trim_start();
-        let rest = rest.strip_prefix("-*-").unwrap_or(rest).trim_start();
-        let Some((key, value)) = rest.split_once([':', '=']) else {
-            continue;
-        };
-        if key.trim().eq_ignore_ascii_case("coding") {
-            let value = value.trim().trim_end_matches("-*-").trim();
-            let name: String = value
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                .collect();
-            if !name.is_empty() {
-                return Some(name);
+        for marker in ["coding:", "coding=", "fileencoding="] {
+            if let Some((_, value)) = rest.split_once(marker) {
+                let name: String = value
+                    .trim()
+                    .trim_end_matches("-*-")
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    .collect();
+                if !name.is_empty() {
+                    return Some(name);
+                }
             }
         }
     }
@@ -470,23 +469,31 @@ fn collect_tokens(
     // `f"{x=}"` prints `x=` and `f"{ x = }"` prints ` x = `.
     if node.kind() == "interpolation" {
         let mut cursor = node.walk();
-        let debug_end = node
+        let equals = node
             .children(&mut cursor)
             .find(|child| child.kind() == "=")
             .map(|equals| equals.end_byte());
-        if let Some(debug_end) = debug_end {
-            // Everything up to `=` is printed as written.
-            let visible_end = debug_end.min(end_byte);
+        if let Some(equals) = equals {
+            // Debug fields print their source verbatim, spaces included,
+            // up to a conversion, a format specifier or the closing brace.
+            let mut boundary = node.end_byte().saturating_sub(1).min(end_byte);
+            let mut after = node.walk();
+            for child in node.children(&mut after) {
+                if child.start_byte() >= equals && child.kind() != "}" {
+                    boundary = boundary.min(child.start_byte());
+                }
+            }
+            let visible_end = boundary.min(end_byte);
             if node.start_byte() < visible_end {
                 out.push(Token::new(
                     format!("debug_prefix@{depth}"),
                     source[node.start_byte()..visible_end].to_string(),
                 ));
             }
-            // A format specifier after `=` still normalizes its expressions.
-            let mut after = node.walk();
-            for child in node.children(&mut after) {
-                if child.start_byte() >= debug_end {
+            // The rest still normalizes embedded expressions.
+            let mut rest = node.walk();
+            for child in node.children(&mut rest) {
+                if child.start_byte() >= visible_end {
                     collect_tokens(child, source, end_byte, depth + 1, out);
                 }
             }
@@ -613,6 +620,11 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
             if parent.kind() == "impl_item" {
                 if let Some(impl_body) = parent.child_by_field_name("body") {
                     let mut header = Vec::new();
+                    // `#[cfg(unix)]` on the impl decides whether its methods
+                    // exist at all.
+                    for attribute in leading_attributes(parent) {
+                        collect_tokens(attribute, source, attribute.end_byte(), 0, &mut header);
+                    }
                     collect_tokens(parent, source, impl_body.start_byte(), 0, &mut header);
                     header.extend(signature_tokens);
                     signature_tokens = header;
@@ -787,6 +799,31 @@ mod tools {
         )
         .unwrap();
         assert_eq!(joined[0].body_hash, split[0].body_hash);
+    }
+
+    #[test]
+    fn python_coding_cookies_decode_like_python() {
+        let vim = b"# vim:fileencoding=latin-1\nx = '\xc3\xa9'\n";
+        assert_eq!(
+            decode_source("a.py", vim),
+            "# vim:fileencoding=latin-1\nx = '\u{c3}\u{a9}'\n"
+        );
+    }
+
+    #[test]
+    fn rust_impl_attributes_change_every_method_signature() {
+        let run = |source| {
+            parse_file("a.rs", source, Lang::Rust)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.kind == "method")
+                .expect("method")
+                .signature_hash
+        };
+        assert_ne!(
+            run("#[cfg(unix)]\nimpl X { fn run() {} }\n"),
+            run("#[cfg(windows)]\nimpl X { fn run() {} }\n")
+        );
     }
 
     #[test]
@@ -968,6 +1005,10 @@ mod tools {
         assert_ne!(
             body("def f():\n    return f\"{x=}\"\n", Lang::Python),
             body("def f():\n    return f\"{ x = }\"\n", Lang::Python)
+        );
+        assert_ne!(
+            body("def f():\n    return f\"{x=}\"\n", Lang::Python),
+            body("def f():\n    return f\"{x= }\"\n", Lang::Python)
         );
         assert_eq!(
             body("def f():\n    return f\"{x=:{w+1}}\"\n", Lang::Python),

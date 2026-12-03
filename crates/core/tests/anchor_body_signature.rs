@@ -73,7 +73,7 @@ async fn anchor_body_vs_signature_policy() {
             hash: "old-file".to_string(),
         },
         Some(&SymbolSnapshot {
-            body_hash: "new-file".to_string(),
+            body_hash: "old-file".to_string(),
             signature_hash: String::new(),
             content_hash: "new-file".to_string(),
             file_exists: true,

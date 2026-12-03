@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn token_boundaries_do_not_collide_on_nul() {
-        let one = vec![Token::new("a", "b\0c")];
+        let one = vec![Token::new("a", "b\0\0c")];
         let two = vec![Token::new("a", "b"), Token::new("", "c")];
         assert_ne!(body_hash(&one), body_hash(&two));
     }

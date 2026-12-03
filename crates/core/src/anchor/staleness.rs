@@ -108,6 +108,17 @@ pub fn evaluate_staleness(
     let Some(current) = current else {
         return StalenessVerdict::Orphaned(StaleReason::SymbolRemoved);
     };
+    // A file anchor describes the file, not a symbol: a tombstoned symbol
+    // says nothing about the file's content.
+    if policy.anchor_kind == AnchorKind::File {
+        return if !current.file_exists {
+            StalenessVerdict::Orphaned(StaleReason::FileRemoved)
+        } else if current.content_hash != anchor.hash {
+            StalenessVerdict::Stale(StaleReason::FileChanged)
+        } else {
+            StalenessVerdict::Fresh
+        };
+    }
     if current.removed {
         return StalenessVerdict::Orphaned(StaleReason::SymbolRemoved);
     }
@@ -117,12 +128,6 @@ pub fn evaluate_staleness(
         }
         AnchorKind::Signature if current.signature_hash != anchor.hash => {
             StalenessVerdict::Stale(StaleReason::SignatureChanged)
-        }
-        AnchorKind::File if !current.file_exists => {
-            StalenessVerdict::Orphaned(StaleReason::FileRemoved)
-        }
-        AnchorKind::File if current.content_hash != anchor.hash => {
-            StalenessVerdict::Stale(StaleReason::FileChanged)
         }
         _ => StalenessVerdict::Fresh,
     }
