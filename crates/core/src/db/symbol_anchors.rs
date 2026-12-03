@@ -147,8 +147,12 @@ impl IndexTrust {
         if repo_root.is_empty() {
             return Self::Outdated;
         }
-        let Ok(bytes) = std::fs::read(std::path::Path::new(repo_root).join(file_path)) else {
-            return Self::Missing;
+        let bytes = match std::fs::read(std::path::Path::new(repo_root).join(file_path)) {
+            Ok(bytes) => bytes,
+            // Only a missing file is evidence of a removal: a file we may not
+            // read is unverifiable, not orphaned.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Self::Missing,
+            Err(_) => return Self::Outdated,
         };
         let disk = blake3::hash(&bytes).to_hex().to_string();
         if indexed == Some(disk.as_str()) {

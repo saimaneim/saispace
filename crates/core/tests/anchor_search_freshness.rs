@@ -140,6 +140,53 @@ async fn a_deleted_anchored_file_is_orphaned() {
     assert_eq!(rows[0].reason.as_deref(), Some("file_removed"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_anchored_file_is_not_reported_as_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn needle() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "needle", "needle starts at one.").await;
+    anchor(&db, &repo, id, "src/lib.rs", "needle", AnchorKind::Body).await;
+
+    let path = repo.path().join("src/lib.rs");
+    let original = std::fs::metadata(&path).expect("metadata").permissions();
+    let mut locked = original.clone();
+    locked.set_mode(0o000);
+    std::fs::set_permissions(&path, locked).expect("chmod");
+    let rows = support::status(&db, id).await;
+    std::fs::set_permissions(&path, original).expect("restore");
+
+    assert_eq!(rows[0].verdict, "stale", "unreadable is unverifiable");
+    assert_eq!(rows[0].reason.as_deref(), Some("file_changed"));
+}
+
+#[tokio::test]
+async fn a_comment_edit_since_the_index_keeps_a_symbol_fresh() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn needle() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "needle", "needle starts at one.").await;
+    anchor(&db, &repo, id, "src/lib.rs", "needle", AnchorKind::Body).await;
+
+    repo.write("src/lib.rs", "// Note.\npub fn needle() -> u8 { 1 }\n");
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Fresh));
+
+    repo.write("src/lib.rs", "// Note.\npub fn needle() -> u8 { 2 }\n");
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Stale));
+}
+
 #[tokio::test]
 async fn status_reports_an_edit_that_was_not_indexed() {
     let repo = Repo::new();
