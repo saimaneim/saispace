@@ -45,10 +45,12 @@ pub fn normalize(tokens: &[Token]) -> Vec<Token> {
 fn hash_tokens(tokens: &[Token]) -> String {
     let mut hasher = blake3::Hasher::new();
     for token in tokens.iter().filter(|token| !token.ignorable()) {
+        // Length-prefixed fields keep token boundaries unambiguous even when
+        // a token's text contains a NUL byte.
+        hasher.update(&(token.kind.len() as u64).to_le_bytes());
         hasher.update(token.kind.as_bytes());
-        hasher.update(b"\0");
+        hasher.update(&(token.text.len() as u64).to_le_bytes());
         hasher.update(token.text.as_bytes());
-        hasher.update(b"\0");
     }
     hasher.finalize().to_hex().to_string()
 }
@@ -112,6 +114,13 @@ mod tests {
         let one = vec![id("x"), Token::new("integer", "1")];
         let two = vec![id("x"), Token::new("integer", "2")];
         assert_ne!(normalize(&one), normalize(&two));
+        assert_ne!(body_hash(&one), body_hash(&two));
+    }
+
+    #[test]
+    fn token_boundaries_do_not_collide_on_nul() {
+        let one = vec![Token::new("a", "b\0c")];
+        let two = vec![Token::new("a", "b"), Token::new("", "c")];
         assert_ne!(body_hash(&one), body_hash(&two));
     }
 

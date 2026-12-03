@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-10";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-11";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -109,13 +109,55 @@ pub struct ParsedSymbol {
 }
 
 /// Latin-1 maps every byte to its own character, so a source file that is not
-/// UTF-8 still indexes, and search decodes it the same way.
+/// UTF-8 still indexes, and search decodes it the same way. Python files honor
+/// their coding declaration: `é` as one byte and as UTF-8 are different text.
 #[must_use]
-pub fn decode_source(bytes: &[u8]) -> String {
+pub fn decode_source(path: &str, bytes: &[u8]) -> String {
+    let is_python = std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
+    let latin1 = ["latin-1", "latin1", "iso-8859-1"];
+    if is_python
+        && python_encoding(bytes).is_some_and(|encoding| {
+            latin1
+                .iter()
+                .any(|name| encoding.eq_ignore_ascii_case(name))
+        })
+    {
+        return bytes.iter().map(|&byte| char::from(byte)).collect();
+    }
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_string(),
         Err(_) => bytes.iter().map(|&byte| char::from(byte)).collect(),
     }
+}
+
+/// The `# -*- coding: x -*-` / `# coding: x` declaration of the first two lines.
+fn python_encoding(bytes: &[u8]) -> Option<String> {
+    let head = &bytes[..bytes.len().min(256)];
+    let text: String = head.iter().map(|&byte| char::from(byte)).collect();
+    for line in text.lines().take(2) {
+        let line = line.trim_start();
+        let Some(rest) = line.strip_prefix('#') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("-*-").unwrap_or(rest).trim_start();
+        let Some((key, value)) = rest.split_once([':', '=']) else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("coding") {
+            let value = value.trim().trim_end_matches("-*-").trim();
+            let name: String = value
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .collect();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
 }
 
 fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
@@ -137,12 +179,22 @@ fn normalized_text(node: Node<'_>, source: &str) -> String {
 fn name_of(node: Node<'_>, source: &str) -> Option<String> {
     if node.kind() == "type_declaration" {
         let spec = node.named_child(0)?;
-        return spec
-            .child_by_field_name("name")
-            .map(|name| text(name, source).to_string());
+        return spec.child_by_field_name("name").map(|name| {
+            if name.kind() == "computed_property_name" {
+                normalized_text(name, source)
+            } else {
+                text(name, source).to_string()
+            }
+        });
     }
-    node.child_by_field_name("name")
-        .map(|name| text(name, source).to_string())
+    node.child_by_field_name("name").map(|name| {
+        // `[ "run" ]` and `["run"]` name the same method.
+        if name.kind() == "computed_property_name" {
+            normalized_text(name, source)
+        } else {
+            text(name, source).to_string()
+        }
+    })
 }
 
 fn has_method_parent(node: Node<'_>, lang: Lang) -> bool {
@@ -334,7 +386,7 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
     }
     if node
         .parent()
-        .is_some_and(|parent| parent.kind() == "statement_list")
+        .is_some_and(|parent| matches!(parent.kind(), "statement_list" | "field_declaration_list"))
     {
         return true;
     }
@@ -418,15 +470,25 @@ fn collect_tokens(
     // `f"{x=}"` prints `x=` and `f"{ x = }"` prints ` x = `.
     if node.kind() == "interpolation" {
         let mut cursor = node.walk();
-        let debug = node.children(&mut cursor).any(|child| child.kind() == "=");
-        if debug {
-            let range = node.byte_range();
-            let visible_end = range.end.min(end_byte);
-            if range.start < visible_end {
+        let debug_end = node
+            .children(&mut cursor)
+            .find(|child| child.kind() == "=")
+            .map(|equals| equals.end_byte());
+        if let Some(debug_end) = debug_end {
+            // Everything up to `=` is printed as written.
+            let visible_end = debug_end.min(end_byte);
+            if node.start_byte() < visible_end {
                 out.push(Token::new(
-                    format!("debug_interpolation@{depth}"),
-                    source[range.start..visible_end].to_string(),
+                    format!("debug_prefix@{depth}"),
+                    source[node.start_byte()..visible_end].to_string(),
                 ));
+            }
+            // A format specifier after `=` still normalizes its expressions.
+            let mut after = node.walk();
+            for child in node.children(&mut after) {
+                if child.start_byte() >= debug_end {
+                    collect_tokens(child, source, end_byte, depth + 1, out);
+                }
             }
             return;
         }
@@ -593,6 +655,22 @@ impl ParserCache {
     ///
     /// Returns an error if the grammar or query cannot be loaded.
     pub fn parse(&mut self, path: &str, source: &str, lang: Lang) -> CoreResult<Vec<ParsedSymbol>> {
+        self.parse_checked(path, source, lang)
+            .map(|(symbols, _)| symbols)
+    }
+
+    /// Parses and reports whether the tree contains syntax errors: a partial
+    /// tree can omit a symbol without that symbol being gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the grammar or query cannot be loaded.
+    pub fn parse_checked(
+        &mut self,
+        path: &str,
+        source: &str,
+        lang: Lang,
+    ) -> CoreResult<(Vec<ParsedSymbol>, bool)> {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.entries.entry(lang) {
             let language = lang.grammar();
             let mut parser = Parser::new();
@@ -613,6 +691,7 @@ impl ParserCache {
             .ok_or_else(|| CoreError::Validation(format!("tree-sitter cannot parse {path}")))?;
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
+        let broken = tree.root_node().has_error();
         let mut seen = BTreeSet::new();
         let mut symbols = Vec::new();
         while let Some(m) = matches.next() {
@@ -626,7 +705,7 @@ impl ParserCache {
                 }
             }
         }
-        Ok(symbols)
+        Ok((symbols, broken))
     }
 }
 
@@ -637,6 +716,19 @@ impl ParserCache {
 /// Returns an error if the grammar cannot be loaded or the query is invalid.
 pub fn parse_file(path: &str, source: &str, lang: Lang) -> CoreResult<Vec<ParsedSymbol>> {
     ParserCache::default().parse(path, source, lang)
+}
+
+/// Like [`parse_file`], and also reports a tree with syntax errors.
+///
+/// # Errors
+///
+/// Returns an error if the grammar cannot be loaded or the query is invalid.
+pub fn parse_file_checked(
+    path: &str,
+    source: &str,
+    lang: Lang,
+) -> CoreResult<(Vec<ParsedSymbol>, bool)> {
+    ParserCache::default().parse_checked(path, source, lang)
 }
 
 #[cfg(test)]
@@ -774,6 +866,31 @@ mod tools {
     }
 
     #[test]
+    fn computed_method_names_ignore_formatting() {
+        let name = |source| {
+            parse_file("a.js", source, Lang::JavaScript)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.kind == "method")
+                .expect("method")
+                .qualified_name
+        };
+        assert_eq!(
+            name("class A { [\"run\"]() {} }\n"),
+            name("class A { [ \"run\" ]() {} }\n")
+        );
+    }
+
+    #[test]
+    fn a_tree_with_syntax_errors_is_reported() {
+        let (_, broken) =
+            parse_file_checked("a.rs", "fn ok() {}\nfn broken( {", Lang::Rust).unwrap();
+        assert!(broken);
+        let (_, clean) = parse_file_checked("a.rs", "fn ok() {}\n", Lang::Rust).unwrap();
+        assert!(!clean);
+    }
+
+    #[test]
     fn trailing_commas_are_optional_in_every_language() {
         let body = |source: &str, lang| parse_file("a", source, lang).unwrap()[0].body_hash.clone();
         let same = [
@@ -819,6 +936,13 @@ mod tools {
             body("package p\nfunc f() { g(); h() }\n", Lang::Go),
             body("package p\nfunc f() {\n\tg()\n\th()\n}\n", Lang::Go)
         );
+        assert_eq!(
+            body("package p\ntype T struct { X int; Y int }\n", Lang::Go),
+            body(
+                "package p\ntype T struct {\n\tX int\n\tY int\n}\n",
+                Lang::Go
+            )
+        );
         assert_ne!(
             body("package p\nfunc f() { g() }\n", Lang::Go),
             body("package p\nfunc f() { g(); ; }\n", Lang::Go),
@@ -844,6 +968,10 @@ mod tools {
         assert_ne!(
             body("def f():\n    return f\"{x=}\"\n", Lang::Python),
             body("def f():\n    return f\"{ x = }\"\n", Lang::Python)
+        );
+        assert_eq!(
+            body("def f():\n    return f\"{x=:{w+1}}\"\n", Lang::Python),
+            body("def f():\n    return f\"{x=:{w + 1}}\"\n", Lang::Python)
         );
         assert_eq!(
             body("def f():\n    return f\"{x+1}\"\n", Lang::Python),

@@ -214,7 +214,12 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
                 }
                 None => file.clone(),
             };
-            let Some(old_id) = db.symbol_id_any(&repo_root, &old_file, old_symbol).await? else {
+            // A migrated anchor may have no known checkout root.
+            let old_id = match db.symbol_id_any(&repo_root, &old_file, old_symbol).await? {
+                Some(id) => Some(id),
+                None => db.symbol_id_anywhere(&old_file, old_symbol).await?,
+            };
+            let Some(old_id) = old_id else {
                 return Err(CliError::Usage(format!(
                     "old symbol '{old_symbol}' not found in {old_file}"
                 )));

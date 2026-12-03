@@ -4,9 +4,7 @@
 //! in its text) and read lazily: a search only asks `git` about the handful of
 //! commits behind its own top-K candidates, one call per commit.
 
-use crate::anchor::{
-    AnchorKind, AnchorSnapshot, Lang, Policy, SymbolSnapshot, evaluate_staleness, parse_file,
-};
+use crate::anchor::{AnchorKind, AnchorSnapshot, Lang, Policy, SymbolSnapshot, evaluate_staleness};
 use crate::db::Db;
 use crate::error::CoreResult;
 use crate::models::AnchorState;
@@ -223,10 +221,11 @@ pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
 /// `git hash-object` over bytes already read: the raw form and the form Git
 /// would store for this path (line-ending filters applied), so either a
 /// working-tree blob or a committed blob matches.
-pub(crate) fn git_blob_hash(root: &Path, file: &str, bytes: &[u8]) -> Option<String> {
-    let filtered = format!("--path={file}");
-    hash_object(root, &["hash-object", &filtered, "--stdin"], bytes)
-        .or_else(|| hash_object(root, &["hash-object", "--stdin"], bytes))
+pub(crate) fn git_blob_hash(root: &Path, bytes: &[u8]) -> Option<String> {
+    // Raw bytes only: a Git filter can map different contents to one blob
+    // (ident, line-ending conversion), and that must not prove the source
+    // unchanged. A legacy blob recorded in another mode simply fails to match.
+    hash_object(root, &["hash-object", "--stdin"], bytes)
 }
 
 fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
@@ -402,7 +401,12 @@ fn parse_symbols(root: &str, file: &str) -> Option<Vec<(String, String, String, 
     let AnchorFile::Bytes(bytes) = read_anchor_file(root, file) else {
         return None;
     };
-    let symbols = parse_file(file, &crate::anchor::decode_source(&bytes), lang).ok()?;
+    let (symbols, broken) =
+        crate::anchor::parse_file_checked(file, &crate::anchor::decode_source(file, &bytes), lang)
+            .ok()?;
+    if broken {
+        return None;
+    }
     Some(
         symbols
             .into_iter()
@@ -654,7 +658,7 @@ impl Db {
                     AnchorFile::Unreadable => FileBlob::Unreadable,
                     AnchorFile::Bytes(bytes) => {
                         let root = Path::new(&anchor.repo_root);
-                        FileBlob::Blob(git_blob_hash(root, &anchor.file_path, &bytes))
+                        FileBlob::Blob(git_blob_hash(root, &bytes))
                     }
                 }
             });
