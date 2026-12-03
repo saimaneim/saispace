@@ -162,7 +162,10 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             continue;
         };
         let blob = blake3::hash(&bytes).to_hex().to_string();
-        let source = crate::anchor::decode_source(&relative, &bytes);
+        let Some(source) = crate::anchor::decode_source(&relative, &bytes) else {
+            report.skipped += 1;
+            continue;
+        };
         if !full && meta.get(&relative) == Some(&(blob.clone(), PARSER_VERSION.to_string())) {
             report.skipped += 1;
             continue;

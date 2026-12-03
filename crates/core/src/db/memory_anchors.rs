@@ -408,9 +408,8 @@ fn parse_symbols(root: &str, file: &str) -> Option<Vec<(String, String, String, 
     let AnchorFile::Bytes(bytes) = read_anchor_file(root, file) else {
         return None;
     };
-    let (symbols, broken) =
-        crate::anchor::parse_file_checked(file, &crate::anchor::decode_source(file, &bytes), lang)
-            .ok()?;
+    let source = crate::anchor::decode_source(file, &bytes)?;
+    let (symbols, broken) = crate::anchor::parse_file_checked(file, &source, lang).ok()?;
     if broken {
         return None;
     }
@@ -429,37 +428,61 @@ fn parse_symbols(root: &str, file: &str) -> Option<Vec<(String, String, String, 
     )
 }
 
-/// The anchors whose file still exists, with the commit and blob to record.
+/// What a refresh may do with one file anchor.
+enum AnchorCheck {
+    Refresh {
+        commit: String,
+        blob: Option<String>,
+    },
+    /// The path is confirmed absent.
+    Missing,
+    /// Existence could not be checked (permission, I/O): keep the row.
+    Inconclusive,
+}
+
+/// Checks every file anchor against the checkout, keeping the commit and blob
+/// of the ones that can be refreshed.
 fn refreshable_anchors(
     anchors: &[MemoryAnchor],
-) -> crate::error::CoreResult<Vec<(&MemoryAnchor, String, Option<String>)>> {
-    let mut refreshed = Vec::new();
+) -> crate::error::CoreResult<Vec<(&MemoryAnchor, AnchorCheck)>> {
+    let mut checks = Vec::new();
     for anchor in anchors {
         let root = Path::new(&anchor.repo_root);
-        if !root.join(&anchor.file_path).is_file() {
-            continue;
-        }
-        let commit = head_commit(root).ok_or_else(|| {
-            crate::error::CoreError::Validation(format!(
-                "{} is not a Git repository with a commit",
-                root.display()
-            ))
-        })?;
-        let blob = git(root, &["rev-parse", &format!("HEAD:{}", anchor.file_path)])
-            .map(|sha| sha.trim().to_string())
-            // An untracked file has no committed blob; hash the working tree
-            // so later edits still compare against content.
-            .or_else(|| {
-                git(root, &["hash-object", "--", &anchor.file_path])
-                    .map(|sha| sha.trim().to_string())
-            })
-            .filter(|sha| !sha.is_empty());
-        refreshed.push((anchor, commit, blob));
+        let path = root.join(&anchor.file_path);
+        let check = match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                let commit = head_commit(root).ok_or_else(|| {
+                    crate::error::CoreError::Validation(format!(
+                        "{} is not a Git repository with a commit",
+                        root.display()
+                    ))
+                })?;
+                // Resolve the blob from that same commit, not from a later HEAD.
+                let blob = git(
+                    root,
+                    &["rev-parse", &format!("{commit}:{}", anchor.file_path)],
+                )
+                .map(|sha| sha.trim().to_string())
+                // An untracked file has no committed blob; hash the working
+                // tree so later edits still compare against content.
+                .or_else(|| {
+                    git(root, &["hash-object", "--", &anchor.file_path])
+                        .map(|sha| sha.trim().to_string())
+                })
+                .filter(|sha| !sha.is_empty());
+                AnchorCheck::Refresh { commit, blob }
+            }
+            Ok(_) => AnchorCheck::Missing,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorCheck::Missing,
+            Err(_) => AnchorCheck::Inconclusive,
+        };
+        checks.push((anchor, check));
     }
-    Ok(refreshed)
+    Ok(checks)
 }
 
 impl Db {
+    /// Records the files a memory is anchored toimpl Db {
     /// Records the files a memory is anchored to, and the commit it saw.
     /// Replaces the previous anchors of that memory.
     ///
@@ -865,7 +888,14 @@ impl Db {
                 "none of the anchored symbols exist any more".to_string(),
             ));
         }
-        let refreshed = refreshable_anchors(&anchors)?;
+        let checks = refreshable_anchors(&anchors)?;
+        let refreshed: Vec<(&MemoryAnchor, &String, &Option<String>)> = checks
+            .iter()
+            .filter_map(|(anchor, check)| match check {
+                AnchorCheck::Refresh { commit, blob } => Some((*anchor, commit, blob)),
+                AnchorCheck::Missing | AnchorCheck::Inconclusive => None,
+            })
+            .collect();
         if refreshed.is_empty() && live_symbols == 0 {
             return Err(crate::error::CoreError::Validation(
                 "none of the anchored files exist any more".to_string(),
@@ -874,9 +904,12 @@ impl Db {
         let now = Utc::now();
         let mut tx = self.pool.begin().await?;
         // Delete only the rows this call read, and only now: a file anchor a
-        // concurrent writer adds meanwhile must survive. A missing file is
-        // confirmed here, so its row goes.
-        for anchor in &anchors {
+        // concurrent writer adds meanwhile must survive. Inconclusive checks
+        // keep their row.
+        for (anchor, check) in &checks {
+            if matches!(check, AnchorCheck::Inconclusive) {
+                continue;
+            }
             sqlx::query(
                 "DELETE FROM memory_anchors
                  WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3",
@@ -914,15 +947,10 @@ impl Db {
             .into_iter()
             .filter(|root: &String| Path::new(root).is_dir())
             .collect();
-            if roots.is_empty() {
-                return Err(crate::error::CoreError::Validation(
-                    "none of the anchored repositories exist any more".to_string(),
-                ));
-            }
             let updated = Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots).await?;
             if refreshed.is_empty() && updated == 0 {
                 return Err(crate::error::CoreError::Validation(
-                    "none of the anchored files or symbols exist any more".to_string(),
+                    "none of the anchored files or symbols could be refreshed".to_string(),
                 ));
             }
         }
@@ -932,7 +960,9 @@ impl Db {
 
     /// Refreshes only repositories this refresh actually reached: an
     /// unavailable checkout keeps its recorded snapshot instead of receiving
-    /// hashes from an index nobody revalidated. Returns the anchors updated.
+    /// hashes from an index nobody revalidated. An anchor is refreshed only
+    /// when the index describes the file currently on disk. Returns the
+    /// anchors updated.
     async fn refresh_symbol_snapshots(
         tx: &mut sqlx::SqliteConnection,
         memory_id: Uuid,
@@ -941,35 +971,60 @@ impl Db {
         if roots.is_empty() {
             return Ok(0);
         }
+        let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(
+            "SELECT a.id, s.repo_root, s.file_path, s.body_hash, s.signature_hash, a.anchor_kind
+             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             WHERE a.memory_id = ?1 AND s.removed_at IS NULL",
+        )
+        .bind(memory_id)
+        .fetch_all(&mut *tx)
+        .await?;
         let now = Utc::now().to_rfc3339();
-        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "UPDATE symbol_anchors
-             SET anchor_hash = CASE anchor_kind
-                     WHEN 'signature' THEN (SELECT signature_hash FROM symbols WHERE id = symbol_id)
-                     ELSE (SELECT body_hash FROM symbols WHERE id = symbol_id)
-                 END,
-                 staleness_state = 'fresh', stale_reason = NULL, checked_at = ",
-        );
-        query.push_bind(&now);
-        query.push(
-            ", observed_hash = CASE anchor_kind
-                     WHEN 'signature' THEN (SELECT signature_hash FROM symbols WHERE id = symbol_id)
-                     ELSE (SELECT body_hash FROM symbols WHERE id = symbol_id)
-                 END
-             WHERE memory_id = ",
-        );
-        query.push_bind(memory_id);
-        query.push(
-            " AND symbol_id IN (SELECT id FROM symbols
-                                WHERE removed_at IS NULL AND repo_root IN (",
-        );
-        let mut separated = query.separated(", ");
-        for root in roots {
-            separated.push_bind(root);
+        let mut updated = 0usize;
+        for (anchor_id, root, file, body_hash, signature_hash, kind) in rows {
+            if !roots.contains(&root) {
+                continue;
+            }
+            let Some(blob) = current_blob(&root, &file) else {
+                continue;
+            };
+            let indexed: Option<String> = sqlx::query_scalar(
+                "SELECT blob_sha FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ?2",
+            )
+            .bind(&root)
+            .bind(&file)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if indexed.as_deref() != Some(blob.as_str()) {
+                // A skipped or stale parse must not become the new baseline.
+                continue;
+            }
+            let hash = if kind == "signature" {
+                signature_hash
+            } else {
+                body_hash
+            };
+            let written = sqlx::query(
+                "UPDATE symbol_anchors SET anchor_hash = ?1, staleness_state = 'fresh',
+                   stale_reason = NULL, checked_at = ?2, observed_hash = ?1 WHERE id = ?3",
+            )
+            .bind(&hash)
+            .bind(&now)
+            .bind(anchor_id)
+            .execute(&mut *tx)
+            .await?;
+            updated += usize::try_from(written.rows_affected()).unwrap_or(0);
         }
-        separated.push_unseparated("))");
-        let updated = query.build().execute(tx).await?;
-        Ok(usize::try_from(updated.rows_affected()).unwrap_or(0))
+        Ok(updated)
+    }
+}
+
+/// blake3 of a file the index must describe, read the same bounded way search
+/// does. `None` when it cannot be read.
+pub(crate) fn current_blob(root: &str, file: &str) -> Option<String> {
+    match read_anchor_file(root, file) {
+        AnchorFile::Bytes(bytes) => Some(blake3::hash(&bytes).to_hex().to_string()),
+        AnchorFile::Missing | AnchorFile::Unreadable => None,
     }
 }
 

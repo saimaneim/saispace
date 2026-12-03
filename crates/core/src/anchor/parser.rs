@@ -110,34 +110,47 @@ pub struct ParsedSymbol {
 
 /// Latin-1 maps every byte to its own character, so a source file that is not
 /// UTF-8 still indexes, and search decodes it the same way. Python files honor
-/// their coding declaration: `é` as one byte and as UTF-8 are different text.
+/// their coding cookie: `é` as one byte and as UTF-8 are different text. A
+/// declared encoding we cannot decode returns `None`: unverifiable, not fresh.
 #[must_use]
-pub fn decode_source(path: &str, bytes: &[u8]) -> String {
+pub fn decode_source(path: &str, bytes: &[u8]) -> Option<String> {
     let is_python = std::path::Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
-    let latin1 = ["latin-1", "latin1", "iso-8859-1"];
-    if is_python
-        && python_encoding(bytes).is_some_and(|encoding| {
-            latin1
-                .iter()
-                .any(|name| encoding.eq_ignore_ascii_case(name))
-        })
-    {
-        return bytes.iter().map(|&byte| char::from(byte)).collect();
+    if is_python && let Some(encoding) = python_encoding(bytes) {
+        return match encoding.to_ascii_lowercase().as_str() {
+            "latin-1" | "latin1" | "iso-8859-1" => Some(bytes_iter(bytes)),
+            "utf-8" | "utf8" | "ascii" | "us-ascii" => {
+                std::str::from_utf8(bytes).ok().map(str::to_string)
+            }
+            // Python accepts many aliases we do not implement: never guess.
+            _ => None,
+        };
     }
-    match std::str::from_utf8(bytes) {
+    Some(match std::str::from_utf8(bytes) {
         Ok(text) => text.to_string(),
-        Err(_) => bytes.iter().map(|&byte| char::from(byte)).collect(),
-    }
+        Err(_) => bytes_iter(bytes),
+    })
+}
+
+fn bytes_iter(bytes: &[u8]) -> String {
+    bytes.iter().map(|&byte| char::from(byte)).collect()
 }
 
 /// The declared source encoding of the first two lines: PEP 263 `coding:`,
 /// and the Vim `fileencoding=` modeline Python also honors.
 fn python_encoding(bytes: &[u8]) -> Option<String> {
     let head = &bytes[..bytes.len().min(256)];
-    let text: String = head.iter().map(|&byte| char::from(byte)).collect();
-    for line in text.lines().take(2) {
+    let text: String = bytes_iter(head);
+    let first_is_free = text.lines().next().is_none_or(|line| {
+        let line = line.trim();
+        line.is_empty() || line.starts_with('#')
+    });
+    for (index, line) in text.lines().take(2).enumerate() {
+        if index == 1 && !first_is_free {
+            // The cookie is only honored on line two when line one is free.
+            break;
+        }
         let line = line.trim_start();
         let Some(rest) = line.strip_prefix('#') else {
             continue;
@@ -806,7 +819,22 @@ mod tools {
         let vim = b"# vim:fileencoding=latin-1\nx = '\xc3\xa9'\n";
         assert_eq!(
             decode_source("a.py", vim),
-            "# vim:fileencoding=latin-1\nx = '\u{c3}\u{a9}'\n"
+            Some("# vim:fileencoding=latin-1\nx = '\u{c3}\u{a9}'\n".to_string())
+        );
+    }
+
+    #[test]
+    fn a_second_line_cookie_needs_a_free_first_line() {
+        let code_first = "x = 1\n# coding: latin-1\n";
+        assert_eq!(
+            decode_source("a.py", code_first.as_bytes()),
+            Some(code_first.to_string()),
+            "a declaration after code does not apply"
+        );
+        let comment_first = b"#!/usr/bin/env python\n# coding: latin-1\nx = '\xe9'\n";
+        assert_eq!(
+            decode_source("a.py", comment_first),
+            Some("#!/usr/bin/env python\n# coding: latin-1\nx = '\u{e9}'\n".to_string())
         );
     }
 

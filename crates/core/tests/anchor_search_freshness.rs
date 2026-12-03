@@ -87,9 +87,16 @@ async fn an_anchor_with_an_unknown_root_is_never_fresh() {
     .execute(db.pool())
     .await
     .expect("symbol");
-    db.add_symbol_anchor(id, 50, AnchorKind::Body)
-        .await
-        .expect("anchor");
+    // Insert directly: there is no checkout to verify against.
+    sqlx::query(
+        "INSERT INTO symbol_anchors
+         (memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, created_at)
+         VALUES (?1, 50, 'body', 'body', 'fresh', 'now')",
+    )
+    .bind(id)
+    .execute(db.pool())
+    .await
+    .expect("anchor");
 
     let states = db.anchor_states(&[id]).await.expect("states");
     assert_eq!(states.get(&id), Some(&AnchorState::Stale));
