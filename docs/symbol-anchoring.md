@@ -22,6 +22,7 @@ signature and in the body. This is intentional under the current policy.
 | Language | Example | Convention |
 | --- | --- | --- |
 | Rust | `impl::method`, `mod::function` | `::` between the impl/module and the item |
+| Rust trait impl | `<X as Display>::fmt` | `impl Trait for X` keeps the trait in the name, so two impls of the same method do not collide |
 | Python | `Class::method` | `::` between class and method |
 | TypeScript/JavaScript | `Class::method` | `::` between class and method |
 | Go | `Type::Method`, `Function` | receiver type for methods |
@@ -29,7 +30,15 @@ signature and in the body. This is intentional under the current policy.
 A function moved to another file keeps the same name but the old row receives
 `removed_at`; the old anchor becomes `orphaned`. Swap it in one transaction
 with `sai anchor add <memory> --symbol <name> --file <new> --replace <name>
---replace-file <old>`; the optional `--replace-file` defaults to `--file`.
+--replace-file <old>`; the optional `--replace-file` defaults to `--file`. A
+relative `--file` and `--replace-file` resolve from the directory the command
+runs in, so the same paths work from a subdirectory.
+
+`--replace` needs an existing `symbol_anchors` row on the old symbol. A memory
+that backfill left with only a legacy `memory_anchors` row has none: add the
+new symbol anchor with `sai anchor add` (without `--replace`), then run
+`sai memory anchors --refresh` from that checkout. The refresh drops file
+anchors whose file is gone and keeps the new symbol anchor.
 Phase 2's call-graph work will resolve moves on their own.
 
 ## Index
@@ -108,7 +117,8 @@ An existing file anchor is promoted to a symbol anchor only when exactly one
 live symbol in the **original file path** is named in the memory text.
 
 If the symbol moved to another file, the anchor stays `file` and requires
-manual re-anchoring:
+manual re-anchoring. The `--replace` form needs an existing symbol anchor on
+the old path; a legacy-only memory uses the add-and-refresh path above:
 
 ```sh
 sai anchor add <memory> --symbol foo --file src/b.rs \
