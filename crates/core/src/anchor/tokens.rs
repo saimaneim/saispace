@@ -25,8 +25,9 @@ impl Token {
         let kind = self.kind.as_str();
         kind.contains("comment")
             || kind.contains("whitespace")
-            || matches!(kind, "//" | "/*" | "*/")
-            || self.text.trim().is_empty()
+            || kind.starts_with("//")
+            || kind.starts_with("/*")
+            || kind.starts_with("*/")
     }
 }
 
@@ -96,6 +97,13 @@ mod tests {
         ];
         assert_eq!(normalize(&plain), normalize(&with_comment));
         assert_eq!(body_hash(&plain), body_hash(&with_comment));
+    }
+
+    #[test]
+    fn whitespace_inside_literals_is_semantic() {
+        let space = vec![Token::new("string_content", " ")];
+        assert_eq!(normalize(&space).len(), 1);
+        assert_ne!(body_hash(&space), body_hash(&[]));
     }
 
     #[test]

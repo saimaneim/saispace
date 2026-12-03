@@ -81,7 +81,9 @@ impl Lang {
             Self::TypeScript | Self::Tsx | Self::JavaScript => {
                 "[(function_declaration) (method_definition) (class_declaration)] @symbol"
             }
-            Self::Go => "[(function_declaration) (method_declaration) (type_declaration)] @symbol",
+            Self::Go => {
+                "[(function_declaration) (method_declaration) (type_declaration (type_spec) @symbol)] @symbol"
+            }
         }
     }
 }
@@ -164,8 +166,10 @@ fn go_receiver(node: Node<'_>, source: &str) -> Option<String> {
     let receiver = node.child_by_field_name("receiver")?;
     let raw = text(receiver, source).trim();
     let raw = raw.trim_start_matches('(').trim_end_matches(')').trim();
-    let raw = raw.trim_start_matches('*').trim();
-    raw.split_whitespace().last().map(str::to_string)
+    let raw = raw.split('[').next().unwrap_or(raw);
+    raw.split_whitespace()
+        .last()
+        .map(|name| name.trim_start_matches('*').to_string())
 }
 
 fn qualified_name(node: Node<'_>, source: &str, lang: Lang, name: &str) -> String {
@@ -199,9 +203,8 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
             Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go,
             "method_definition" | "method_declaration",
         ) => Some("method"),
-        (Lang::Go, "type_declaration") => {
-            let spec = node.named_child(0)?;
-            let ty = spec.child_by_field_name("type")?;
+        (Lang::Go, "type_spec") => {
+            let ty = node.child_by_field_name("type")?;
             (ty.kind() == "struct_type").then_some("struct")
         }
         _ => None,
@@ -209,14 +212,19 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
 }
 
 fn body_node(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
-    if lang == Lang::Go && node.kind() == "type_declaration" {
-        let spec = node.named_child(0)?;
-        return spec.child_by_field_name("type");
+    if lang == Lang::Go && node.kind() == "type_spec" {
+        return node.child_by_field_name("type");
     }
     node.child_by_field_name("body")
 }
 
-fn collect_tokens(node: Node<'_>, source: &str, end_byte: usize, out: &mut Vec<Token>) {
+fn collect_tokens(
+    node: Node<'_>,
+    source: &str,
+    end_byte: usize,
+    depth: usize,
+    out: &mut Vec<Token>,
+) {
     if node.start_byte() >= end_byte {
         return;
     }
@@ -225,7 +233,7 @@ fn collect_tokens(node: Node<'_>, source: &str, end_byte: usize, out: &mut Vec<T
         if range.start < end_byte {
             let visible_end = range.end.min(end_byte);
             out.push(Token::new(
-                node.kind(),
+                format!("{}@{depth}", node.kind()),
                 source[range.start..visible_end].to_string(),
             ));
         }
@@ -234,7 +242,7 @@ fn collect_tokens(node: Node<'_>, source: &str, end_byte: usize, out: &mut Vec<T
     let mut cursor = node.walk();
     if cursor.goto_first_child() {
         loop {
-            collect_tokens(cursor.node(), source, end_byte, out);
+            collect_tokens(cursor.node(), source, end_byte, depth + 1, out);
             if !cursor.goto_next_sibling() {
                 break;
             }
@@ -248,10 +256,10 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     let body = body_node(node, lang);
     let signature_end = body.map_or(node.end_byte(), |b| b.start_byte());
     let mut signature_tokens = Vec::new();
-    collect_tokens(node, source, signature_end, &mut signature_tokens);
+    collect_tokens(node, source, signature_end, 0, &mut signature_tokens);
     let mut body_tokens = Vec::new();
     if let Some(body) = body {
-        collect_tokens(body, source, body.end_byte(), &mut body_tokens);
+        collect_tokens(body, source, body.end_byte(), 0, &mut body_tokens);
     }
     let signature_hash = signature_hash(&signature_tokens);
     let body_hash = body_hash(&body_tokens);
@@ -363,6 +371,23 @@ mod tools {
     }
 
     #[test]
+    fn python_indentation_is_semantic() {
+        let outside = parse_file(
+            "a.py",
+            "def f(x):\n    if x:\n        return 1\n    return 2\n",
+            Lang::Python,
+        )
+        .expect("parse");
+        let inside = parse_file(
+            "a.py",
+            "def f(x):\n    if x:\n        return 1\n        return 2\n",
+            Lang::Python,
+        )
+        .expect("parse");
+        assert_ne!(outside[0].body_hash, inside[0].body_hash);
+    }
+
+    #[test]
     fn typescript_and_go_extract_symbols() {
         let ts = "class A { run(x: number) { return x; } }\nfunction free(y: number) { return y; }";
         let symbols = parse_file("a.ts", ts, Lang::TypeScript).expect("parse");
@@ -374,5 +399,24 @@ mod tools {
         assert!(symbols.iter().any(|s| s.qualified_name == "T::Run"));
         assert!(symbols.iter().any(|s| s.qualified_name == "Free"));
         assert!(symbols.iter().any(|s| s.kind == "struct"));
+
+        let pointer =
+            "package p\n\ntype T struct { X int }\n\nfunc (t *T) Run(x int) int { return x }\n";
+        let pointer_symbols = parse_file("b.go", pointer, Lang::Go).expect("parse");
+        assert!(
+            pointer_symbols.iter().any(|s| s.qualified_name == "T::Run"),
+            "{pointer_symbols:?}"
+        );
+
+        let multiple = "package p\n\ntype A struct { X int }\ntype B struct { Y int }\n";
+        let multiple_symbols = parse_file("c.go", multiple, Lang::Go).expect("parse");
+        assert_eq!(
+            multiple_symbols
+                .iter()
+                .filter(|s| s.kind == "struct")
+                .count(),
+            2,
+            "{multiple_symbols:?}"
+        );
     }
 }

@@ -60,6 +60,7 @@ async fn anchor_corpus_real_history() {
         String::from_utf8_lossy(&clone.stderr)
     );
 
+    let original = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
     let changed: Vec<String> = git(&repo, &["diff", "--name-only", "HEAD~1", "HEAD"])
         .lines()
         .filter(|path| Lang::from_path(Path::new(path)).is_some())
@@ -109,7 +110,7 @@ async fn anchor_corpus_real_history() {
         anchored.push((memory.id, file.clone(), qualified.clone(), symbol.clone()));
     }
 
-    git(&repo, &["checkout", "--quiet", "HEAD"]);
+    git(&repo, &["checkout", "--quiet", &original]);
     index_repo(&db, &repo, false).await.expect("index new");
     let mut new: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
     for file in &changed {
