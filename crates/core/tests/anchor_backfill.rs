@@ -70,3 +70,46 @@ async fn backfill_skips_a_memory_that_names_two_symbols() {
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
 }
+
+#[tokio::test]
+async fn backfill_seeds_a_body_anchor_only_when_the_file_is_unchanged() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn stable() -> u8 { 1 }\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+
+    let unchanged = memory(&db, "stable", "stable returns one.").await;
+    db.add_file_anchor(unchanged, repo.path(), "src/lib.rs")
+        .await
+        .expect("anchor");
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+
+    repo.write("src/lib.rs", "pub fn stable() -> u8 { 2 }\n");
+    let changed = memory(&db, "changed", "stable returns two.").await;
+    db.add_file_anchor(changed, repo.path(), "src/lib.rs")
+        .await
+        .expect("anchor");
+    repo.write("src/lib.rs", "pub fn stable() -> u8 { 3 }\n");
+    index(&db, &repo, false).await;
+
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "a changed file must keep its legacy anchor"
+    );
+    let symbol_anchors: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM symbol_anchors WHERE memory_id = ?1")
+            .bind(changed)
+            .fetch_one(db.pool())
+            .await
+            .expect("count");
+    assert_eq!(symbol_anchors, 0);
+    let file_anchors: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM memory_anchors WHERE memory_id = ?1")
+            .bind(changed)
+            .fetch_one(db.pool())
+            .await
+            .expect("count");
+    assert_eq!(file_anchors, 1, "the legacy anchor stays");
+}

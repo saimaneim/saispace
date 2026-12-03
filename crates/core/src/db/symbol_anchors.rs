@@ -141,6 +141,24 @@ fn mentions_identifier(text: &str, name: &str) -> bool {
         .any(|word| word == name)
 }
 
+/// Whether `file` still has the content the legacy anchor recorded.
+///
+/// The recorded blob is the committed one, so `git hash-object` also catches
+/// uncommitted edits; anchors without a blob fall back to the commit diff.
+/// An unknown or missing repository can never be proven unchanged.
+fn file_unchanged(repo_root: &str, file: &str, commit: &str, blob: Option<&str>) -> bool {
+    if repo_root.is_empty() {
+        return false;
+    }
+    let root = std::path::Path::new(repo_root);
+    if let Some(blob) = blob {
+        return crate::db::memory_anchors::git(root, &["hash-object", "--", file])
+            .is_some_and(|current| current.trim() == blob);
+    }
+    crate::db::memory_anchors::changed_paths(root, commit)
+        .is_some_and(|paths| !paths.contains(file))
+}
+
 impl Db {
     /// Persists every parsed file in one transaction. A 5k-file full index
     /// otherwise pays 5k WAL commits.
@@ -615,14 +633,21 @@ impl Db {
     ///
     /// Returns an error if the data cannot be read or written.
     pub async fn backfill_file_anchors(&self) -> CoreResult<usize> {
-        let rows: Vec<(Uuid, String, String, String, String)> = sqlx::query_as(
-            "SELECT a.memory_id, a.repo_root, a.file_path, m.title, m.content
-             FROM memory_anchors a JOIN memories m ON m.id = a.memory_id",
-        )
-        .fetch_all(self.pool())
-        .await?;
+        let rows: Vec<(Uuid, String, String, String, Option<String>, String, String)> =
+            sqlx::query_as(
+                "SELECT a.memory_id, a.repo_root, a.file_path, a.anchor_commit, a.blob_sha,
+                        m.title, m.content
+                 FROM memory_anchors a JOIN memories m ON m.id = a.memory_id",
+            )
+            .fetch_all(self.pool())
+            .await?;
         let mut moved = 0;
-        for (memory_id, repo_root, file_path, title, content) in rows {
+        for (memory_id, repo_root, file_path, anchor_commit, blob_sha, title, content) in rows {
+            // A symbol parsed now only describes what the memory saw when the
+            // file has not moved since the legacy anchor's commit.
+            if !file_unchanged(&repo_root, &file_path, &anchor_commit, blob_sha.as_deref()) {
+                continue;
+            }
             let text = format!("{title}\n{content}");
             let symbols: Vec<(i64, String, String)> = sqlx::query_as(
                 "SELECT id, qualified_name, body_hash FROM symbols
