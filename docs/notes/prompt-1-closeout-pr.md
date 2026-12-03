@@ -68,7 +68,7 @@ SAI="$PWD/target/release/sai" scripts/anchor-bench.sh 5
 ## Scope confirmation
 
 - No performance fix is mixed in: item 1 was noise/improvement, median -3.05%.
-- No schema migration is included.
+- Adds the additive `symbols` / `symbol_anchors` / `symbol_parse_meta` migration; `upgrade_from_v0_2_0` covers it.
 - No existing MCP API changed; only additive `mem_anchor_status` was added.
 - No UI changes, no call-graph, no hybrid retrieval, no crypto changes.
 

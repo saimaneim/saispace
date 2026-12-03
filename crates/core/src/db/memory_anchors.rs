@@ -4,6 +4,7 @@
 //! in its text) and read lazily: a search only asks `git` about the handful of
 //! commits behind its own top-K candidates, one call per commit.
 
+use crate::anchor::{AnchorKind, AnchorSnapshot, Policy, SymbolSnapshot, evaluate_staleness};
 use crate::db::Db;
 use crate::error::CoreResult;
 use crate::models::AnchorState;
@@ -351,6 +352,49 @@ impl Db {
             }
         }
 
+        let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
+        let mut symbol_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT a.memory_id, a.anchor_kind, a.anchor_hash, s.body_hash,
+                    s.signature_hash, s.removed_at
+             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             WHERE a.memory_id IN (",
+        );
+        let mut symbol_separated = symbol_query.separated(", ");
+        for id in memory_ids.iter().take(MAX_EVALUATED) {
+            symbol_separated.push_bind(*id);
+        }
+        symbol_separated.push_unseparated(")");
+        let symbol_rows: Vec<(Uuid, String, String, String, String, Option<String>)> =
+            symbol_query.build_query_as().fetch_all(&self.pool).await?;
+        for (memory_id, kind, anchor_hash, body_hash, signature_hash, removed_at) in symbol_rows {
+            let Some(kind) = AnchorKind::parse(&kind) else {
+                continue;
+            };
+            let verdict = evaluate_staleness(
+                &AnchorSnapshot {
+                    kind,
+                    hash: anchor_hash,
+                },
+                Some(&SymbolSnapshot {
+                    body_hash,
+                    signature_hash,
+                    content_hash: String::new(),
+                    file_exists: removed_at.is_none(),
+                    removed: removed_at.is_some(),
+                }),
+                &Policy { anchor_kind: kind },
+            );
+            let state = match verdict {
+                crate::anchor::StalenessVerdict::Fresh => AnchorState::Fresh,
+                crate::anchor::StalenessVerdict::Stale(_) => AnchorState::Stale,
+                crate::anchor::StalenessVerdict::Orphaned(_) => AnchorState::Orphaned,
+            };
+            symbol_states
+                .entry(memory_id)
+                .and_modify(|current| *current = current.worst(state))
+                .or_insert(state);
+        }
+
         let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
         for anchor in rows {
             let exists = Path::new(&anchor.repo_root)
@@ -370,6 +414,9 @@ impl Db {
                 .entry(anchor.memory_id)
                 .and_modify(|current| *current = current.worst(state))
                 .or_insert(state);
+        }
+        for (memory_id, state) in symbol_states {
+            states.insert(memory_id, state);
         }
         Ok(states)
     }

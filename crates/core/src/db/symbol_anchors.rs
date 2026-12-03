@@ -452,14 +452,21 @@ impl Db {
         file_path: &str,
         qualified_name: &str,
     ) -> CoreResult<Option<i64>> {
-        Ok(sqlx::query_scalar(
+        let ids: Vec<i64> = sqlx::query_scalar(
             "SELECT id FROM symbols WHERE file_path = ?1 AND qualified_name = ?2
-             AND removed_at IS NULL ORDER BY id LIMIT 1",
+             AND removed_at IS NULL ORDER BY id LIMIT 2",
         )
         .bind(file_path)
         .bind(qualified_name)
-        .fetch_optional(self.pool())
-        .await?)
+        .fetch_all(self.pool())
+        .await?;
+        match ids.as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some(*id)),
+            _ => Err(CoreError::Validation(format!(
+                "symbol '{qualified_name}' is ambiguous in {file_path}; add its kind or rename it"
+            ))),
+        }
     }
 
     /// # Errors

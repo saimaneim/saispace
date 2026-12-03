@@ -24,7 +24,10 @@ GIT_COMMITTER_NAME=bench GIT_COMMITTER_EMAIL=bench@example.com \
 
 (
   cd "$repo"
+  SAISPACE_DB_PATH="$db" "$sai" init bench >/dev/null
   SAISPACE_DB_PATH="$db" "$sai" anchor index --full >/dev/null
+  mid=$(SAISPACE_DB_PATH="$db" "$sai" memory save --title "bench target" --content "target_0" | head -1 | awk '{print $1}')
+  SAISPACE_DB_PATH="$db" "$sai" anchor add "$mid" --symbol target_0 --file src/f0.rs >/dev/null
 )
 sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
 cp "$db" "$work/base.db"
