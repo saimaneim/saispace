@@ -1584,3 +1584,22 @@ async fn mem_anchor_status_is_read_only() {
     // write_log does not exist in v0.3.0; when integrity lands, add its
     // snapshot to this test.
 }
+
+#[tokio::test]
+async fn mem_anchor_status_rejects_an_unknown_memory() {
+    let server = setup_test_server().await;
+    let (client, server_task) = connect(server).await;
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("mem_anchor_status").with_arguments(
+                json!({"memory_id": uuid::Uuid::new_v4().to_string()})
+                    .as_object()
+                    .expect("object")
+                    .clone(),
+            ),
+        )
+        .await
+        .expect("call mem_anchor_status");
+    assert_eq!(result.is_error, Some(true));
+    server_task.abort();
+}
