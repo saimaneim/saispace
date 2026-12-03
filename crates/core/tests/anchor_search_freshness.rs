@@ -1,0 +1,93 @@
+//! Search must not call an anchor fresh from an outdated symbol index.
+
+mod support;
+
+use saispace_core::MemoryScope;
+use saispace_core::anchor::AnchorKind;
+use saispace_core::models::AnchorState;
+use support::{Repo, anchor, db, index, memory};
+
+fn head(repo: &Repo) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("git");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[tokio::test]
+async fn an_edit_since_the_index_is_not_fresh() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn needle() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "needle", "needle starts at one.").await;
+    anchor(&db, &repo, id, "src/lib.rs", "needle", AnchorKind::Body).await;
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Fresh));
+
+    // Same symbol according to the index, different bytes on disk.
+    repo.write("src/lib.rs", "pub fn needle() -> u8 { 2 }\n");
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Stale));
+
+    let hits = db
+        .search_scoped("needle", MemoryScope::All, Some(5))
+        .await
+        .expect("search");
+    let hit = hits.iter().find(|hit| hit.id == id).expect("hit");
+    assert_eq!(hit.anchor.as_deref(), Some("stale"));
+}
+
+#[tokio::test]
+async fn a_fresh_symbol_does_not_hide_a_stale_file_anchor() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn a() -> u8 { 1 }\n");
+    repo.write("src/b.rs", "pub fn b() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "pair", "a and b work together.").await;
+    db.set_memory_anchors(id, repo.path(), &["src/a.rs".to_string()], &head(&repo))
+        .await
+        .expect("file anchor");
+    anchor(&db, &repo, id, "src/b.rs", "b", AnchorKind::Body).await;
+
+    repo.write("src/a.rs", "pub fn a() -> u8 { 2 }\n");
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(
+        states.get(&id),
+        Some(&AnchorState::Stale),
+        "the file anchor of a.rs must survive the fresh symbol of b.rs"
+    );
+}
+
+#[tokio::test]
+async fn an_anchor_with_an_unknown_root_is_never_fresh() {
+    let db = db().await;
+    let id = memory(&db, "legacy", "legacy anchor without a repository.").await;
+    sqlx::query(
+        "INSERT INTO symbols
+         (id, repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
+          start_line, end_line, content_hash, signature_hash, body_hash, last_seen_commit,
+          removed_at)
+         VALUES (50, '', 'src/lib.rs', 'rust', 'function', 'legacy', 0, 1, 1, 1,
+                 'c', 's', 'body', NULL, NULL)",
+    )
+    .execute(db.pool())
+    .await
+    .expect("symbol");
+    db.add_symbol_anchor(id, 50, AnchorKind::Body)
+        .await
+        .expect("anchor");
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Stale));
+}
