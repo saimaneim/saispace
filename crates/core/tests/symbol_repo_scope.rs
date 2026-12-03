@@ -90,12 +90,65 @@ trait Head {
 
 impl Head for Repo {
     fn head(&self) -> String {
-        let out = std::process::Command::new("git")
+        let mut command = std::process::Command::new("git");
+        command
             .arg("-C")
             .arg(self.path())
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .expect("git");
+            .args(["rev-parse", "HEAD"]);
+        for var in saispace_core::git_history::REPO_ENV_VARS {
+            command.env_remove(var);
+        }
+        let out = command.output().expect("git");
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
+}
+
+#[tokio::test]
+async fn reanchor_leaves_an_unavailable_repository_alone() {
+    let one = Repo::new();
+    one.write("src/lib.rs", "pub fn shared() -> u8 { 1 }\n");
+    one.commit("first");
+    let two = Repo::new();
+    two.write("src/lib.rs", "pub fn shared() -> u8 { 2 }\n");
+    two.commit("first");
+
+    let db = db().await;
+    index(&db, &one, true).await;
+    index(&db, &two, true).await;
+    let id = memory(&db, "pair", "shared in two checkouts.").await;
+    let first = anchor(&db, &one, id, "src/lib.rs", "shared", AnchorKind::Body).await;
+    let second = anchor(&db, &two, id, "src/lib.rs", "shared", AnchorKind::Body).await;
+    for symbol in [first, second] {
+        sqlx::query("UPDATE symbol_anchors SET anchor_hash = 'sentinel' WHERE symbol_id = ?1")
+            .bind(symbol)
+            .execute(db.pool())
+            .await
+            .expect("sentinel");
+    }
+
+    std::fs::remove_dir_all(two.path()).expect("remove checkout");
+    db.reanchor_memory(id).await.expect("reanchor");
+
+    let hash = |symbol: i64| {
+        let db = &db;
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT anchor_hash FROM symbol_anchors WHERE symbol_id = ?1",
+            )
+            .bind(symbol)
+            .fetch_one(db.pool())
+            .await
+            .expect("hash")
+        }
+    };
+    assert_ne!(
+        hash(first).await,
+        "sentinel",
+        "the available repo is refreshed"
+    );
+    assert_eq!(
+        hash(second).await,
+        "sentinel",
+        "an unavailable repository keeps its snapshot"
+    );
 }

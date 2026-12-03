@@ -113,3 +113,67 @@ async fn backfill_seeds_a_body_anchor_only_when_the_file_is_unchanged() {
             .expect("count");
     assert_eq!(file_anchors, 1, "the legacy anchor stays");
 }
+
+#[tokio::test]
+async fn backfill_skips_an_index_that_does_not_match_the_file() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn stable() -> u8 { 1 }\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+
+    repo.write("src/lib.rs", "pub fn stable() -> u8 { 2 }\n");
+    let id = memory(&db, "stable", "stable returns two.").await;
+    db.add_file_anchor(id, repo.path(), "src/lib.rs")
+        .await
+        .expect("anchor");
+
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "the index still holds body one"
+    );
+
+    index(&db, &repo, false).await;
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+}
+
+#[tokio::test]
+async fn backfill_reports_only_new_anchors() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn stable() -> u8 { 1 }\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "stable", "stable returns one.").await;
+    db.add_file_anchor(id, repo.path(), "src/lib.rs")
+        .await
+        .expect("anchor");
+
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "the row already exists"
+    );
+}
+
+#[tokio::test]
+async fn backfill_ignores_another_symbols_qualified_name() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "struct Alpha; impl Alpha { fn run() {} }\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    for text in ["Beta::run starts it", "Alpha::run::inner starts it"] {
+        let id = memory(&db, "runner", text).await;
+        db.add_file_anchor(id, repo.path(), "src/lib.rs")
+            .await
+            .expect("anchor");
+        assert_eq!(
+            db.backfill_file_anchors().await.expect("backfill"),
+            0,
+            "{text}"
+        );
+    }
+}

@@ -8,12 +8,15 @@ use saispace_core::models::AnchorState;
 use support::{Repo, anchor, db, index, memory};
 
 fn head(repo: &Repo) -> String {
-    let out = std::process::Command::new("git")
+    let mut command = std::process::Command::new("git");
+    command
         .arg("-C")
         .arg(repo.path())
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .expect("git");
+        .args(["rev-parse", "HEAD"]);
+    for var in saispace_core::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    let out = command.output().expect("git");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -115,4 +118,43 @@ async fn a_comment_does_not_make_a_symbol_stale_through_its_own_file_anchor() {
 
     let states = db.anchor_states(&[id]).await.expect("states");
     assert_eq!(states.get(&id), Some(&AnchorState::Fresh));
+}
+
+#[tokio::test]
+async fn a_deleted_anchored_file_is_orphaned() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn needle() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "needle", "needle starts at one.").await;
+    anchor(&db, &repo, id, "src/lib.rs", "needle", AnchorKind::Body).await;
+
+    repo.remove("src/lib.rs");
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Orphaned));
+    let rows = support::status(&db, id).await;
+    assert_eq!(rows[0].verdict, "orphaned");
+    assert_eq!(rows[0].reason.as_deref(), Some("file_removed"));
+}
+
+#[tokio::test]
+async fn status_reports_an_edit_that_was_not_indexed() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn needle() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "needle", "needle starts at one.").await;
+    anchor(&db, &repo, id, "src/lib.rs", "needle", AnchorKind::Body).await;
+    assert_eq!(support::status(&db, id).await[0].verdict, "fresh");
+
+    repo.write("src/lib.rs", "pub fn needle() -> u8 { 2 }\n");
+
+    let rows = support::status(&db, id).await;
+    assert_eq!(rows[0].verdict, "stale");
+    assert_eq!(rows[0].reason.as_deref(), Some("file_changed"));
 }
