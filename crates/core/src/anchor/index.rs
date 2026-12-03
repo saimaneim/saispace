@@ -63,9 +63,14 @@ fn blob_shas(root: &Path, paths: &[String]) -> HashMap<String, String> {
         .collect()
 }
 
-fn supported_files(root: &Path) -> Vec<(String, PathBuf)> {
+fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
     let mut files = Vec::new();
-    for entry in WalkBuilder::new(root).build().flatten() {
+    let mut errors = false;
+    for entry in WalkBuilder::new(root).build() {
+        let Ok(entry) = entry else {
+            errors = true;
+            continue;
+        };
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
@@ -75,7 +80,7 @@ fn supported_files(root: &Path) -> Vec<(String, PathBuf)> {
         }
         files.push((relative(root, &path), path));
     }
-    files
+    (files, errors)
 }
 
 /// Indexes a repository. `full` reparses every supported file; the default
@@ -109,7 +114,8 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     .map(|(path, blob, version)| (path, (blob, version)))
     .collect();
 
-    let files = supported_files(root);
+    let (files, walk_errors) = supported_files(root);
+    let mut to_retire = Vec::new();
     let all_paths: Vec<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
     let all_shas = blob_shas(root, &all_paths);
     let mut targets = Vec::new();
@@ -135,7 +141,7 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         symbols: 0,
     };
 
-    if full {
+    if !walk_errors {
         let current: BTreeSet<&str> = files
             .iter()
             .map(|(relative, _)| relative.as_str())
@@ -144,11 +150,11 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             sqlx::query_scalar("SELECT DISTINCT file_path FROM symbols WHERE removed_at IS NULL")
                 .fetch_all(db.pool())
                 .await?;
-        for path in indexed {
-            if !current.contains(path.as_str()) {
-                report.removed += db.mark_file_symbols_removed(&path, head.as_deref()).await?;
-            }
-        }
+        to_retire.extend(
+            indexed
+                .into_iter()
+                .filter(|path| !current.contains(path.as_str())),
+        );
     }
 
     if let Some(paths) = &changed {
@@ -157,7 +163,9 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             if exists && Lang::from_path(Path::new(path)).is_some() {
                 continue;
             }
-            report.removed += db.mark_file_symbols_removed(path, head.as_deref()).await?;
+            if !walk_errors {
+                to_retire.push(path.clone());
+            }
         }
     }
 
@@ -190,6 +198,9 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let (removed, symbols) = db.index_files(&parsed_files, head.as_deref()).await?;
     report.removed += removed;
     report.symbols = symbols;
+    for path in to_retire {
+        report.removed += db.mark_file_symbols_removed(&path, head.as_deref()).await?;
+    }
     if let Some(commit) = head {
         db.set_symbol_index_commit(&commit).await?;
     }
