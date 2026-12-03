@@ -5,7 +5,7 @@ use crate::anchor::{
     parse_file,
 };
 use crate::db::Db;
-use crate::db::memory_anchors::{AnchorFile, read_anchor_file};
+use crate::db::memory_anchors::{AnchorFile, git_blob_hash, read_anchor_file};
 use crate::error::{CoreError, CoreResult};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -90,11 +90,19 @@ struct AnchorDbRow {
     indexed_blob: Option<String>,
 }
 
+/// What a parse of the checkout produced, if it was needed.
+enum LiveSymbols {
+    /// The index still describes the file: no parse was needed.
+    NotNeeded,
+    /// The file could not be parsed: unverifiable, not absent.
+    Failed,
+    Ready(Vec<(String, String, String, String)>),
+}
+
 /// The symbols of one file parsed from the checkout, without writing them.
 struct LiveFile {
     hash: String,
-    /// `None` when the file could not be parsed: unverifiable, not absent.
-    symbols: Option<Vec<(String, String, String, String)>>,
+    symbols: LiveSymbols,
 }
 
 enum FileSnapshot {
@@ -108,7 +116,7 @@ enum FileSnapshot {
 struct FileCache(HashMap<(String, String), FileSnapshot>);
 
 impl FileCache {
-    fn snapshot(&mut self, root: &str, file: &str) -> &FileSnapshot {
+    fn snapshot(&mut self, root: &str, file: &str, indexed: Option<&str>) -> &FileSnapshot {
         self.0
             .entry((root.to_string(), file.to_string()))
             .or_insert_with(|| match read_anchor_file(root, file) {
@@ -116,25 +124,37 @@ impl FileCache {
                 AnchorFile::Unreadable => FileSnapshot::Unreadable,
                 AnchorFile::Bytes(bytes) => {
                     let hash = blake3::hash(&bytes).to_hex().to_string();
-                    let parsed = Lang::from_path(Path::new(file)).and_then(|lang| {
-                        parse_file(file, &crate::anchor::decode_source(&bytes), lang).ok()
-                    });
-                    let symbols = parsed.map(|symbols| {
-                        symbols
-                            .into_iter()
-                            .map(|symbol| {
-                                (
-                                    symbol.qualified_name,
-                                    symbol.kind,
-                                    symbol.body_hash,
-                                    symbol.signature_hash,
-                                )
-                            })
-                            .collect()
-                    });
+                    // A clean file needs no parse: the index verdict stands.
+                    let symbols = if indexed == Some(hash.as_str()) {
+                        LiveSymbols::NotNeeded
+                    } else {
+                        match Lang::from_path(Path::new(file)).and_then(|lang| {
+                            parse_file(file, &crate::anchor::decode_source(&bytes), lang).ok()
+                        }) {
+                            Some(symbols) => LiveSymbols::Ready(
+                                symbols
+                                    .into_iter()
+                                    .map(|symbol| {
+                                        (
+                                            symbol.qualified_name,
+                                            symbol.kind,
+                                            symbol.body_hash,
+                                            symbol.signature_hash,
+                                        )
+                                    })
+                                    .collect(),
+                            ),
+                            None => LiveSymbols::Failed,
+                        }
+                    };
                     FileSnapshot::Loaded(LiveFile { hash, symbols })
                 }
             })
+    }
+
+    /// Drops a memoized read so a retry sees what changed since the first try.
+    fn forget(&mut self, root: &str, file: &str) {
+        self.0.remove(&(root.to_string(), file.to_string()));
     }
 }
 
@@ -189,28 +209,33 @@ impl AnchorDbRow {
 }
 
 /// How far the index behind a verdict can be trusted against the disk.
+/// Whether the span sits inside a longer identifier or a `Type::name` path.
+/// A single prose colon (`stable: returns one`) is still a boundary.
+fn inside_identifier(text: &str, start: usize, end: usize) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let left = &text[..start];
+    let right = &text[end..];
+    left.chars().next_back().is_some_and(word)
+        || left.ends_with("::")
+        || right.chars().next().is_some_and(word)
+        || right.starts_with("::")
+}
+
 /// Byte ranges where `text` names the full `name`, not part of a longer one.
 fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     if !name.contains("::") {
         return Vec::new();
     }
     text.match_indices(name)
         .map(|(start, found)| start..start + found.len())
-        .filter(|range| {
-            !text[..range.start].ends_with(|c: char| word(c) || c == ':')
-                && !text[range.end..].starts_with(|c: char| word(c) || c == ':')
-        })
+        .filter(|range| !inside_identifier(text, range.start, range.end))
         .collect()
 }
 
 /// A bare `name`, never part of a longer identifier or of `Other::name`.
 fn mentions_identifier(text: &str, name: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    text.match_indices(name).any(|(start, found)| {
-        !text[..start].ends_with(|c: char| word(c) || c == ':')
-            && !text[start + found.len()..].starts_with(|c: char| word(c) || c == ':')
-    })
+    text.match_indices(name)
+        .any(|(start, found)| !inside_identifier(text, start, start + found.len()))
 }
 
 /// Whether `file` still has the content the legacy anchor recorded.
@@ -230,35 +255,10 @@ fn unchanged_snapshot(
     }
     let root = std::path::Path::new(repo_root);
     if let Some(blob) = blob {
-        return git_blob_hash(root, bytes).is_some_and(|current| current == blob);
+        return git_blob_hash(root, file, bytes).is_some_and(|current| current == blob);
     }
     crate::db::memory_anchors::changed_paths(root, commit)
         .is_some_and(|paths| !paths.contains(file))
-}
-
-/// `git hash-object --stdin` over bytes already read, so the legacy check and
-/// the index check describe the same content.
-fn git_blob_hash(root: &std::path::Path, bytes: &[u8]) -> Option<String> {
-    use std::io::Write as _;
-    use std::process::Stdio;
-
-    let mut command = std::process::Command::new("git");
-    command
-        .arg("-C")
-        .arg(root)
-        .args(["hash-object", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    for var in crate::git_history::REPO_ENV_VARS {
-        command.env_remove(var);
-    }
-    let mut child = command.spawn().ok()?;
-    child.stdin.take()?.write_all(bytes).ok()?;
-    let out = child.wait_with_output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 impl Db {
@@ -692,13 +692,14 @@ impl Db {
         kind: AnchorKind,
     ) -> CoreResult<()> {
         let mut tx = self.pool().begin().await?;
-        let row: Option<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT body_hash, signature_hash, removed_at FROM symbols WHERE id = ?1",
+        let row: Option<(String, String, Option<String>, String, String)> = sqlx::query_as(
+            "SELECT body_hash, signature_hash, removed_at, repo_root, file_path
+             FROM symbols WHERE id = ?1",
         )
         .bind(new_symbol_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((body_hash, signature_hash, removed)) = row else {
+        let Some((body_hash, signature_hash, removed, new_root, new_file)) = row else {
             return Err(CoreError::Validation(
                 "cannot anchor a missing symbol; re-index first".to_string(),
             ));
@@ -717,6 +718,13 @@ impl Db {
                 ));
             }
         };
+        // The old symbol's file attachment dies with its anchor, or a search
+        // keeps calling the memory orphaned for the file it moved away from.
+        let old_file: Option<(String, String)> =
+            sqlx::query_as("SELECT repo_root, file_path FROM symbols WHERE id = ?1")
+                .bind(old_symbol_id)
+                .fetch_optional(&mut *tx)
+                .await?;
         let deleted =
             sqlx::query("DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2")
                 .bind(memory_id)
@@ -727,6 +735,19 @@ impl Db {
             return Err(CoreError::Validation(format!(
                 "memory {memory_id} has no anchor on the old symbol"
             )));
+        }
+        if let Some((old_root, old_path)) = old_file
+            && (old_root != new_root || old_path != new_file)
+        {
+            sqlx::query(
+                "DELETE FROM memory_anchors
+                 WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3",
+            )
+            .bind(memory_id)
+            .bind(&old_root)
+            .bind(&old_path)
+            .execute(&mut *tx)
+            .await?;
         }
         sqlx::query(
             "INSERT INTO symbol_anchors
@@ -831,14 +852,14 @@ impl Db {
     /// edited only in a comment is re-analyzed instead of called stale.
     fn checked_status(row: &AnchorDbRow, cache: &mut FileCache) -> AnchorStatus {
         let mut status = row.status();
-        if row.removed_at.is_some() {
-            return status;
-        }
         let policy = AnchorKind::parse(&row.anchor_kind).unwrap_or(AnchorKind::Body);
-        let file = match cache.snapshot(&row.repo_root, &row.file_path) {
+        let file = match cache.snapshot(&row.repo_root, &row.file_path, row.indexed_blob.as_deref())
+        {
             FileSnapshot::Missing => {
-                status.verdict = "orphaned".to_string();
-                status.reason = Some("file_removed".to_string());
+                if row.removed_at.is_none() {
+                    status.verdict = "orphaned".to_string();
+                    status.reason = Some("file_removed".to_string());
+                }
                 return status;
             }
             FileSnapshot::Unreadable => {
@@ -853,11 +874,16 @@ impl Db {
         if row.indexed_blob.as_deref() == Some(file.hash.as_str()) {
             return status;
         }
-        let Some(parsed) = &file.symbols else {
-            // A parser miss is unverifiable, not proof that the symbol is gone.
-            status.verdict = "stale".to_string();
-            status.reason = Some("file_changed".to_string());
-            return status;
+        let parsed = match &file.symbols {
+            LiveSymbols::Ready(symbols) => symbols,
+            LiveSymbols::Failed | LiveSymbols::NotNeeded => {
+                // Unverifiable is not proof that the symbol is gone.
+                if status.verdict == "fresh" {
+                    status.verdict = "stale".to_string();
+                    status.reason = Some("file_changed".to_string());
+                }
+                return status;
+            }
         };
         let live = parsed
             .iter()
@@ -906,7 +932,8 @@ impl Db {
              checked_at = ?3, observed_hash = ?4
              WHERE id = ?5 AND anchor_hash = ?6 AND symbol_id = ?7
                AND (SELECT body_hash FROM symbols WHERE id = symbol_anchors.symbol_id) = ?8
-               AND (SELECT signature_hash FROM symbols WHERE id = symbol_anchors.symbol_id) = ?9",
+               AND (SELECT signature_hash FROM symbols WHERE id = symbol_anchors.symbol_id) = ?9
+               AND (SELECT removed_at FROM symbols WHERE id = symbol_anchors.symbol_id) IS ?10",
         )
         .bind(&status.verdict)
         .bind(&status.reason)
@@ -917,6 +944,7 @@ impl Db {
         .bind(row.symbol_id)
         .bind(&row.body_hash)
         .bind(&row.signature_hash)
+        .bind(&row.removed_at)
         .execute(self.pool())
         .await?;
         Ok(written.rows_affected() > 0)
@@ -1099,6 +1127,7 @@ impl Db {
                 }
                 match self.anchor_row(row.anchor_id).await? {
                     Some(next) => {
+                        cache.forget(&next.repo_root, &next.file_path);
                         row = next;
                         status = Self::checked_status(&row, &mut cache);
                     }

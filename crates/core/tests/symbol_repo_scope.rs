@@ -189,3 +189,59 @@ async fn a_directory_cannot_be_recorded_as_a_file_anchor() {
         .expect("count");
     assert_eq!(anchors, 0);
 }
+
+#[tokio::test]
+async fn an_untracked_file_anchor_compares_the_recorded_blob() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn a() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    let id = memory(&db, "notes", "notes.txt has the plan").await;
+    repo.write("notes.txt", "one\n");
+    db.add_file_anchor(id, repo.path(), "notes.txt")
+        .await
+        .expect("anchor");
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&saispace_core::models::AnchorState::Fresh)
+    );
+
+    repo.write("notes.txt", "two\n");
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&saispace_core::models::AnchorState::Stale),
+        "an untracked edit still changes the blob"
+    );
+}
+
+#[tokio::test]
+async fn replacing_a_symbol_drops_its_legacy_file_anchor() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn shared() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "moved", "shared returns one").await;
+    db.add_file_anchor(id, repo.path(), "src/a.rs")
+        .await
+        .expect("legacy anchor");
+    let old = anchor(&db, &repo, id, "src/a.rs", "shared", AnchorKind::Body).await;
+
+    repo.remove("src/a.rs");
+    repo.write("src/b.rs", "pub fn shared() -> u8 { 1 }\n");
+    repo.commit("move");
+    index(&db, &repo, false).await;
+    let new = anchor(&db, &repo, id, "src/b.rs", "shared", AnchorKind::Body).await;
+    db.replace_symbol_anchor(id, old, new, AnchorKind::Body)
+        .await
+        .expect("replace");
+
+    let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memory_anchors WHERE memory_id = ?1")
+        .bind(id)
+        .fetch_one(db.pool())
+        .await
+        .expect("count");
+    assert_eq!(files, 0, "the moved file attachment goes away");
+}

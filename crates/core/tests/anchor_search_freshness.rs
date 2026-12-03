@@ -235,3 +235,31 @@ async fn a_cosmetic_edit_that_was_not_indexed_is_not_a_symbol_change() {
     let rows = support::status(&db, id).await;
     assert_eq!(rows[0].verdict, "fresh", "{rows:?}");
 }
+
+#[tokio::test]
+async fn a_restored_file_clears_a_tombstone_verdict() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn needle() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "needle", "needle starts at one.").await;
+    anchor(&db, &repo, id, "src/lib.rs", "needle", AnchorKind::Body).await;
+
+    let source = repo.path().join("src/lib.rs");
+    let saved = std::fs::read(&source).expect("read");
+    std::fs::remove_file(&source).expect("remove");
+    index(&db, &repo, false).await;
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Orphaned)
+    );
+
+    std::fs::write(&source, saved).expect("restore");
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Fresh),
+        "the restored file holds the anchored symbol again"
+    );
+}

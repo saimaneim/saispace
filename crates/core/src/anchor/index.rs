@@ -56,7 +56,11 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     // The repository is the canonical top-level path, so every checkout that
     // shares this database gets its own symbols.
     let root = &root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let repo_root = root.to_string_lossy().to_string();
+    let Some(repo_root) = root.to_str().map(str::to_string) else {
+        return Err(CoreError::Validation(
+            "the checkout path is not valid UTF-8; move it to a UTF-8 path".to_string(),
+        ));
+    };
     let head = head_commit(root);
     let last = if full {
         None
