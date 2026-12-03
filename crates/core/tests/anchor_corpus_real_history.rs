@@ -64,8 +64,8 @@ async fn anchor_corpus_real_history() {
     );
 
     let original = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
-    let changed: Vec<String> = git(&repo, &["diff", "--name-only", "HEAD~1", "HEAD"])
-        .lines()
+    let changed: Vec<String> = git(&repo, &["diff", "--name-only", "-z", "HEAD~1", "HEAD"])
+        .split('\0')
         .filter(|path| Lang::from_path(Path::new(path)).is_some())
         .take(20)
         .map(str::to_string)
@@ -147,5 +147,9 @@ async fn anchor_corpus_real_history() {
             println!("{file} | {qualified} | {expected} | {got}");
         }
     }
+    assert!(
+        checked > 0,
+        "no anchors compared: pick a HEAD that edits a file with symbols in its parent"
+    );
     println!("checked={checked} false_positives={false_positives} false_negatives=not_labeled");
 }
