@@ -21,6 +21,9 @@ const MAX_EVALUATED: usize = 64;
 /// moved": the exact list stops being useful.
 const MAX_CHANGED_PATHS: usize = 4_000;
 
+/// Files whose state a symbol anchor of that memory already decides.
+type SymbolFiles = BTreeSet<(Uuid, String, String)>;
+
 type SymbolStateRow = (
     Uuid,
     String,
@@ -384,10 +387,19 @@ impl Db {
             }
         }
 
-        let symbol_states = self.symbol_anchor_states(memory_ids).await?;
+        let (symbol_states, symbol_files) = self.symbol_anchor_states(memory_ids).await?;
 
         let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
         for anchor in rows {
+            // The symbol verdict is the finer one for its own file: a comment
+            // elsewhere in it must not make the memory stale.
+            if symbol_files.contains(&(
+                anchor.memory_id,
+                anchor.repo_root.clone(),
+                anchor.file_path.clone(),
+            )) {
+                continue;
+            }
             let exists = Path::new(&anchor.repo_root)
                 .join(&anchor.file_path)
                 .exists();
@@ -422,7 +434,8 @@ impl Db {
     async fn symbol_anchor_states(
         &self,
         memory_ids: &[Uuid],
-    ) -> CoreResult<HashMap<Uuid, AnchorState>> {
+    ) -> CoreResult<(HashMap<Uuid, AnchorState>, SymbolFiles)> {
+        let mut symbol_files = SymbolFiles::new();
         let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
         let mut symbol_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT a.memory_id, a.anchor_kind, a.anchor_hash, s.body_hash,
@@ -467,6 +480,7 @@ impl Db {
             let Some(kind) = AnchorKind::parse(&kind) else {
                 continue;
             };
+            symbol_files.insert((memory_id, root.clone(), file.clone()));
             let verdict = evaluate_staleness(
                 &AnchorSnapshot {
                     kind,
@@ -503,7 +517,7 @@ impl Db {
                 .or_insert(state);
         }
 
-        Ok(symbol_states)
+        Ok((symbol_states, symbol_files))
     }
 
     /// Re-anchors a memory at the current `HEAD`: its files are checked to
