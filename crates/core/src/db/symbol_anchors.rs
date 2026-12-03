@@ -539,6 +539,107 @@ impl Db {
         }
     }
 
+    /// Resolves a symbol even after it moved, so an old anchor can be
+    /// replaced. Ambiguity is still an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if more than one symbol matches.
+    pub async fn symbol_id_any(
+        &self,
+        repo_root: &str,
+        file_path: &str,
+        qualified_name: &str,
+    ) -> CoreResult<Option<i64>> {
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM symbols WHERE repo_root = ?1 AND file_path = ?2
+             AND qualified_name = ?3 ORDER BY id LIMIT 2",
+        )
+        .bind(repo_root)
+        .bind(file_path)
+        .bind(qualified_name)
+        .fetch_all(self.pool())
+        .await?;
+        match ids.as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some(*id)),
+            _ => Err(CoreError::Validation(format!(
+                "symbol '{qualified_name}' is ambiguous in {file_path}; add its kind or rename it"
+            ))),
+        }
+    }
+
+    /// Moves a memory's anchor from an old symbol to a new one in a single
+    /// transaction, for a symbol that moved to another file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the old anchor is missing or the new symbol is
+    /// removed.
+    pub async fn replace_symbol_anchor(
+        &self,
+        memory_id: Uuid,
+        old_symbol_id: i64,
+        new_symbol_id: i64,
+        kind: AnchorKind,
+    ) -> CoreResult<()> {
+        let (body_hash, signature_hash, removed): (String, String, Option<String>) =
+            sqlx::query_as(
+                "SELECT body_hash, signature_hash, removed_at FROM symbols WHERE id = ?1",
+            )
+            .bind(new_symbol_id)
+            .fetch_one(self.pool())
+            .await?;
+        if removed.is_some() {
+            return Err(CoreError::Validation(
+                "cannot anchor a removed symbol; re-index first".to_string(),
+            ));
+        }
+        let hash = match kind {
+            AnchorKind::Body => body_hash,
+            AnchorKind::Signature => signature_hash,
+            AnchorKind::File => {
+                return Err(CoreError::Validation(
+                    "file anchors use the legacy memory_anchors table".to_string(),
+                ));
+            }
+        };
+        let mut tx = self.pool().begin().await?;
+        let deleted = sqlx::query(
+            "DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2",
+        )
+        .bind(memory_id)
+        .bind(old_symbol_id)
+        .execute(&mut *tx)
+        .await?;
+        if deleted.rows_affected() == 0 {
+            return Err(CoreError::Validation(format!(
+                "memory {memory_id} has no anchor on the old symbol"
+            )));
+        }
+        sqlx::query(
+            "INSERT INTO symbol_anchors
+             (memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'fresh', ?5)
+             ON CONFLICT(memory_id, symbol_id) DO UPDATE SET
+               anchor_kind = excluded.anchor_kind,
+               anchor_hash = excluded.anchor_hash,
+               staleness_state = 'fresh',
+               stale_reason = NULL,
+               checked_at = NULL,
+               observed_hash = NULL",
+        )
+        .bind(memory_id)
+        .bind(new_symbol_id)
+        .bind(kind.as_str())
+        .bind(hash)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// # Errors
     ///
     /// Returns an error if the symbol or memory does not exist.

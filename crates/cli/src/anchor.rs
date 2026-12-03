@@ -23,6 +23,18 @@ pub struct AddArgs {
     pub file: String,
     #[arg(long, default_value = "body", value_parser = ["body", "signature", "file"])]
     pub kind: String,
+    #[arg(
+        long,
+        value_name = "SYMBOL",
+        help = "Old symbol this one replaces, for a symbol that moved"
+    )]
+    pub replace: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "File that contained the replaced symbol (default: --file)"
+    )]
+    pub replace_file: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -65,6 +77,16 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
             let memory_id = runtime.block_on(db.resolve_memory_id(&args.memory_id))?;
             let kind = AnchorKind::parse(&args.kind)
                 .ok_or_else(|| CliError::Usage(format!("unknown anchor kind '{}'", args.kind)))?;
+            if args.replace_file.is_some() && args.replace.is_none() {
+                return Err(CliError::Usage(
+                    "--replace-file needs --replace <old symbol>".to_string(),
+                ));
+            }
+            if args.replace.is_some() && kind == AnchorKind::File {
+                return Err(CliError::Usage(
+                    "--replace only applies to body and signature anchors".to_string(),
+                ));
+            }
             let file = normalized_file(&root, &args.file)?;
             let _ = runtime.block_on(index_repo(&db, &root, false))?;
             if kind == AnchorKind::File {
@@ -80,6 +102,30 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
                         args.symbol, file
                     )));
                 };
+                if let Some(old_symbol) = args.replace.as_deref() {
+                    let old_file = match args.replace_file.as_deref() {
+                        Some(path) => normalized_file(&root, path)
+                            .or_else(|_| normalized_gone_file(&root, path))?,
+                        None => file.clone(),
+                    };
+                    let Some(old_id) =
+                        runtime.block_on(db.symbol_id_any(&repo_root, &old_file, old_symbol))?
+                    else {
+                        return Err(CliError::Usage(format!(
+                            "old symbol '{old_symbol}' not found in {old_file}"
+                        )));
+                    };
+                    runtime.block_on(db.replace_symbol_anchor(memory_id, old_id, symbol_id, kind))?;
+                    out!(
+                        "replaced {} on {} with {} in {} ({})",
+                        short_id(memory_id),
+                        old_symbol,
+                        args.symbol,
+                        file,
+                        kind.as_str()
+                    );
+                    return Ok(ExitCode::SUCCESS);
+                }
                 runtime.block_on(db.add_symbol_anchor(memory_id, symbol_id, kind))?;
             }
             out!(
@@ -134,6 +180,40 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// An old path may already be gone from disk when its symbol moves.
+fn normalized_gone_file(root: &std::path::Path, file: &str) -> CliResult<String> {
+    let path = std::path::Path::new(file);
+    if path.is_absolute() {
+        let root = root.canonicalize().map_err(|_| {
+            CliError::Usage(format!("{} does not exist", root.display()))
+        })?;
+        let parent = path.parent().unwrap_or(path);
+        let parent = parent.canonicalize().map_err(|_| {
+            CliError::Usage(format!("{file} does not exist in {}", root.display()))
+        })?;
+        let candidate = parent.join(path.file_name().unwrap_or_default());
+        return saispace_core::db::memory_anchors::relative_posix(&root, &candidate)
+            .ok_or_else(|| CliError::Usage(format!("{file} is outside {}", root.display())));
+    }
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(part.to_string_lossy()),
+            std::path::Component::CurDir => {}
+            _ => {
+                return Err(CliError::Usage(format!(
+                    "{file} is outside {}",
+                    root.display()
+                )));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(CliError::Usage(format!("{file} is outside {}", root.display())));
+    }
+    Ok(parts.join("/"))
 }
 
 fn normalized_file(root: &std::path::Path, file: &str) -> CliResult<String> {
