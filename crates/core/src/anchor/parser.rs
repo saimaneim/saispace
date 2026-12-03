@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -218,6 +218,48 @@ fn body_node(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
     node.child_by_field_name("body")
 }
 
+fn is_optional_trailing_comma(node: Node<'_>) -> bool {
+    let in_list = node.parent().is_some_and(|parent| {
+        matches!(
+            parent.kind(),
+            "field_declaration_list"
+                | "ordered_field_declaration_list"
+                | "enum_variant_list"
+                | "field_initializer_list"
+                | "parameters"
+                | "arguments"
+                | "type_parameters"
+                | "type_arguments"
+        )
+    });
+    if node.kind() != "," || !in_list {
+        return false;
+    }
+    let mut next = node.next_sibling();
+    while let Some(sibling) = next {
+        if !sibling.kind().contains("comment") {
+            return matches!(sibling.kind(), ")" | "}" | ">");
+        }
+        next = sibling.next_sibling();
+    }
+    false
+}
+
+fn rust_attributes(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut attributes = Vec::new();
+    let mut previous = node.prev_sibling();
+    while let Some(sibling) = previous {
+        match sibling.kind() {
+            "attribute_item" => attributes.push(sibling),
+            kind if kind.contains("comment") => {}
+            _ => break,
+        }
+        previous = sibling.prev_sibling();
+    }
+    attributes.reverse();
+    attributes
+}
+
 fn collect_tokens(
     node: Node<'_>,
     source: &str,
@@ -225,7 +267,7 @@ fn collect_tokens(
     depth: usize,
     out: &mut Vec<Token>,
 ) {
-    if node.start_byte() >= end_byte {
+    if node.start_byte() >= end_byte || is_optional_trailing_comma(node) {
         return;
     }
     if node.child_count() == 0 {
@@ -269,6 +311,17 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
         })
         .unwrap_or(node);
     let mut signature_tokens = Vec::new();
+    if lang == Lang::Rust {
+        for attribute in rust_attributes(node) {
+            collect_tokens(
+                attribute,
+                source,
+                attribute.end_byte(),
+                0,
+                &mut signature_tokens,
+            );
+        }
+    }
     collect_tokens(
         signature_root,
         source,
@@ -411,6 +464,22 @@ mod tools {
         )
         .unwrap();
         assert_eq!(joined[0].body_hash, split[0].body_hash);
+    }
+
+    #[test]
+    fn rust_attributes_matter_and_trailing_commas_do_not() {
+        let parse = |source| parse_file("a.rs", source, Lang::Rust).unwrap().remove(0);
+        let c = parse("#[repr(C)]\n/// Doc.\nstruct S { x: u32 }\n");
+        let packed = parse("#[repr(packed)]\n/// Doc.\nstruct S { x: u32 }\n");
+        assert_ne!(c.signature_hash, packed.signature_hash);
+
+        let plain = parse("struct S { x: u32 }\n");
+        let comma = parse("struct S { x: u32, }\n");
+        assert_eq!(plain.body_hash, comma.body_hash);
+
+        let value = parse("fn f() { g((1)); }\n");
+        let tuple = parse("fn f() { g((1,)); }\n");
+        assert_ne!(value.body_hash, tuple.body_hash);
     }
 
     #[test]
