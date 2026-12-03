@@ -238,6 +238,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tombstone_is_counted_once_per_symbol() {
+        let dir = repo();
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "pub fn a() -> i32 { 1 }\npub fn b() -> i32 { 2 }\n",
+        )
+        .expect("write");
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        index_repo(&db, dir.path(), true).await.expect("full");
+
+        std::fs::write(dir.path().join("lib.rs"), "pub fn a() -> i32 { 1 }\n").expect("write");
+        assert_eq!(
+            index_repo(&db, dir.path(), true)
+                .await
+                .expect("full")
+                .removed,
+            1
+        );
+        assert_eq!(
+            index_repo(&db, dir.path(), true)
+                .await
+                .expect("full")
+                .removed,
+            0,
+            "an old tombstone is not a new removal"
+        );
+    }
+
+    #[tokio::test]
     async fn incremental_skips_unchanged_files() {
         let dir = repo();
         let db = Db::connect_in_memory().await.expect("db");

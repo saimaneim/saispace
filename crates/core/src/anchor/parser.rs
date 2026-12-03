@@ -442,6 +442,23 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
         0,
         &mut signature_tokens,
     );
+    // An impl's generics and bounds decide whether its methods exist at all,
+    // so they belong to every method signature. Sibling bodies stay out.
+    if lang == Lang::Rust {
+        let mut ancestor = node.parent();
+        while let Some(parent) = ancestor {
+            if parent.kind() == "impl_item" {
+                if let Some(impl_body) = parent.child_by_field_name("body") {
+                    let mut header = Vec::new();
+                    collect_tokens(parent, source, impl_body.start_byte(), 0, &mut header);
+                    header.extend(signature_tokens);
+                    signature_tokens = header;
+                }
+                break;
+            }
+            ancestor = parent.parent();
+        }
+    }
     let mut body_tokens = Vec::new();
     if let Some(body) = body {
         collect_tokens(body, source, body.end_byte(), 0, &mut body_tokens);
@@ -789,6 +806,22 @@ mod tools {
         assert_ne!(
             body("fn f() -> u8 { let x = r\"x\"; 1 }\n"),
             body("fn f() -> u8 { let x = br\"x\"; 1 }\n"),
+        );
+    }
+
+    #[test]
+    fn rust_impl_constraints_change_every_method_signature() {
+        let signature = |source| {
+            parse_file("a.rs", source, Lang::Rust)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.kind == "method")
+                .unwrap()
+                .signature_hash
+        };
+        assert_ne!(
+            signature("struct S<T>;\nimpl<T: Copy> S<T> { fn run(&self) {} }\n"),
+            signature("struct S<T>;\nimpl<T: Clone> S<T> { fn run(&self) {} }\n"),
         );
     }
 

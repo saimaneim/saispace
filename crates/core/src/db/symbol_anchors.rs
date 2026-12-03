@@ -282,7 +282,7 @@ impl Db {
                 }
                 let updated = sqlx::query(
                     "UPDATE symbols SET removed_at = COALESCE(removed_at, ?1), last_seen_commit = ?2
-                     WHERE id = ?3",
+                     WHERE id = ?3 AND removed_at IS NULL",
                 )
                 .bind(&now)
                 .bind(commit)
@@ -385,7 +385,7 @@ impl Db {
             }
             let updated = sqlx::query(
                 "UPDATE symbols SET removed_at = COALESCE(removed_at, ?1), last_seen_commit = ?2
-                 WHERE id = ?3",
+                 WHERE id = ?3 AND removed_at IS NULL",
             )
             .bind(&now)
             .bind(commit)
