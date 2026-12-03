@@ -85,6 +85,13 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     .collect();
 
     let (files, walk_errors) = supported_files(root);
+    if walk_errors {
+        return Err(CoreError::Validation(
+            "the repository walk failed, so the index would be incomplete; fix the unreadable \
+             path and run it again"
+                .to_string(),
+        ));
+    }
     let mut to_retire = Vec::new();
     let mut all_blobs = HashMap::new();
     for (relative, path) in &files {

@@ -1033,6 +1033,28 @@ impl Db {
             // snapshot together with the symbols it produced.
             let disk = blake3::hash(&bytes).to_hex().to_string();
             let mut tx = self.pool().begin().await?;
+            // A memory edited or a file anchor replaced since the outer query
+            // must not produce an anchor from the old snapshot.
+            let current_memory: Option<(String, String)> =
+                sqlx::query_as("SELECT title, content FROM memories WHERE id = ?1")
+                    .bind(memory_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if current_memory.as_ref() != Some(&(title.clone(), content.clone())) {
+                continue;
+            }
+            let current_anchor: Option<(String, Option<String>)> = sqlx::query_as(
+                "SELECT anchor_commit, blob_sha FROM memory_anchors
+                 WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3",
+            )
+            .bind(memory_id)
+            .bind(&repo_root)
+            .bind(&file_path)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if current_anchor.as_ref() != Some(&(anchor_commit.clone(), blob_sha.clone())) {
+                continue;
+            }
             let indexed: Option<String> = sqlx::query_scalar(
                 "SELECT blob_sha FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ?2",
             )

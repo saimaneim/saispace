@@ -206,6 +206,7 @@ async fn an_untracked_file_anchor_compares_the_recorded_blob() {
         db.anchor_states(&[id]).await.expect("states").get(&id),
         Some(&saispace_core::models::AnchorState::Fresh)
     );
+    db.reanchor_memory(id).await.expect("reanchor");
 
     repo.write("notes.txt", "two\n");
     assert_eq!(
