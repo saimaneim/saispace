@@ -114,6 +114,8 @@ sai anchor index --full
 MID=$(sai memory save --title "add" --content "add sums two numbers" | head -1 | awk '{print $1}')
 sai anchor add "$MID" --symbol add --file lib.rs --kind body
 # anchored <id> to add (body)
+# a moved symbol swaps its old anchor atomically:
+# sai anchor add "$MID" --symbol add --file new.rs --replace add --replace-file lib.rs
 
 sai anchor refresh
 # memory | symbol | verdict | reason

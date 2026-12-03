@@ -27,8 +27,10 @@ signature and in the body. This is intentional under the current policy.
 | Go | `Type::Method`, `Function` | receiver type for methods |
 
 A function moved to another file keeps the same name but the old row receives
-`removed_at`; the old anchor becomes `orphaned`. Re-anchor manually in this
-phase. Phase 2's call-graph work will resolve moves.
+`removed_at`; the old anchor becomes `orphaned`. Swap it in one transaction
+with `sai anchor add <memory> --symbol <name> --file <new> --replace <name>
+--replace-file <old>`; the optional `--replace-file` defaults to `--file`.
+Phase 2's call-graph work will resolve moves on their own.
 
 ## Index
 
@@ -36,6 +38,7 @@ phase. Phase 2's call-graph work will resolve moves.
 sai anchor index --full          # all supported files
 sai anchor index                 # changed files + new/outdated parser entries
 sai anchor add <memory> --symbol <qualified> --file <path> --kind body
+sai anchor add <memory> --symbol <new> --file <new path> --replace <old> [--replace-file <old path>]
 sai anchor refresh --explain
 sai anchor explain <memory>
 sai anchor status [<memory>]
@@ -108,7 +111,8 @@ If the symbol moved to another file, the anchor stays `file` and requires
 manual re-anchoring:
 
 ```sh
-sai anchor add <memory> --symbol foo --file src/b.rs
+sai anchor add <memory> --symbol foo --file src/b.rs \
+  --replace foo --replace-file src/a.rs
 ```
 
 Policy A (resolve a unique `qualified_name` anywhere in HEAD) was rejected for

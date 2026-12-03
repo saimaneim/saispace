@@ -238,3 +238,66 @@ fn memory_refresh_reindexes_its_repo_and_rejects_another() {
     assert_ok(&before);
     assert!(stdout(&before).contains("fresh"), "{}", stdout(&before));
 }
+
+#[test]
+fn anchor_add_replace_swaps_a_moved_symbol() {
+    let sb = Sandbox::new("replace");
+    fs::create_dir_all(sb.repo().join("src")).expect("src");
+    fs::write(sb.repo().join("src/a.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "foo moved",
+        "--content",
+        "foo returns one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor",
+        "add",
+        &memory,
+        "--symbol",
+        "foo",
+        "--file",
+        "src/a.rs",
+    ]));
+
+    fs::remove_file(sb.repo().join("src/a.rs")).expect("remove");
+    fs::write(sb.repo().join("src/b.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+    sb.commit("move");
+    assert_ok(&sb.sai(&["anchor", "index"]));
+
+    let replaced = sb.sai(&[
+        "anchor",
+        "add",
+        &memory,
+        "--symbol",
+        "foo",
+        "--file",
+        "src/b.rs",
+        "--replace",
+        "foo",
+        "--replace-file",
+        "src/a.rs",
+    ]);
+    assert_ok(&replaced);
+    assert!(
+        stdout(&replaced).contains("src/b.rs"),
+        "{}",
+        stdout(&replaced)
+    );
+
+    let explain = sb.sai(&["anchor", "explain", &memory]);
+    assert_ok(&explain);
+    let text = stdout(&explain);
+    assert!(text.contains("src/b.rs"), "{text}");
+    assert!(!text.contains("src/a.rs"), "the old anchor is gone:\n{text}");
+    assert!(text.contains("fresh"), "{text}");
+}
