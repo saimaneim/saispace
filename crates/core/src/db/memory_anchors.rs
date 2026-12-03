@@ -169,6 +169,13 @@ pub fn files_in_text(root: &Path, text: &str, max: usize) -> Vec<String> {
     found.into_iter().collect()
 }
 
+/// The current blob of one explicit file anchor, read once per query.
+enum FileBlob {
+    Missing,
+    Unreadable,
+    Blob(Option<String>),
+}
+
 /// What the checkout holds for one anchored file.
 #[derive(Clone)]
 enum DiskFile {
@@ -434,7 +441,11 @@ impl Db {
             .await?;
         for file in files {
             let blob = git(repo_root, &["rev-parse", &format!("HEAD:{file}")])
-                .map(|sha| sha.trim().to_string());
+                .map(|sha| sha.trim().to_string())
+                .or_else(|| {
+                    git(repo_root, &["hash-object", "--", file]).map(|sha| sha.trim().to_string())
+                })
+                .filter(|sha| !sha.is_empty());
             sqlx::query(
                 "INSERT INTO memory_anchors
                    (memory_id, repo_root, file_path, anchor_commit, blob_sha, staleness_state, created_at)
@@ -604,12 +615,15 @@ impl Db {
         separated.push_unseparated(")");
         let rows: Vec<Anchor> = query.build_query_as().fetch_all(&self.pool).await?;
 
-        // One diff per (repo, commit): a batch of hits usually shares both.
+        // One diff per (repo, commit), and only for anchors with no blob to
+        // compare: a batch of hits usually shares both.
         let mut changed: HashMap<(String, String), BTreeSet<String>> = HashMap::new();
         for anchor in &rows {
-            changed
-                .entry((anchor.repo_root.clone(), anchor.head.clone()))
-                .or_default();
+            if anchor.blob_sha.is_none() {
+                changed
+                    .entry((anchor.repo_root.clone(), anchor.head.clone()))
+                    .or_default();
+            }
         }
         for ((root, commit), paths) in &mut changed {
             if let Some(out) = git(Path::new(root), &["diff", "--name-only", commit, "--"]) {
@@ -621,6 +635,7 @@ impl Db {
 
         let (symbol_states, symbol_files) = self.symbol_anchor_states(memory_ids).await?;
 
+        let mut blobs: HashMap<(String, String), FileBlob> = HashMap::new();
         let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
         for anchor in rows {
             // The symbol verdict is the finer one for its own file: a comment
@@ -632,28 +647,38 @@ impl Db {
             )) {
                 continue;
             }
-            let state = match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
-                AnchorFile::Missing => AnchorState::Orphaned,
-                AnchorFile::Unreadable => AnchorState::Stale,
-                AnchorFile::Bytes(bytes) => {
-                    // A recorded blob is the content baseline, even for an
-                    // untracked file that `git diff` never lists.
-                    if let Some(blob) = &anchor.blob_sha {
+            let key = (anchor.repo_root.clone(), anchor.file_path.clone());
+            let current = blobs.entry(key).or_insert_with(|| {
+                match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
+                    AnchorFile::Missing => FileBlob::Missing,
+                    AnchorFile::Unreadable => FileBlob::Unreadable,
+                    AnchorFile::Bytes(bytes) => {
                         let root = Path::new(&anchor.repo_root);
-                        if git_blob_hash(root, &anchor.file_path, &bytes).as_deref()
-                            == Some(blob.as_str())
+                        FileBlob::Blob(git_blob_hash(root, &anchor.file_path, &bytes))
+                    }
+                }
+            });
+            let state = if let Some(blob) = &anchor.blob_sha {
+                // A recorded blob is the content baseline, even for an
+                // untracked file that `git diff` never lists.
+                match current {
+                    FileBlob::Missing => AnchorState::Orphaned,
+                    FileBlob::Blob(Some(current)) if current == blob => AnchorState::Fresh,
+                    FileBlob::Unreadable | FileBlob::Blob(_) => AnchorState::Stale,
+                }
+            } else {
+                match current {
+                    FileBlob::Missing => AnchorState::Orphaned,
+                    FileBlob::Unreadable => AnchorState::Stale,
+                    FileBlob::Blob(_) => {
+                        if changed
+                            .get(&(anchor.repo_root.clone(), anchor.head.clone()))
+                            .is_some_and(|paths| paths.contains(&anchor.file_path))
                         {
-                            AnchorState::Fresh
-                        } else {
                             AnchorState::Stale
+                        } else {
+                            AnchorState::Fresh
                         }
-                    } else if changed
-                        .get(&(anchor.repo_root.clone(), anchor.head.clone()))
-                        .is_some_and(|paths| paths.contains(&anchor.file_path))
-                    {
-                        AnchorState::Stale
-                    } else {
-                        AnchorState::Fresh
                     }
                 }
             };
@@ -809,7 +834,14 @@ impl Db {
                 ))
             })?;
             let blob = git(root, &["rev-parse", &format!("HEAD:{}", anchor.file_path)])
-                .map(|sha| sha.trim().to_string());
+                .map(|sha| sha.trim().to_string())
+                // An untracked file has no committed blob; hash the working
+                // tree so later edits still compare against content.
+                .or_else(|| {
+                    git(root, &["hash-object", "--", &anchor.file_path])
+                        .map(|sha| sha.trim().to_string())
+                })
+                .filter(|sha| !sha.is_empty());
             refreshed.push((anchor, commit, blob));
         }
         if refreshed.is_empty() && live_symbols == 0 {

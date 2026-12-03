@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-9";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-10";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -413,6 +413,23 @@ fn collect_tokens(
     if node.kind() == "format_specifier" {
         collect_format_specifier(node, source, end_byte, depth, out);
         return;
+    }
+    // A debug f-string returns the source it shows, spaces included:
+    // `f"{x=}"` prints `x=` and `f"{ x = }"` prints ` x = `.
+    if node.kind() == "interpolation" {
+        let mut cursor = node.walk();
+        let debug = node.children(&mut cursor).any(|child| child.kind() == "=");
+        if debug {
+            let range = node.byte_range();
+            let visible_end = range.end.min(end_byte);
+            if range.start < visible_end {
+                out.push(Token::new(
+                    format!("debug_interpolation@{depth}"),
+                    source[range.start..visible_end].to_string(),
+                ));
+            }
+            return;
+        }
     }
     if node.child_count() == 0 {
         let range = node.byte_range();
@@ -823,6 +840,14 @@ mod tools {
         assert_ne!(
             body("def f():\n    return f\"{x:03}\"\n", Lang::Python),
             body("def f():\n    return f\"{x:04}\"\n", Lang::Python)
+        );
+        assert_ne!(
+            body("def f():\n    return f\"{x=}\"\n", Lang::Python),
+            body("def f():\n    return f\"{ x = }\"\n", Lang::Python)
+        );
+        assert_eq!(
+            body("def f():\n    return f\"{x+1}\"\n", Lang::Python),
+            body("def f():\n    return f\"{ x + 1 }\"\n", Lang::Python)
         );
         assert_ne!(
             body("fn f() -> &'static str { \"a\\n\" }", Lang::Rust),
