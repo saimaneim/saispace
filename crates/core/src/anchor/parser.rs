@@ -109,23 +109,28 @@ pub struct ParsedSymbol {
 }
 
 /// Latin-1 maps every byte to its own character, so a source file that is not
-/// UTF-8 still indexes, and search decodes it the same way. Python files honor
-/// their coding cookie: `é` as one byte and as UTF-8 are different text. A
-/// declared encoding we cannot decode returns `None`: unverifiable, not fresh.
+/// UTF-8 still indexes, and search decodes it the same way. A Python file is
+/// UTF-8 unless its cookie says otherwise, and a declared encoding we cannot
+/// decode returns `None`: unverifiable, not fresh.
 #[must_use]
 pub fn decode_source(path: &str, bytes: &[u8]) -> Option<String> {
     let is_python = std::path::Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
-    if is_python && let Some(encoding) = python_encoding(bytes) {
-        return match encoding.to_ascii_lowercase().as_str() {
-            "latin-1" | "latin1" | "iso-8859-1" => Some(bytes_iter(bytes)),
-            "utf-8" | "utf8" | "ascii" | "us-ascii" => {
-                std::str::from_utf8(bytes).ok().map(str::to_string)
-            }
-            // Python accepts many aliases we do not implement: never guess.
-            _ => None,
-        };
+    if is_python {
+        if let Some(encoding) = python_encoding(bytes) {
+            return match encoding.to_ascii_lowercase().as_str() {
+                "latin-1" | "latin1" | "iso-8859-1" => Some(bytes_iter(bytes)),
+                "utf-8" | "utf8" | "ascii" | "us-ascii" => {
+                    std::str::from_utf8(bytes).ok().map(str::to_string)
+                }
+                // Python accepts many aliases we do not implement: never guess.
+                _ => None,
+            };
+        }
+        // No cookie: Python would reject invalid UTF-8, so there is no source
+        // text to hash.
+        return std::str::from_utf8(bytes).ok().map(str::to_string);
     }
     Some(match std::str::from_utf8(bytes) {
         Ok(text) => text.to_string(),
@@ -137,39 +142,42 @@ fn bytes_iter(bytes: &[u8]) -> String {
     bytes.iter().map(|&byte| char::from(byte)).collect()
 }
 
-/// The declared source encoding of the first two lines: PEP 263 `coding:`,
-/// and the Vim `fileencoding=` modeline Python also honors.
-fn python_encoding(bytes: &[u8]) -> Option<String> {
-    let head = &bytes[..bytes.len().min(256)];
-    let text: String = bytes_iter(head);
-    let first_is_free = text.lines().next().is_none_or(|line| {
-        let line = line.trim();
-        line.is_empty() || line.starts_with('#')
-    });
-    for (index, line) in text.lines().take(2).enumerate() {
-        if index == 1 && !first_is_free {
-            // The cookie is only honored on line two when line one is free.
-            break;
-        }
-        let line = line.trim_start();
-        let Some(rest) = line.strip_prefix('#') else {
-            continue;
-        };
-        for marker in ["coding:", "coding=", "fileencoding="] {
-            if let Some((_, value)) = rest.split_once(marker) {
-                let name: String = value
-                    .trim()
-                    .trim_end_matches("-*-")
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                    .collect();
-                if !name.is_empty() {
-                    return Some(name);
-                }
+/// The cookie in one comment line: PEP 263 `coding:` and Vim's
+/// `fileencoding=`. The earliest marker wins, as in Python.
+fn encoding_in_line(line: &[u8]) -> Option<String> {
+    let line = bytes_iter(&line[..line.len().min(1024)]);
+    let rest = line.trim_start().strip_prefix('#')?;
+    let mut best: Option<(usize, String)> = None;
+    for marker in ["coding:", "coding=", "fileencoding="] {
+        if let Some(position) = rest.find(marker) {
+            let name: String = rest[position + marker.len()..]
+                .trim()
+                .trim_end_matches("-*-")
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .collect();
+            if !name.is_empty() && best.as_ref().is_none_or(|(seen, _)| position < *seen) {
+                best = Some((position, name));
             }
         }
     }
-    None
+    best.map(|(_, name)| name)
+}
+
+/// Python honors the cookie on line one, or on line two when line one is
+/// blank or a comment. Both lines are read whole, however long they are.
+fn python_encoding(bytes: &[u8]) -> Option<String> {
+    let mut lines = bytes.split(|&byte| byte == b'\n');
+    let first = lines.next().unwrap_or_default();
+    if let Some(encoding) = encoding_in_line(first) {
+        return Some(encoding);
+    }
+    let first = bytes_iter(&first[..first.len().min(1024)]);
+    let first = first.trim();
+    if !(first.is_empty() || first.starts_with('#')) {
+        return None;
+    }
+    lines.next().and_then(encoding_in_line)
 }
 
 fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
@@ -355,6 +363,7 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
                 | "parameters"
                 | "arguments"
                 | "type_parameters"
+                | "type_parameter_list"
                 | "type_arguments"
                 | "formal_parameters"
                 | "argument_list"
@@ -812,6 +821,15 @@ mod tools {
         )
         .unwrap();
         assert_eq!(joined[0].body_hash, split[0].body_hash);
+    }
+
+    #[test]
+    fn a_python_file_without_a_cookie_must_be_utf8() {
+        assert_eq!(decode_source("a.py", b"x = '\xe9'\n"), None);
+        assert_eq!(
+            decode_source("a.py", b"# coding: latin-1\nx = '\xe9'\n"),
+            Some("# coding: latin-1\nx = '\u{e9}'\n".to_string())
+        );
     }
 
     #[test]
