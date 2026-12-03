@@ -118,14 +118,19 @@ impl AnchorDbRow {
     }
 }
 
-fn mentions_qualified(text: &str, name: &str) -> bool {
-    let part = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
-    name.contains("::")
-        && text.match_indices(name).any(|(start, found)| {
-            !text[..start].ends_with(part)
-                && !text[start + found.len()..]
-                    .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+/// Byte ranges where `text` names the full `name`, not part of a longer one.
+fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    if !name.contains("::") {
+        return Vec::new();
+    }
+    text.match_indices(name)
+        .map(|(start, found)| start..start + found.len())
+        .filter(|range| {
+            !text[..range.start].ends_with(|c: char| word(c) || c == ':')
+                && !text[range.end..].starts_with(word)
         })
+        .collect()
 }
 
 fn mentions_identifier(text: &str, name: &str) -> bool {
@@ -596,19 +601,21 @@ impl Db {
             .bind(&file_path)
             .fetch_all(self.pool())
             .await?;
-            let names_qualified = symbols
-                .iter()
-                .any(|(_, qualified, _)| mentions_qualified(&text, qualified));
+            let mut rest = text.clone();
+            for (_, qualified, _) in &symbols {
+                for range in qualified_mentions(&text, qualified) {
+                    let blank = " ".repeat(range.len());
+                    rest.replace_range(range, &blank);
+                }
+            }
             let matches: Vec<_> = symbols
                 .into_iter()
                 .filter(|(_, qualified, _)| {
-                    if names_qualified {
-                        return mentions_qualified(&text, qualified);
-                    }
-                    qualified
-                        .rsplit("::")
-                        .next()
-                        .is_some_and(|name| mentions_identifier(&text, name))
+                    !qualified_mentions(&text, qualified).is_empty()
+                        || qualified
+                            .rsplit("::")
+                            .next()
+                            .is_some_and(|name| mentions_identifier(&rest, name))
                 })
                 .collect();
             let [(symbol_id, _, body_hash)] = matches.as_slice() else {

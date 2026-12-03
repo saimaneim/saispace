@@ -74,11 +74,8 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let mut to_retire = Vec::new();
     let mut all_blobs = HashMap::new();
     for (relative, path) in &files {
-        if let Ok(source) = std::fs::read_to_string(path) {
-            all_blobs.insert(
-                relative.clone(),
-                blake3::hash(source.as_bytes()).to_hex().to_string(),
-            );
+        if let Ok(source) = std::fs::read(path) {
+            all_blobs.insert(relative.clone(), blake3::hash(&source).to_hex().to_string());
         }
     }
     let mut targets = Vec::new();
@@ -135,12 +132,13 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let mut parsed_files = Vec::new();
     let mut parsers = ParserCache::default();
     for (relative, path) in targets {
-        let source = std::fs::read_to_string(&path)
+        let bytes = std::fs::read(&path)
             .map_err(|err| CoreError::Validation(format!("cannot read {relative}: {err}")))?;
         let Some(lang) = Lang::from_path(&path) else {
             continue;
         };
-        let blob = blake3::hash(source.as_bytes()).to_hex().to_string();
+        let blob = blake3::hash(&bytes).to_hex().to_string();
+        let source = String::from_utf8_lossy(&bytes);
         if !full && meta.get(&relative) == Some(&(blob.clone(), PARSER_VERSION.to_string())) {
             report.skipped += 1;
             continue;
@@ -195,6 +193,20 @@ mod tests {
         run(&["add", "."]);
         run(&["commit", "-qm", "first"]);
         dir
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_utf8_does_not_block_the_rest() {
+        let dir = repo();
+        std::fs::write(
+            dir.path().join("old.py"),
+            b"# caf\xe9\ndef f():\n    return 1\n",
+        )
+        .expect("write");
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        let report = index_repo(&db, dir.path(), true).await.expect("index");
+        assert_eq!(report.symbols, 2);
     }
 
     #[tokio::test]

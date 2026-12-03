@@ -144,10 +144,8 @@ fn normalized_file(root: &std::path::Path, file: &str) -> CliResult<String> {
     } else {
         std::env::current_dir()?.join(path)
     };
-    Ok(
-        saispace_core::db::memory_anchors::relative_posix(root, &absolute)
-            .unwrap_or_else(|| file.to_string()),
-    )
+    saispace_core::db::memory_anchors::relative_posix(root, &absolute)
+        .ok_or_else(|| CliError::Usage(format!("{file} does not exist in {}", root.display())))
 }
 
 fn has_commit(root: &std::path::Path, commit: &str) -> bool {

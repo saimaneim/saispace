@@ -52,3 +52,21 @@ async fn backfill_prefers_the_qualified_name() {
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
     assert_eq!(status(&db, id).await[0].qualified_name, "Alpha::run");
 }
+
+#[tokio::test]
+async fn backfill_skips_a_memory_that_names_two_symbols() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "struct Alpha; struct Beta;\nimpl Alpha { fn run() {} }\nimpl Beta { fn stop() {} }\n",
+    );
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "runner", "Alpha::run and stop").await;
+    db.add_file_anchor(id, repo.path(), "src/lib.rs")
+        .await
+        .expect("anchor");
+
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
+}

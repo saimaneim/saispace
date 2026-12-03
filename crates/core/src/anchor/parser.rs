@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-4";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-5";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -237,15 +237,27 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
                 | "arguments"
                 | "type_parameters"
                 | "type_arguments"
+                | "formal_parameters"
+                | "argument_list"
+                | "parameter_list"
+                | "literal_value"
+                | "array"
+                | "object"
+                | "list"
+                | "dictionary"
+                | "set"
         )
     });
-    if node.kind() != "," || !in_list {
+    let follows_item = node
+        .prev_sibling()
+        .is_some_and(|previous| !matches!(previous.kind(), "[" | ","));
+    if node.kind() != "," || !in_list || !follows_item {
         return false;
     }
     let mut next = node.next_sibling();
     while let Some(sibling) = next {
         if !sibling.kind().contains("comment") {
-            return matches!(sibling.kind(), ")" | "}" | ">");
+            return matches!(sibling.kind(), ")" | "}" | "]" | ">");
         }
         next = sibling.next_sibling();
     }
@@ -522,6 +534,39 @@ mod tools {
                 run("class A { @second run() {} }")
             );
         }
+    }
+
+    #[test]
+    fn trailing_commas_are_optional_in_every_language() {
+        let body = |source: &str, lang| parse_file("a", source, lang).unwrap()[0].body_hash.clone();
+        let same = [
+            (
+                Lang::Python,
+                "def f():\n    g([1], 2)\n",
+                "def f():\n    g([1,], 2,)\n",
+            ),
+            (
+                Lang::TypeScript,
+                "function f() { g([1], { a: 1 }); }",
+                "function f() { g([1,], { a: 1, },); }",
+            ),
+            (
+                Lang::Go,
+                "package p\nfunc f() { g(T{1}) }\n",
+                "package p\nfunc f() { g(T{1,},) }\n",
+            ),
+        ];
+        for (lang, plain, comma) in same {
+            assert_eq!(body(plain, lang), body(comma, lang), "{lang:?}");
+        }
+        assert_ne!(
+            body("def f():\n    g((1))\n", Lang::Python),
+            body("def f():\n    g((1,))\n", Lang::Python)
+        );
+        assert_ne!(
+            body("function f() { g([]); }", Lang::JavaScript),
+            body("function f() { g([,]); }", Lang::JavaScript)
+        );
     }
 
     #[test]
