@@ -62,7 +62,7 @@ cargo test -p saispace-core --test anchor_backfill
 SAI_REAL_REPO=/path/to/repo cargo test -p saispace-core \
   --test anchor_corpus_real_history -- --ignored --nocapture
 
-SAI=$CARGO_TARGET_DIR/release/sai scripts/anchor-bench.sh 5
+SAI="$PWD/target/release/sai" scripts/anchor-bench.sh 5
 ```
 
 ## Scope confirmation

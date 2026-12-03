@@ -3,6 +3,8 @@
 # and times an incremental `sai anchor refresh` from a clean index each run.
 #   SAI=/path/to/sai scripts/anchor-bench.sh [runs]
 set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 
 sai="${SAI:-sai}"
 runs="${1:-3}"
