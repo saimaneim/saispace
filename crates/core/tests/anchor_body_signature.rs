@@ -49,6 +49,15 @@ async fn anchor_body_vs_signature_policy() {
         "{hits:?}"
     );
 
+    db.reanchor_memory(body_memory).await.expect("reanchor");
+    assert_eq!(status(&db, body_memory).await[0].verdict, "fresh");
+
+    repo.write("src/lib.rs", "fn other() {}\n");
+    repo.commit("remove");
+    index(&db, &repo, false).await;
+    assert!(db.reanchor_memory(body_memory).await.is_err());
+    assert_ne!(status(&db, body_memory).await[0].verdict, "fresh");
+
     let file_verdict = evaluate_staleness(
         &AnchorSnapshot {
             kind: AnchorKind::File,

@@ -319,6 +319,7 @@ impl Db {
         commit: Option<&str>,
     ) -> CoreResult<usize> {
         let now = Utc::now().to_rfc3339();
+        let mut tx = self.pool().begin().await?;
         let updated = sqlx::query(
             "UPDATE symbols SET removed_at = COALESCE(removed_at, ?1), last_seen_commit = ?2
              WHERE file_path = ?3 AND removed_at IS NULL",
@@ -326,12 +327,13 @@ impl Db {
         .bind(now)
         .bind(commit)
         .bind(file_path)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM symbol_parse_meta WHERE file_path = ?1")
             .bind(file_path)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(usize::try_from(updated.rows_affected()).unwrap_or(0))
     }
 
