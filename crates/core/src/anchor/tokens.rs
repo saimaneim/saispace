@@ -23,11 +23,11 @@ impl Token {
 
     fn ignorable(&self) -> bool {
         let kind = self.kind.as_str();
+        // Comment and trivia kinds are named by every grammar. Operators such
+        // as Python's `//` must stay: a `//` that becomes `//=` is a semantic
+        // edit, not a comment.
         kind.contains("comment")
             || kind.contains("whitespace")
-            || kind.starts_with("//")
-            || kind.starts_with("/*")
-            || kind.starts_with("*/")
             || kind.starts_with("line_continuation")
     }
 }

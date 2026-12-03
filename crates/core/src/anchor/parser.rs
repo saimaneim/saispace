@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-6";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-7";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -76,7 +76,9 @@ impl Lang {
 
     fn query(self) -> &'static str {
         match self {
-            Self::Rust => "[(function_item) (struct_item) (trait_item)] @symbol",
+            Self::Rust => {
+                "[(function_item) (function_signature_item) (struct_item) (trait_item)] @symbol"
+            }
             Self::Python => "[(function_definition) (class_definition)] @symbol",
             Self::TypeScript | Self::Tsx => {
                 "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration) (abstract_class_declaration)] @symbol"
@@ -108,6 +110,18 @@ pub struct ParsedSymbol {
 
 fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
     &source[node.byte_range()]
+}
+
+/// The node's tokens with no separators, so `Foo< T >` and `Foo<T>` name the
+/// same type and a formatting-only edit does not change a qualified name.
+fn normalized_text(node: Node<'_>, source: &str) -> String {
+    let mut tokens = Vec::new();
+    collect_tokens(node, source, node.end_byte(), 0, &mut tokens);
+    tokens
+        .into_iter()
+        .filter(|token| !token.kind.starts_with("node_"))
+        .map(|token| token.text)
+        .collect()
 }
 
 fn name_of(node: Node<'_>, source: &str) -> Option<String> {
@@ -147,17 +161,31 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
     let mut cursor = node.parent();
     while let Some(parent) = cursor {
         let name = match (lang, parent.kind()) {
-            (Lang::Rust, "impl_item" | "mod_item" | "trait_item" | "struct_item" | "enum_item") => {
-                parent
+            (Lang::Rust, "impl_item") => {
+                let target = parent
                     .child_by_field_name("type")
-                    .or_else(|| parent.child_by_field_name("name"))
-                    .map(|n| text(n, source).to_string())
+                    .map(|node| normalized_text(node, source));
+                let trait_name = parent
+                    .child_by_field_name("trait")
+                    .map(|node| normalized_text(node, source));
+                match (target, trait_name) {
+                    // Two impls of different traits for one type both contain
+                    // `fmt`; `<X as Display>` keeps them apart.
+                    (Some(target), Some(trait_name)) => Some(format!("<{target} as {trait_name}>")),
+                    (Some(target), None) => Some(target),
+                    _ => None,
+                }
             }
+            (Lang::Rust, "mod_item" | "trait_item" | "struct_item" | "enum_item") => parent
+                .child_by_field_name("type")
+                .or_else(|| parent.child_by_field_name("name"))
+                .map(|node| normalized_text(node, source)),
             (
                 Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
                 "class_definition" | "class_declaration" | "abstract_class_declaration" | "class",
-            )
-            | (Lang::Go, "type_declaration") => name_of(parent, source),
+            ) => name_of(parent, source),
+            // A Go `type_spec` is named by itself: siblings in a grouped
+            // `type (...)` must not become its namespace.
             _ => None,
         };
         if let Some(name) = name {
@@ -170,6 +198,20 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
 
 fn go_receiver(node: Node<'_>, source: &str) -> Option<String> {
     let receiver = node.child_by_field_name("receiver")?;
+    if let Some(ty) = receiver
+        .named_child(0)
+        .and_then(|parameter| parameter.child_by_field_name("type"))
+    {
+        let text = normalized_text(ty, source);
+        let text = text.split('[').next().unwrap_or(&text);
+        return Some(
+            text.trim_start_matches('*')
+                .rsplit('.')
+                .next()
+                .unwrap_or(text)
+                .to_string(),
+        );
+    }
     let raw = text(receiver, source).trim();
     let raw = raw.trim_start_matches('(').trim_end_matches(')').trim();
     let raw = raw.split('[').next().unwrap_or(raw);
@@ -189,13 +231,12 @@ fn qualified_name(node: Node<'_>, source: &str, lang: Lang, name: &str) -> Strin
 
 fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
     match (lang, node.kind()) {
-        (Lang::Rust, "function_item") | (Lang::Python, "function_definition") => {
-            Some(if has_method_parent(node, lang) {
-                "method"
-            } else {
-                "function"
-            })
-        }
+        (Lang::Rust, "function_item" | "function_signature_item")
+        | (Lang::Python, "function_definition") => Some(if has_method_parent(node, lang) {
+            "method"
+        } else {
+            "function"
+        }),
         (Lang::Rust, "struct_item") => Some("struct"),
         (Lang::Rust, "trait_item") => Some("trait"),
         (
@@ -318,6 +359,11 @@ fn collect_tokens(
     {
         return;
     }
+    // A comment may expose its `//` or `/*` marker as a child token. Drop the
+    // whole subtree: a comment-only edit must keep every hash.
+    if node.kind().contains("comment") {
+        return;
+    }
     if node.child_count() == 0 {
         let range = node.byte_range();
         if range.start < end_byte {
@@ -331,11 +377,32 @@ fn collect_tokens(
     }
     let mut cursor = node.walk();
     if cursor.goto_first_child() {
+        // Named non-leaf nodes carry block structure that Python indentation
+        // changes without touching any leaf: two statements of sibling suites
+        // can swap and keep the same leaves. Enter/exit markers keep it.
+        let structural = node.is_named() && !node.kind().contains("comment");
+        if structural {
+            out.push(Token::new("node_start", node.kind()));
+        }
+        if node.kind() == "raw_string_literal" {
+            // The `r`, `br` or `r#` prefix is a hidden grammar token, so it
+            // never reaches a leaf: changing `r"x"` to `br"x"` is semantic.
+            let prefix: String = text(node, source)
+                .chars()
+                .take_while(|c| *c != '"')
+                .collect();
+            if !prefix.is_empty() {
+                out.push(Token::new("raw_string_prefix", prefix));
+            }
+        }
         loop {
             collect_tokens(cursor.node(), source, end_byte, depth + 1, out);
             if !cursor.goto_next_sibling() {
                 break;
             }
+        }
+        if structural {
+            out.push(Token::new("node_end", node.kind()));
         }
     }
 }
@@ -610,6 +677,118 @@ mod tools {
         assert_ne!(
             body("fn f() -> i32 { g() }", Lang::Rust),
             body("fn f() -> i32 { g(); }", Lang::Rust)
+        );
+    }
+
+    #[test]
+    fn python_floor_division_is_semantic() {
+        let body = |source| {
+            parse_file("a.py", source, Lang::Python).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_ne!(
+            body("def f(a, b):\n    a // b\n    return a\n"),
+            body("def f(a, b):\n    a //= b\n    return a\n"),
+        );
+    }
+
+    #[test]
+    fn sibling_blocks_keep_their_structure() {
+        let body = |source| {
+            parse_file("a.py", source, Lang::Python).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_ne!(
+            body("def f(x):\n    if x:\n        return 1\n    else:\n        return 2\n"),
+            body("def f(x):\n    if x:\n        return 2\n    else:\n        return 1\n"),
+        );
+    }
+
+    #[test]
+    fn rust_trait_impls_keep_distinct_names() {
+        let symbols = parse_file(
+            "a.rs",
+            "struct X;\nimpl Display for X { fn fmt() {} }\nimpl Debug for X { fn fmt() {} }\n",
+            Lang::Rust,
+        )
+        .expect("parse");
+        let names: Vec<_> = symbols
+            .iter()
+            .filter(|symbol| symbol.kind == "method")
+            .map(|symbol| symbol.qualified_name.as_str())
+            .collect();
+        assert!(names.contains(&"<X as Display>::fmt"), "{names:?}");
+        assert!(names.contains(&"<X as Debug>::fmt"), "{names:?}");
+    }
+
+    #[test]
+    fn rust_impl_formatting_keeps_the_qualified_name() {
+        let name = |source| {
+            parse_file("a.rs", source, Lang::Rust).unwrap()[0]
+                .qualified_name
+                .clone()
+        };
+        assert_eq!(
+            name("struct Foo<T>;\nimpl<T> Foo<T> { fn run() {} }\n"),
+            name("struct Foo<T>;\nimpl<T> Foo< T > { fn run() {} }\n"),
+        );
+    }
+
+    #[test]
+    fn rust_trait_methods_without_a_body_are_symbols() {
+        let symbols =
+            parse_file("a.rs", "trait T {\n    fn run(&self);\n}\n", Lang::Rust).expect("parse");
+        assert!(
+            symbols
+                .iter()
+                .any(|symbol| symbol.qualified_name == "T::run" && symbol.kind == "method"),
+            "{symbols:?}"
+        );
+    }
+
+    #[test]
+    fn go_types_do_not_borrow_a_sibling_name() {
+        let grouped = parse_file(
+            "a.go",
+            "package p\ntype (A struct{}; B struct{ X int })\n",
+            Lang::Go,
+        )
+        .unwrap();
+        let names: Vec<_> = grouped.iter().map(|s| s.qualified_name.as_str()).collect();
+        assert!(names.contains(&"B"), "{names:?}");
+        assert!(!names.contains(&"A::B"), "{names:?}");
+    }
+
+    #[test]
+    fn go_receiver_ignores_comments() {
+        let plain = parse_file(
+            "a.go",
+            "package p\ntype T struct{}\nfunc (t T) Run() {}\n",
+            Lang::Go,
+        )
+        .unwrap();
+        let commented = parse_file(
+            "a.go",
+            "package p\ntype T struct{}\nfunc (t T /* note */) Run() {}\n",
+            Lang::Go,
+        )
+        .unwrap();
+        assert_eq!(plain[1].qualified_name, "T::Run");
+        assert_eq!(plain[1].qualified_name, commented[1].qualified_name);
+    }
+
+    #[test]
+    fn rust_raw_string_prefixes_are_semantic() {
+        let body = |source| {
+            parse_file("a.rs", source, Lang::Rust).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_ne!(
+            body("fn f() -> u8 { let x = r\"x\"; 1 }\n"),
+            body("fn f() -> u8 { let x = br\"x\"; 1 }\n"),
         );
     }
 
