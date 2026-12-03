@@ -123,41 +123,39 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// An old path may already be gone from disk when its symbol moves.
+/// An old path may already be gone from disk when its symbol moves. A
+/// relative path is resolved from where the command runs, like `--file`, so
+/// `--replace-file a.rs` from `src/` names `src/a.rs`.
 fn normalized_gone_file(root: &std::path::Path, file: &str) -> CliResult<String> {
+    let root = root
+        .canonicalize()
+        .map_err(|_| CliError::Usage(format!("{} does not exist", root.display())))?;
     let path = std::path::Path::new(file);
-    if path.is_absolute() {
-        let root = root
-            .canonicalize()
-            .map_err(|_| CliError::Usage(format!("{} does not exist", root.display())))?;
-        let parent = path.parent().unwrap_or(path);
-        let parent = parent
-            .canonicalize()
-            .map_err(|_| CliError::Usage(format!("{file} does not exist in {}", root.display())))?;
-        let candidate = parent.join(path.file_name().unwrap_or_default());
-        return saispace_core::db::memory_anchors::relative_posix(&root, &candidate)
-            .ok_or_else(|| CliError::Usage(format!("{file} is outside {}", root.display())));
-    }
-    let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::Normal(part) => parts.push(part.to_string_lossy()),
-            std::path::Component::CurDir => {}
-            _ => {
-                return Err(CliError::Usage(format!(
-                    "{file} is outside {}",
-                    root.display()
-                )));
-            }
-        }
-    }
-    if parts.is_empty() {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let Some(name) = absolute.file_name() else {
         return Err(CliError::Usage(format!(
             "{file} is outside {}",
             root.display()
         )));
-    }
-    Ok(parts.join("/"))
+    };
+    let parent = absolute
+        .parent()
+        .unwrap_or(&absolute)
+        .canonicalize()
+        .map_err(|_| CliError::Usage(format!("{file} does not exist in {}", root.display())))?;
+    let candidate = parent.join(name);
+    let relative = candidate
+        .strip_prefix(&root)
+        .map_err(|_| CliError::Usage(format!("{file} is outside {}", root.display())))?;
+    Ok(relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/"))
 }
 
 async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {

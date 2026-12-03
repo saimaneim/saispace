@@ -58,9 +58,13 @@ impl Sandbox {
     }
 
     fn sai(&self, args: &[&str]) -> Output {
+        self.sai_in(&self.repo(), args)
+    }
+
+    fn sai_in(&self, dir: &Path, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_sai"))
             .args(args)
-            .current_dir(self.repo())
+            .current_dir(dir)
             .env("SAISPACE_DB_PATH", self.db())
             .env("SAISPACE_AGENT_NAME", "anchor-test")
             .output()
@@ -297,4 +301,58 @@ fn anchor_add_replace_swaps_a_moved_symbol() {
         "the old anchor is gone:\n{text}"
     );
     assert!(text.contains("fresh"), "{text}");
+}
+
+#[test]
+fn anchor_add_replace_resolves_a_gone_file_from_the_current_directory() {
+    let sb = Sandbox::new("replace-subdir");
+    fs::create_dir_all(sb.repo().join("src")).expect("src");
+    fs::write(sb.repo().join("src/a.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "foo moved",
+        "--content",
+        "foo returns one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src/a.rs",
+    ]));
+
+    fs::remove_file(sb.repo().join("src/a.rs")).expect("remove");
+    fs::write(sb.repo().join("src/b.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+    sb.commit("move");
+    assert_ok(&sb.sai(&["anchor", "index"]));
+
+    let src = sb.repo().join("src");
+    let replaced = sb.sai_in(
+        &src,
+        &[
+            "anchor",
+            "add",
+            &memory,
+            "--symbol",
+            "foo",
+            "--file",
+            "b.rs",
+            "--replace",
+            "foo",
+            "--replace-file",
+            "a.rs",
+        ],
+    );
+    assert_ok(&replaced);
+    assert!(
+        stdout(&replaced).contains("src/b.rs"),
+        "{}",
+        stdout(&replaced)
+    );
 }
