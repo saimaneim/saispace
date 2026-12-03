@@ -177,3 +177,18 @@ async fn backfill_ignores_another_symbols_qualified_name() {
         );
     }
 }
+
+#[tokio::test]
+async fn backfill_does_not_match_inside_a_dollar_identifier() {
+    let repo = Repo::new();
+    repo.write("src/a.js", "function foo() {}\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "cart", "reuse $foo for the cart").await;
+    db.add_file_anchor(id, repo.path(), "src/a.js")
+        .await
+        .expect("anchor");
+
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
+}

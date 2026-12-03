@@ -10,13 +10,15 @@ use ignore::WalkBuilder;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
+/// A UTF-8 relative path with `/` separators, or `None` when a component
+/// cannot be represented: two names that differ only in invalid bytes would
+/// otherwise share one index key.
+fn relative(root: &Path, path: &Path) -> Option<String> {
+    let mut parts = Vec::new();
+    for component in path.strip_prefix(root).unwrap_or(path).components() {
+        parts.push(component.as_os_str().to_str()?.to_string());
+    }
+    Some(parts.join("/"))
 }
 
 fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
@@ -34,7 +36,10 @@ fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
         if Lang::from_path(&path).is_none() {
             continue;
         }
-        files.push((relative(root, &path), path));
+        let Some(relative) = relative(root, &path) else {
+            continue;
+        };
+        files.push((relative, path));
     }
     (files, errors)
 }
@@ -146,9 +151,7 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             continue;
         };
         let blob = blake3::hash(&bytes).to_hex().to_string();
-        // Latin-1 maps every byte to its own character, so no edit is lost.
-        let source = String::from_utf8(bytes)
-            .unwrap_or_else(|err| err.as_bytes().iter().map(|&b| char::from(b)).collect());
+        let source = crate::anchor::decode_source(&bytes);
         if !full && meta.get(&relative) == Some(&(blob.clone(), PARSER_VERSION.to_string())) {
             report.skipped += 1;
             continue;
@@ -205,7 +208,7 @@ mod tests {
         run(&["init", "-q"]);
         std::fs::write(dir.path().join("lib.rs"), "pub fn a() -> i32 { 1 }\n").expect("write");
         run(&["add", "."]);
-        run(&["commit", "-qm", "first"]);
+        run(&["-c", "commit.gpgSign=false", "commit", "-qm", "first"]);
         dir
     }
 
@@ -265,6 +268,26 @@ mod tests {
             0,
             "an old tombstone is not a new removal"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_non_utf8_name_is_not_folded_into_another_key() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = repo();
+        let name = std::ffi::OsStr::from_bytes(b"caf\xe9.rs");
+        std::fs::write(dir.path().join(name), "pub fn b() -> i32 { 2 }\n").expect("write");
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        index_repo(&db, dir.path(), true).await.expect("index");
+
+        let paths: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT file_path FROM symbols ORDER BY file_path")
+                .fetch_all(db.pool())
+                .await
+                .expect("paths");
+        assert_eq!(paths, ["lib.rs"], "the undecodable name is skipped");
     }
 
     #[tokio::test]

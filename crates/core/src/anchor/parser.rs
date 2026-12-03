@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-8";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-9";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -106,6 +106,16 @@ pub struct ParsedSymbol {
     pub content_hash: String,
     pub signature_hash: String,
     pub body_hash: String,
+}
+
+/// Latin-1 maps every byte to its own character, so a source file that is not
+/// UTF-8 still indexes, and search decodes it the same way.
+#[must_use]
+pub fn decode_source(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => bytes.iter().map(|&byte| char::from(byte)).collect(),
+    }
 }
 
 fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
@@ -268,6 +278,9 @@ fn body_node(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
 }
 
 fn is_optional_trailing_comma(node: Node<'_>) -> bool {
+    if node.kind() != "," {
+        return false;
+    }
     let in_list = node.parent().is_some_and(|parent| {
         matches!(
             parent.kind(),
@@ -284,6 +297,8 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
                 | "parameter_list"
                 | "literal_value"
                 | "array"
+                | "array_expression"
+                | "where_clause"
                 | "object"
                 | "list"
                 | "dictionary"
@@ -295,7 +310,7 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
         previous = previous.and_then(|sibling| sibling.prev_sibling());
     }
     let follows_item = previous.is_some_and(|sibling| !matches!(sibling.kind(), "[" | ","));
-    if node.kind() != "," || !in_list || !follows_item {
+    if !in_list || !follows_item {
         return false;
     }
     let mut next = node.next_sibling();
@@ -305,21 +320,25 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
         }
         next = sibling.next_sibling();
     }
-    false
+    // A `where_clause` ends with its optional comma, so nothing follows it.
+    node.parent()
+        .is_some_and(|parent| parent.kind() == "where_clause")
 }
 
 /// A JavaScript or TypeScript statement may end with or without `;`, and Go
 /// separates the statements of one list the same way: `g(); h()` and a newline
 /// between the calls build the same program.
 fn is_optional_terminator(node: Node<'_>) -> bool {
-    if node.kind() == ";"
-        && node
-            .parent()
-            .is_some_and(|parent| parent.kind() == "statement_list")
+    if node.kind() != ";" {
+        return false;
+    }
+    if node
+        .parent()
+        .is_some_and(|parent| parent.kind() == "statement_list")
     {
         return true;
     }
-    let Some(parent) = node.parent().filter(|_| node.kind() == ";") else {
+    let Some(parent) = node.parent() else {
         return false;
     };
     let ends_statement = matches!(
@@ -675,6 +694,21 @@ mod tools {
         let value = parse("fn f() { g((1)); }\n");
         let tuple = parse("fn f() { g((1,)); }\n");
         assert_ne!(value.body_hash, tuple.body_hash);
+
+        // rustfmt wraps long arrays and where clauses with a trailing comma.
+        let flat = parse("fn f() { let a = [1, 2]; }\n");
+        let wrapped = parse("fn f() {\n    let a = [\n        1,\n        2,\n    ];\n}\n");
+        assert_eq!(flat.body_hash, wrapped.body_hash);
+
+        let signature = |source| {
+            parse_file("a.rs", source, Lang::Rust).unwrap()[0]
+                .signature_hash
+                .clone()
+        };
+        assert_eq!(
+            signature("fn g<T>(x: T) -> T where T: Clone { x }\n"),
+            signature("fn g<T>(x: T) -> T\nwhere\n    T: Clone,\n{\n    x\n}\n")
+        );
     }
 
     #[test]

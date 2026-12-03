@@ -159,6 +159,11 @@ async fn an_unreadable_anchored_file_is_not_reported_as_removed() {
     let mut locked = original.clone();
     locked.set_mode(0o000);
     std::fs::set_permissions(&path, locked).expect("chmod");
+    if std::fs::read(&path).is_ok() {
+        // A privileged test process ignores the mode; there is nothing to test.
+        std::fs::set_permissions(&path, original).expect("restore");
+        return;
+    }
     let rows = support::status(&db, id).await;
     std::fs::set_permissions(&path, original).expect("restore");
 
@@ -203,5 +208,30 @@ async fn status_reports_an_edit_that_was_not_indexed() {
 
     let rows = support::status(&db, id).await;
     assert_eq!(rows[0].verdict, "stale");
-    assert_eq!(rows[0].reason.as_deref(), Some("file_changed"));
+    assert_eq!(rows[0].reason.as_deref(), Some("body_changed"));
+
+    repo.write("src/lib.rs", "// Note.\npub fn needle() -> u8 { 2 }\n");
+    let rows = support::status(&db, id).await;
+    assert_eq!(rows[0].verdict, "stale", "the body still differs");
+    assert_eq!(rows[0].reason.as_deref(), Some("body_changed"));
+}
+
+#[tokio::test]
+async fn a_cosmetic_edit_that_was_not_indexed_is_not_a_symbol_change() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn needle() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "needle", "needle starts at one.").await;
+    anchor(&db, &repo, id, "src/lib.rs", "needle", AnchorKind::Body).await;
+
+    repo.write(
+        "src/lib.rs",
+        "// A note.\npub fn needle() -> u8 {\n    1\n}\n",
+    );
+
+    let rows = support::status(&db, id).await;
+    assert_eq!(rows[0].verdict, "fresh", "{rows:?}");
 }

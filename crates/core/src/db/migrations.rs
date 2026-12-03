@@ -136,6 +136,22 @@ pub fn legacy_checksum(migration: &Migration) -> Vec<u8> {
     Sha384::digest(migration.sql.as_bytes()).to_vec()
 }
 
+/// The same SQL with LF line endings, whatever the build embedded. A history
+/// written on either line ending must verify against both forms.
+#[must_use]
+pub fn lf_checksum(migration: &Migration) -> String {
+    blake3::hash(lf_sql(migration.sql).as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+/// Legacy sha384 of the LF form, mirroring [`lf_checksum`].
+#[must_use]
+pub fn lf_legacy_checksum(migration: &Migration) -> Vec<u8> {
+    use sha2::{Digest as _, Sha384};
+    Sha384::digest(lf_sql(migration.sql).as_bytes()).to_vec()
+}
+
 /// The same SQL with CRLF line endings. A Windows build from before
 /// `.gitattributes` forced LF recorded this checksum; verification accepts
 /// either form and nothing else.
@@ -153,8 +169,12 @@ pub fn crlf_legacy_checksum(migration: &Migration) -> Vec<u8> {
     Sha384::digest(crlf_sql(migration.sql).as_bytes()).to_vec()
 }
 
+fn lf_sql(sql: &str) -> String {
+    sql.replace("\r\n", "\n")
+}
+
 fn crlf_sql(sql: &str) -> String {
-    sql.replace("\r\n", "\n").replace('\n', "\r\n")
+    lf_sql(sql).replace('\n', "\r\n")
 }
 
 fn find(version: i64) -> Option<&'static Migration> {
@@ -326,7 +346,9 @@ fn verify_state(state: &MigrationState) -> CoreResult<()> {
                  by a different build"
             )));
         };
-        if *recorded != legacy_checksum(migration) && *recorded != crlf_legacy_checksum(migration) {
+        if *recorded != lf_legacy_checksum(migration)
+            && *recorded != crlf_legacy_checksum(migration)
+        {
             return Err(CoreError::Schema(format!(
                 "legacy checksum mismatch for migration {version} ({}): restore the original \
                  migration or a database backup",
@@ -344,7 +366,7 @@ fn verify_state(state: &MigrationState) -> CoreResult<()> {
             )));
         };
         let expected = checksum(migration);
-        if row.checksum != expected && row.checksum != crlf_checksum(migration) {
+        if row.checksum != lf_checksum(migration) && row.checksum != crlf_checksum(migration) {
             return Err(CoreError::Schema(format!(
                 "checksum mismatch for migration {} ({}): recorded {}, file is {expected}. \
                  Restore the original migration or a database backup",
