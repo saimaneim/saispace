@@ -64,18 +64,18 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
             let memory_id = runtime.block_on(db.resolve_memory_id(&args.memory_id))?;
             let kind = AnchorKind::parse(&args.kind)
                 .ok_or_else(|| CliError::Usage(format!("unknown anchor kind '{}'", args.kind)))?;
+            let file = normalized_file(&root, &args.file)?;
             if kind == AnchorKind::File {
                 runtime.block_on(db.anchor_memory(
                     memory_id,
                     &root,
-                    std::slice::from_ref(&args.file),
+                    std::slice::from_ref(&file),
                 ))?;
             } else {
-                let Some(symbol_id) = runtime.block_on(db.symbol_id(&args.file, &args.symbol))?
-                else {
+                let Some(symbol_id) = runtime.block_on(db.symbol_id(&file, &args.symbol))? else {
                     return Err(CliError::Usage(format!(
                         "symbol '{}' not found in {}; run `sai anchor index` first",
-                        args.symbol, args.file
+                        args.symbol, file
                     )));
                 };
                 runtime.block_on(db.add_symbol_anchor(memory_id, symbol_id, kind))?;
@@ -125,6 +125,19 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn normalized_file(root: &std::path::Path, file: &str) -> CliResult<String> {
+    let path = std::path::Path::new(file);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    Ok(
+        saispace_core::db::memory_anchors::relative_posix(root, &absolute)
+            .unwrap_or_else(|| file.to_string()),
+    )
 }
 
 fn causing_commit(root: &std::path::Path, file: &str) -> Option<String> {

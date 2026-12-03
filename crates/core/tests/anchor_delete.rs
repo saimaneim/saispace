@@ -35,3 +35,34 @@ async fn anchor_delete_is_orphaned() {
         .expect("search");
     assert!(hits.iter().any(|hit| hit.title == "deleted"));
 }
+
+#[tokio::test]
+async fn full_index_retires_deleted_files_and_sets_metadata() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn kept() {}\n");
+    repo.write("src/b.rs", "pub fn gone() {}\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let memory_id = memory(&db, "gone", "The gone function is anchored.").await;
+    anchor(&db, memory_id, "src/b.rs", "gone", AnchorKind::Body).await;
+
+    repo.remove("src/b.rs");
+    repo.commit("delete file");
+    index(&db, &repo, true).await;
+
+    let rows = status(&db, memory_id).await;
+    assert_eq!(rows[0].verdict, "orphaned");
+    let removed: Option<String> =
+        sqlx::query_scalar("SELECT removed_at FROM symbols WHERE file_path = 'src/b.rs'")
+            .fetch_one(db.pool())
+            .await
+            .expect("symbol");
+    assert!(removed.is_some());
+    assert!(
+        db.symbol_parse_meta("src/b.rs")
+            .await
+            .expect("meta")
+            .is_none()
+    );
+}

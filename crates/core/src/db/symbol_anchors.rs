@@ -118,6 +118,11 @@ impl AnchorDbRow {
     }
 }
 
+fn mentions_identifier(text: &str, name: &str) -> bool {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|word| word == name)
+}
+
 impl Db {
     /// Persists every parsed file in one transaction. A 5k-file full index
     /// otherwise pays 5k WAL commits.
@@ -323,6 +328,10 @@ impl Db {
         .bind(file_path)
         .execute(self.pool())
         .await?;
+        sqlx::query("DELETE FROM symbol_parse_meta WHERE file_path = ?1")
+            .bind(file_path)
+            .execute(self.pool())
+            .await?;
         Ok(usize::try_from(updated.rows_affected()).unwrap_or(0))
     }
 
@@ -528,7 +537,7 @@ impl Db {
                     qualified
                         .rsplit("::")
                         .next()
-                        .is_some_and(|name| text.contains(name))
+                        .is_some_and(|name| mentions_identifier(&text, name))
                 })
                 .collect();
             let [(symbol_id, _, body_hash)] = matches.as_slice() else {

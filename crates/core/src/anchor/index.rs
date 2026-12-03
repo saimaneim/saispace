@@ -5,9 +5,9 @@ use crate::anchor::{Lang, PARSER_VERSION, ParserCache};
 use crate::db::Db;
 use crate::db::memory_anchors::{changed_paths, head_commit};
 use crate::db::symbol_anchors::{IndexReport, ParsedFile};
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
 use ignore::WalkBuilder;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -39,12 +39,18 @@ fn blob_shas(root: &Path, paths: &[String]) -> HashMap<String, String> {
     let Ok(mut child) = command.spawn() else {
         return HashMap::new();
     };
-    if let Some(stdin) = child.stdin.as_mut() {
-        for path in paths {
+    let Some(mut stdin) = child.stdin.take() else {
+        return HashMap::new();
+    };
+    let paths_owned = paths.to_vec();
+    let writer = std::thread::spawn(move || {
+        for path in paths_owned {
             let _ = writeln!(stdin, "{path}");
         }
-    }
-    let Ok(output) = child.wait_with_output() else {
+    });
+    let output = child.wait_with_output();
+    let _ = writer.join();
+    let Ok(output) = output else {
         return HashMap::new();
     };
     if !output.status.success() {
@@ -93,33 +99,29 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         last.as_deref()
             .and_then(|commit| changed_paths(root, commit))
     };
-    let meta: HashMap<String, String> = sqlx::query_as::<_, (String, String, String)>(
+    let meta: HashMap<String, (String, String)> = sqlx::query_as::<_, (String, String, String)>(
         "SELECT file_path, blob_sha, parser_version FROM symbol_parse_meta
              WHERE file_path <> ''",
     )
     .fetch_all(db.pool())
     .await?
     .into_iter()
-    .map(|(path, blob, version)| {
-        (
-            path,
-            if version == PARSER_VERSION {
-                blob
-            } else {
-                String::new()
-            },
-        )
-    })
+    .map(|(path, blob, version)| (path, (blob, version)))
     .collect();
 
     let files = supported_files(root);
+    let all_paths: Vec<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
+    let all_shas = blob_shas(root, &all_paths);
     let mut targets = Vec::new();
     for (relative, path) in &files {
+        let current_blob = all_shas.get(relative).cloned().unwrap_or_default();
         let needs = full
             || changed
                 .as_ref()
                 .is_none_or(|paths| paths.contains(relative))
-            || !meta.contains_key(relative.as_str());
+            || meta
+                .get(relative)
+                .is_none_or(|(blob, version)| version != PARSER_VERSION || blob != &current_blob);
         if needs {
             targets.push((relative.clone(), path.clone()));
         }
@@ -133,6 +135,22 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         symbols: 0,
     };
 
+    if full {
+        let current: BTreeSet<&str> = files
+            .iter()
+            .map(|(relative, _)| relative.as_str())
+            .collect();
+        let indexed: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT file_path FROM symbols WHERE removed_at IS NULL")
+                .fetch_all(db.pool())
+                .await?;
+        for path in indexed {
+            if !current.contains(path.as_str()) {
+                report.removed += db.mark_file_symbols_removed(&path, head.as_deref()).await?;
+            }
+        }
+    }
+
     if let Some(paths) = &changed {
         for path in paths {
             let exists = root.join(path).is_file();
@@ -143,28 +161,19 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         }
     }
 
-    let target_paths: Vec<String> = targets
-        .iter()
-        .map(|(relative, _)| relative.clone())
-        .collect();
-    let shas = blob_shas(root, &target_paths);
     let mut parsed_files = Vec::new();
     let mut parsers = ParserCache::default();
     for (relative, path) in targets {
-        let Ok(source) = std::fs::read_to_string(&path) else {
-            report.removed += db
-                .mark_file_symbols_removed(&relative, head.as_deref())
-                .await?;
-            continue;
-        };
+        let source = std::fs::read_to_string(&path)
+            .map_err(|err| CoreError::Validation(format!("cannot read {relative}: {err}")))?;
         let Some(lang) = Lang::from_path(&path) else {
             continue;
         };
-        let blob = shas
+        let blob = all_shas
             .get(&relative)
             .cloned()
             .unwrap_or_else(|| blake3::hash(source.as_bytes()).to_hex().to_string());
-        if !full && meta.get(&relative) == Some(&blob) {
+        if !full && meta.get(&relative) == Some(&(blob.clone(), PARSER_VERSION.to_string())) {
             report.skipped += 1;
             continue;
         }
