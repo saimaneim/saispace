@@ -161,7 +161,9 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     for path in to_retire {
         report.removed += db.mark_file_symbols_removed(&path, head.as_deref()).await?;
     }
-    if let Some(commit) = head {
+    if let Some(commit) = head
+        && !walk_errors
+    {
         db.set_symbol_index_commit(&commit).await?;
     }
     Ok(report)

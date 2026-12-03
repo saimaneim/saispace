@@ -255,8 +255,27 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     let name = name_of(node, source)?;
     let body = body_node(node, lang);
     let signature_end = body.map_or(node.end_byte(), |b| b.start_byte());
+    let signature_root = node
+        .parent()
+        .filter(|parent| {
+            matches!(
+                (lang, parent.kind()),
+                (Lang::Python, "decorated_definition")
+                    | (
+                        Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+                        "export_statement"
+                    )
+            )
+        })
+        .unwrap_or(node);
     let mut signature_tokens = Vec::new();
-    collect_tokens(node, source, signature_end, 0, &mut signature_tokens);
+    collect_tokens(
+        signature_root,
+        source,
+        signature_end,
+        0,
+        &mut signature_tokens,
+    );
     let mut body_tokens = Vec::new();
     if let Some(body) = body {
         collect_tokens(body, source, body.end_byte(), 0, &mut body_tokens);
@@ -368,6 +387,30 @@ mod tools {
         let symbols = parse_file("a.py", source, Lang::Python).expect("parse");
         assert!(symbols.iter().any(|s| s.qualified_name == "A::run"));
         assert!(symbols.iter().any(|s| s.qualified_name == "free"));
+    }
+
+    #[test]
+    fn python_decorator_changes_signature() {
+        let plain = parse_file("a.py", "def f(x):\n    return x\n", Lang::Python).unwrap();
+        let decorated =
+            parse_file("a.py", "@cache\ndef f(x):\n    return x\n", Lang::Python).unwrap();
+        assert_ne!(plain[0].signature_hash, decorated[0].signature_hash);
+    }
+
+    #[test]
+    fn exports_change_signature_and_line_continuations_do_not() {
+        let plain = parse_file("a.ts", "function f() {}\n", Lang::TypeScript).unwrap();
+        let exported = parse_file("a.ts", "export function f() {}\n", Lang::TypeScript).unwrap();
+        assert_ne!(plain[0].signature_hash, exported[0].signature_hash);
+
+        let joined = parse_file("a.py", "def f(x):\n    return x + 1\n", Lang::Python).unwrap();
+        let split = parse_file(
+            "a.py",
+            "def f(x):\n    return x + \\\n        1\n",
+            Lang::Python,
+        )
+        .unwrap();
+        assert_eq!(joined[0].body_hash, split[0].body_hash);
     }
 
     #[test]

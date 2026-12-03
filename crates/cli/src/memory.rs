@@ -1231,6 +1231,10 @@ async fn get(db: &Db, id: &str, json: bool) -> CliResult<()> {
 async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> CliResult<()> {
     if let Some(raw) = refresh {
         let id = db.resolve_memory_id(&raw).await?;
+        if let Some(root) = saispace_core::db::memory_anchors::repo_root(&std::env::current_dir()?)
+        {
+            saispace_core::anchor::index_repo(db, &root, false).await?;
+        }
         let files = db.reanchor_memory(id).await?;
         crate::out!(
             "{} re-anchored at HEAD · {} file{}",

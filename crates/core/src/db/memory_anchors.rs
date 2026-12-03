@@ -429,31 +429,83 @@ impl Db {
     /// Returns an error when the memory has no anchors or the repo is gone.
     pub async fn reanchor_memory(&self, memory_id: Uuid) -> CoreResult<usize> {
         let anchors = self.memory_anchors(memory_id).await?;
-        let Some(first) = anchors.first() else {
+        let symbol_anchors: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM symbol_anchors WHERE memory_id = ?1")
+                .bind(memory_id)
+                .fetch_one(self.pool())
+                .await?;
+        if anchors.is_empty() && symbol_anchors == 0 {
             return Err(crate::error::CoreError::Validation(format!(
-                "memory {memory_id} has no anchored files"
+                "memory {memory_id} has no anchors"
             )));
-        };
-        let root = PathBuf::from(&first.repo_root);
-        let files: Vec<String> = anchors
-            .iter()
-            .map(|a| a.file_path.clone())
-            .filter(|file| root.join(file).is_file())
-            .collect();
-        if files.is_empty() {
+        }
+        let live_symbols: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             WHERE a.memory_id = ?1 AND s.removed_at IS NULL",
+        )
+        .bind(memory_id)
+        .fetch_one(self.pool())
+        .await?;
+        if anchors.is_empty() && live_symbols == 0 {
             return Err(crate::error::CoreError::Validation(
-                "none of the anchored files exist any more".to_string(),
+                "none of the anchored symbols exist any more".to_string(),
             ));
         }
-        let commit = head_commit(&root).ok_or_else(|| {
-            crate::error::CoreError::Validation(format!(
-                "{} is not a Git repository with a commit",
-                root.display()
-            ))
-        })?;
-        self.set_memory_anchors(memory_id, &root, &files, &commit)
-            .await?;
-        Ok(files.len())
+        let refreshed = if let Some(first) = anchors.first() {
+            let root = PathBuf::from(&first.repo_root);
+            let files: Vec<String> = anchors
+                .iter()
+                .map(|a| a.file_path.clone())
+                .filter(|file| root.join(file).is_file())
+                .collect();
+            if files.is_empty() {
+                if live_symbols == 0 {
+                    return Err(crate::error::CoreError::Validation(
+                        "none of the anchored files exist any more".to_string(),
+                    ));
+                }
+                0
+            } else {
+                let commit = head_commit(&root).ok_or_else(|| {
+                    crate::error::CoreError::Validation(format!(
+                        "{} is not a Git repository with a commit",
+                        root.display()
+                    ))
+                })?;
+                self.set_memory_anchors(memory_id, &root, &files, &commit)
+                    .await?;
+                files.len()
+            }
+        } else {
+            0
+        };
+        if live_symbols > 0 {
+            self.refresh_symbol_snapshots(memory_id).await?;
+        }
+        Ok(refreshed)
+    }
+
+    async fn refresh_symbol_snapshots(&self, memory_id: Uuid) -> CoreResult<()> {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "UPDATE symbol_anchors
+             SET anchor_hash = CASE anchor_kind
+                     WHEN 'signature' THEN (SELECT signature_hash FROM symbols WHERE id = symbol_id)
+                     ELSE (SELECT body_hash FROM symbols WHERE id = symbol_id)
+                 END,
+                 staleness_state = 'fresh', stale_reason = NULL, checked_at = ?2,
+                 observed_hash = CASE anchor_kind
+                     WHEN 'signature' THEN (SELECT signature_hash FROM symbols WHERE id = symbol_id)
+                     ELSE (SELECT body_hash FROM symbols WHERE id = symbol_id)
+                 END
+             WHERE memory_id = ?1
+               AND symbol_id IN (SELECT id FROM symbols WHERE removed_at IS NULL)",
+        )
+        .bind(memory_id)
+        .bind(now)
+        .execute(self.pool())
+        .await?;
+        Ok(())
     }
 }
 

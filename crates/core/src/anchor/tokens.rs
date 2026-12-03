@@ -28,6 +28,7 @@ impl Token {
             || kind.starts_with("//")
             || kind.starts_with("/*")
             || kind.starts_with("*/")
+            || kind.starts_with("line_continuation")
     }
 }
 

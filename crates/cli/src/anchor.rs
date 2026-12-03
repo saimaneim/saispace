@@ -66,6 +66,7 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
             let kind = AnchorKind::parse(&args.kind)
                 .ok_or_else(|| CliError::Usage(format!("unknown anchor kind '{}'", args.kind)))?;
             let file = normalized_file(&root, &args.file)?;
+            let _ = runtime.block_on(index_repo(&db, &root, false))?;
             if kind == AnchorKind::File {
                 runtime.block_on(db.add_file_anchor(memory_id, &root, &file))?;
             } else {
