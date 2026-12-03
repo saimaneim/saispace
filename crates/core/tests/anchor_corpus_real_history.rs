@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -20,9 +21,11 @@ fn git(repo: &Path, args: &[&str]) -> String {
         .env("GIT_AUTHOR_NAME", "test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .output()
-        .expect("git");
+        .env("GIT_COMMITTER_EMAIL", "test@example.com");
+    for var in saispace_core::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    let out = command.output().expect("git");
     assert!(
         out.status.success(),
         "git {args:?}: {}",
@@ -136,6 +139,7 @@ async fn anchor_corpus_real_history() {
     }
 
     let mut false_positives = 0usize;
+    let mut mismatches = 0usize;
     let mut checked = 0usize;
     println!("file | symbol | expected_from_hashes | got");
     for (memory_id, file, qualified, old_symbol) in anchored {
@@ -153,9 +157,14 @@ async fn anchor_corpus_real_history() {
             false_positives += 1;
         }
         if expected != got {
+            mismatches += 1;
             println!("{file} | {qualified} | {expected} | {got}");
         }
     }
+    assert_eq!(
+        mismatches, 0,
+        "the database verdict must match a fresh parse of the same file"
+    );
     assert!(
         checked > 0,
         "no anchors compared: pick a HEAD that edits a file with symbols in its parent"

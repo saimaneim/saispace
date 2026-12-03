@@ -189,18 +189,18 @@ mod tests {
     fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
         let run = |args: &[&str]| {
-            assert!(
-                Command::new("git")
-                    .args(args)
-                    .current_dir(dir.path())
-                    .env("GIT_AUTHOR_NAME", "test")
-                    .env("GIT_AUTHOR_EMAIL", "test@example.com")
-                    .env("GIT_COMMITTER_NAME", "test")
-                    .env("GIT_COMMITTER_EMAIL", "test@example.com")
-                    .status()
-                    .expect("git")
-                    .success()
-            );
+            let mut command = Command::new("git");
+            command
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com");
+            for var in crate::git_history::REPO_ENV_VARS {
+                command.env_remove(var);
+            }
+            assert!(command.status().expect("git").success());
         };
         run(&["init", "-q"]);
         std::fs::write(dir.path().join("lib.rs"), "pub fn a() -> i32 { 1 }\n").expect("write");
