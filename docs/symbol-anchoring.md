@@ -34,13 +34,14 @@ A function moved to another file keeps the same name but the old row receives
 with `sai anchor add <memory> --symbol <name> --file <new> --replace <name>
 --replace-file <old>`; the optional `--replace-file` defaults to `--file`. A
 relative `--file` and `--replace-file` resolve from the directory the command
-runs in, so the same paths work from a subdirectory.
+runs in: from `src/`, use `--file b.rs --replace-file a.rs` for the same files
+the root names `src/b.rs` and `src/a.rs`.
 
 `--replace` needs an existing `symbol_anchors` row on the old symbol. A memory
 that backfill left with only a legacy `memory_anchors` row has none: add the
 new symbol anchor with `sai anchor add` (without `--replace`), then run
-`sai memory anchors --refresh` from that checkout. The refresh drops file
-anchors whose file is gone and keeps the new symbol anchor.
+`sai memory anchors --refresh <memory>` from that checkout. The refresh drops
+file anchors whose file is gone and keeps the new symbol anchor.
 Phase 2's call-graph work will resolve moves on their own.
 
 ## Index

@@ -132,13 +132,11 @@ pub fn relative_posix(root: &Path, file: &Path) -> Option<String> {
     let canonical_root = root.canonicalize().ok()?;
     let canonical_file = file.canonicalize().ok()?;
     let relative = canonical_file.strip_prefix(&canonical_root).ok()?;
-    Some(
-        relative
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        parts.push(component.as_os_str().to_str()?.to_string());
+    }
+    Some(parts.join("/"))
 }
 
 /// Paths a memory names that exist in the repo: whole tokens with a slash and
@@ -170,33 +168,60 @@ pub fn files_in_text(root: &Path, text: &str, max: usize) -> Vec<String> {
     found.into_iter().collect()
 }
 
-/// blake3 of the file on disk, read at most once per query. The path must
+/// What the checkout holds for one anchored file.
+#[derive(Clone)]
+enum DiskFile {
+    Missing,
+    Unreadable,
+    Hash(String),
+}
+
+/// Reads an anchored file without leaving the checkout: the canonical path
+/// must stay under the canonical root, the entry must be a small regular file,
+/// and every caller that needs the bytes uses this same read.
+pub(crate) enum AnchorFile {
+    Missing,
+    Unreadable,
+    Bytes(Vec<u8>),
+}
+
+pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
+    let joined = Path::new(root).join(file);
+    let Ok(canonical_root) = Path::new(root).canonicalize() else {
+        return AnchorFile::Unreadable;
+    };
+    let Ok(candidate) = joined.canonicalize() else {
+        return match std::fs::metadata(&joined) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorFile::Missing,
+            _ => AnchorFile::Unreadable,
+        };
+    };
+    if !candidate.starts_with(&canonical_root) {
+        return AnchorFile::Unreadable;
+    }
+    let Ok(metadata) = std::fs::metadata(&candidate) else {
+        return AnchorFile::Missing;
+    };
+    if !metadata.is_file() || metadata.len() > MAX_ANCHOR_FILE_BYTES {
+        return AnchorFile::Unreadable;
+    }
+    match std::fs::read(&candidate) {
+        Ok(bytes) => AnchorFile::Bytes(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorFile::Missing,
+        Err(_) => AnchorFile::Unreadable,
+    }
+}
+
+/// The disk state of the file, read at most once per query. The path must
 /// resolve inside the checkout and stay a small regular file, so a moved
 /// symlink cannot make a search read an arbitrary file.
-fn file_hash(
-    root: &str,
-    file: &str,
-    cache: &mut HashMap<(String, String), Option<String>>,
-    roots: &mut HashMap<String, Option<PathBuf>>,
-) -> Option<String> {
+fn disk_file(root: &str, file: &str, cache: &mut HashMap<(String, String), DiskFile>) -> DiskFile {
     cache
         .entry((root.to_string(), file.to_string()))
-        .or_insert_with(|| {
-            let canonical_root = roots
-                .entry(root.to_string())
-                .or_insert_with(|| Path::new(root).canonicalize().ok())
-                .clone()?;
-            let candidate = Path::new(root).join(file).canonicalize().ok()?;
-            if !candidate.starts_with(&canonical_root) {
-                return None;
-            }
-            let metadata = std::fs::metadata(&candidate).ok()?;
-            if !metadata.is_file() || metadata.len() > MAX_ANCHOR_FILE_BYTES {
-                return None;
-            }
-            std::fs::read(&candidate)
-                .ok()
-                .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
+        .or_insert_with(|| match read_anchor_file(root, file) {
+            AnchorFile::Missing => DiskFile::Missing,
+            AnchorFile::Unreadable => DiskFile::Unreadable,
+            AnchorFile::Bytes(bytes) => DiskFile::Hash(blake3::hash(&bytes).to_hex().to_string()),
         })
         .clone()
 }
@@ -214,8 +239,7 @@ struct SymbolCheck<'a> {
     symbol_kind: &'a str,
 }
 
-type FileHashes = HashMap<(String, String), Option<String>>;
-type RootCache = HashMap<String, Option<PathBuf>>;
+type FileHashes = HashMap<(String, String), DiskFile>;
 
 /// The verdict for one anchored symbol: the recorded hashes first, then the
 /// file on disk when the index no longer describes it.
@@ -223,7 +247,6 @@ fn symbol_state(
     check: &SymbolCheck<'_>,
     indexed: &HashMap<(String, String), String>,
     hashes: &mut FileHashes,
-    roots: &mut RootCache,
 ) -> AnchorState {
     let verdict = evaluate_staleness(
         &AnchorSnapshot {
@@ -241,25 +264,31 @@ fn symbol_state(
             anchor_kind: check.kind,
         },
     );
-    let state = match verdict {
+    let cached = match verdict {
         crate::anchor::StalenessVerdict::Fresh => AnchorState::Fresh,
         crate::anchor::StalenessVerdict::Stale(_) => AnchorState::Stale,
         crate::anchor::StalenessVerdict::Orphaned(_) => AnchorState::Orphaned,
     };
-    if state != AnchorState::Fresh {
-        return state;
-    }
     if check.root.is_empty() {
         // An unknown root belongs to no repository: never fresh.
         return AnchorState::Stale;
     }
-    match file_hash(check.root, check.file, hashes, roots) {
+    match disk_file(check.root, check.file, hashes) {
         // A deleted file is orphaned, not merely stale.
-        None => AnchorState::Orphaned,
-        Some(hash) => {
+        DiskFile::Missing => AnchorState::Orphaned,
+        // Unreadable is unverifiable: never fresh, never orphaned.
+        DiskFile::Unreadable => {
+            if cached == AnchorState::Fresh {
+                AnchorState::Stale
+            } else {
+                cached
+            }
+        }
+        DiskFile::Hash(hash) => {
             let key = (check.root.to_string(), check.file.to_string());
             if indexed.get(&key) == Some(&hash) {
-                AnchorState::Fresh
+                // The index describes the file on disk: its verdict stands.
+                cached
             } else {
                 live_symbol_state(
                     check.root,
@@ -288,8 +317,9 @@ fn live_symbol_state(
     let Some(lang) = Lang::from_path(Path::new(file)) else {
         return AnchorState::Stale;
     };
-    let Ok(source) = std::fs::read_to_string(Path::new(root).join(file)) else {
-        return AnchorState::Stale;
+    let source = match read_anchor_file(root, file) {
+        AnchorFile::Bytes(bytes) => crate::anchor::decode_source(&bytes),
+        _ => return AnchorState::Stale,
     };
     let Ok(symbols) = parse_file(file, &source, lang) else {
         return AnchorState::Stale;
@@ -623,7 +653,6 @@ impl Db {
         // it was parsed at; a stale index must not report fresh. Hash each
         // file once per query.
         let mut hashes: FileHashes = HashMap::new();
-        let mut roots: RootCache = HashMap::new();
         for (
             memory_id,
             kind,
@@ -655,7 +684,6 @@ impl Db {
                 },
                 &indexed,
                 &mut hashes,
-                &mut roots,
             );
             symbol_states
                 .entry(memory_id)
@@ -743,7 +771,8 @@ impl Db {
         if live_symbols > 0 {
             let roots: BTreeSet<String> = sqlx::query_scalar(
                 "SELECT DISTINCT s.repo_root FROM symbol_anchors a
-                 JOIN symbols s ON s.id = a.symbol_id WHERE a.memory_id = ?1",
+                 JOIN symbols s ON s.id = a.symbol_id
+                 WHERE a.memory_id = ?1 AND s.removed_at IS NULL",
             )
             .bind(memory_id)
             .fetch_all(&mut *tx)
@@ -756,7 +785,12 @@ impl Db {
                     "none of the anchored repositories exist any more".to_string(),
                 ));
             }
-            Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots).await?;
+            let updated = Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots).await?;
+            if refreshed.is_empty() && updated == 0 {
+                return Err(crate::error::CoreError::Validation(
+                    "none of the anchored files or symbols exist any more".to_string(),
+                ));
+            }
         }
         tx.commit().await?;
         Ok(refreshed.len())
@@ -764,14 +798,14 @@ impl Db {
 
     /// Refreshes only repositories this refresh actually reached: an
     /// unavailable checkout keeps its recorded snapshot instead of receiving
-    /// hashes from an index nobody revalidated.
+    /// hashes from an index nobody revalidated. Returns the anchors updated.
     async fn refresh_symbol_snapshots(
         tx: &mut sqlx::SqliteConnection,
         memory_id: Uuid,
         roots: &BTreeSet<String>,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<usize> {
         if roots.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let now = Utc::now().to_rfc3339();
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
@@ -800,8 +834,8 @@ impl Db {
             separated.push_bind(root);
         }
         separated.push_unseparated("))");
-        query.build().execute(tx).await?;
-        Ok(())
+        let updated = query.build().execute(tx).await?;
+        Ok(usize::try_from(updated.rows_affected()).unwrap_or(0))
     }
 }
 

@@ -82,6 +82,12 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
             let report = runtime.block_on(db.refresh_symbol_anchors())?;
             print_rows(&report.rows, args.explain);
             out!("checked {} anchor(s)", report.checked);
+            if report.unwritten > 0 {
+                out!(
+                    "{} anchor(s) changed while checking; run the refresh again",
+                    report.unwritten
+                );
+            }
         }
         super::AnchorCommand::Explain { memory_id } => {
             let db = runtime.block_on(Db::open(&db_path))?;

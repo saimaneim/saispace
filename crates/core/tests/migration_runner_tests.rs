@@ -392,3 +392,22 @@ async fn crlf_migration_checksums_are_accepted_but_nothing_else_is() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn both_line_endings_verify_against_an_embedded_crlf_migration() {
+    let crlf = migrations::Migration {
+        version: 1,
+        name: "0001_probe.sql",
+        sql: "CREATE TABLE a (id INTEGER);\r\nCREATE TABLE b (id INTEGER);\r\n",
+    };
+    let lf = migrations::Migration {
+        version: 1,
+        name: "0001_probe.sql",
+        sql: "CREATE TABLE a (id INTEGER);\nCREATE TABLE b (id INTEGER);\n",
+    };
+    assert_eq!(migrations::lf_checksum(&crlf), migrations::checksum(&lf));
+    assert_eq!(
+        migrations::lf_legacy_checksum(&crlf),
+        migrations::legacy_checksum(&lf)
+    );
+}

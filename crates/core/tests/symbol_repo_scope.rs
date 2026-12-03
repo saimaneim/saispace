@@ -170,3 +170,22 @@ async fn reanchor_errors_when_no_anchored_repository_is_reachable() {
         "a refresh that reached no repository must not report success"
     );
 }
+
+#[tokio::test]
+async fn a_directory_cannot_be_recorded_as_a_file_anchor() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn a() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    let id = memory(&db, "tree", "src is a folder.").await;
+    assert!(
+        db.add_file_anchor(id, repo.path(), "src").await.is_err(),
+        "a directory has no blob to anchor"
+    );
+    let anchors: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memory_anchors")
+        .fetch_one(db.pool())
+        .await
+        .expect("count");
+    assert_eq!(anchors, 0);
+}
