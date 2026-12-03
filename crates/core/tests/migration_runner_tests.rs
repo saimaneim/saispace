@@ -324,3 +324,59 @@ async fn repo_scope_migration_keeps_symbol_ids_and_anchors() {
             .expect("meta");
     assert_eq!(meta_root, "/repo");
 }
+
+#[tokio::test]
+async fn crlf_migration_checksums_are_accepted_but_nothing_else_is() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate().await.expect("migrate");
+    for migration in migrations::all() {
+        sqlx::query("UPDATE schema_migrations SET checksum = ?1 WHERE version = ?2")
+            .bind(migrations::crlf_checksum(migration))
+            .bind(migration.version)
+            .execute(db.pool())
+            .await
+            .expect("crlf current checksum");
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = ?2")
+            .bind(migrations::crlf_legacy_checksum(migration))
+            .bind(migration.version)
+            .execute(db.pool())
+            .await
+            .expect("crlf legacy checksum");
+    }
+    db.migrate().await.expect("a CRLF database is accepted");
+
+    let version = migrations::versions()[0];
+    let mut wrong = migrations::crlf_checksum(&migrations::all()[0]);
+    wrong.push('0');
+    sqlx::query("UPDATE schema_migrations SET checksum = ?1 WHERE version = ?2")
+        .bind(&wrong)
+        .bind(version)
+        .execute(db.pool())
+        .await
+        .expect("tamper");
+    let err = db.migrate().await.expect_err("any other diff is rejected");
+    assert!(
+        matches!(&err, CoreError::Schema(message) if message.contains("checksum mismatch")),
+        "unexpected error: {err}"
+    );
+
+    sqlx::query("UPDATE schema_migrations SET checksum = ?1 WHERE version = ?2")
+        .bind(migrations::crlf_checksum(&migrations::all()[0]))
+        .bind(version)
+        .execute(db.pool())
+        .await
+        .expect("restore");
+    let mut legacy = migrations::crlf_legacy_checksum(&migrations::all()[0]);
+    legacy.push(0);
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = ?2")
+        .bind(&legacy)
+        .bind(version)
+        .execute(db.pool())
+        .await
+        .expect("tamper legacy");
+    let err = db.migrate().await.expect_err("a different legacy checksum is rejected");
+    assert!(
+        matches!(&err, CoreError::Schema(message) if message.contains("legacy checksum mismatch")),
+        "unexpected error: {err}"
+    );
+}
