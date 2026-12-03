@@ -21,7 +21,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runners are scarce: GitHub abandons the job after 15 minutes
+        # of trying to acquire one ("The job was not acquired by Runner of
+        # type hosted"), so PRs never wait on it. Main and manual runs keep
+        # the full matrix, like ci.yml.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     defaults:
       run:
         shell: bash
