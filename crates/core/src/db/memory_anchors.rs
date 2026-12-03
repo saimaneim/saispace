@@ -22,7 +22,7 @@ const MAX_EVALUATED: usize = 64;
 const MAX_CHANGED_PATHS: usize = 4_000;
 /// A source file this large is not a checkout file we should read on the
 /// search path, so its anchor is never proven fresh.
-const MAX_ANCHOR_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_ANCHOR_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Files whose state a symbol anchor of that memory already decides.
 type SymbolFiles = BTreeSet<(Uuid, String, String)>;
@@ -251,7 +251,14 @@ fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
         command.env_remove(var);
     }
     let mut child = command.spawn().ok()?;
-    child.stdin.take()?.write_all(bytes).ok()?;
+    let written = {
+        let mut stdin = child.stdin.take()?;
+        stdin.write_all(bytes)
+    };
+    if written.is_err() {
+        // Git may exit before reading; reap it instead of leaving a zombie.
+        let _ = child.kill();
+    }
     let out = child.wait_with_output().ok()?;
     out.status
         .success()
@@ -327,13 +334,7 @@ fn symbol_state(
         // A deleted file is orphaned, not merely stale.
         DiskFile::Missing => AnchorState::Orphaned,
         // Unreadable is unverifiable: never fresh, never orphaned.
-        DiskFile::Unreadable => {
-            if cached == AnchorState::Fresh {
-                AnchorState::Stale
-            } else {
-                cached
-            }
-        }
+        DiskFile::Unreadable => AnchorState::Stale,
         DiskFile::Hash(hash) => {
             let key = (check.root.to_string(), check.file.to_string());
             if indexed.get(&key) == Some(&hash) {
@@ -635,8 +636,8 @@ impl Db {
     ///
     /// Returns an error if the anchors cannot be read.
     pub async fn memory_anchors(&self, memory_id: Uuid) -> CoreResult<Vec<MemoryAnchor>> {
-        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-            "SELECT repo_root, file_path, anchor_commit, staleness_state
+        let rows: Vec<(String, String, String, Option<String>, String)> = sqlx::query_as(
+            "SELECT repo_root, file_path, anchor_commit, blob_sha, staleness_state
              FROM memory_anchors WHERE memory_id = ?1 ORDER BY file_path",
         )
         .bind(memory_id)
@@ -645,10 +646,11 @@ impl Db {
         Ok(rows
             .into_iter()
             .map(
-                |(repo_root, file_path, anchor_commit, state)| MemoryAnchor {
+                |(repo_root, file_path, anchor_commit, blob_sha, state)| MemoryAnchor {
                     repo_root,
                     file_path,
                     anchor_commit,
+                    blob_sha,
                     state: AnchorState::parse(&state),
                 },
             )
@@ -668,6 +670,9 @@ impl Db {
         if memory_ids.is_empty() {
             return Ok(HashMap::new());
         }
+        // One snapshot: a refresh between the two reads must not mix an old
+        // file verdict with a new symbol verdict.
+        let mut tx = self.pool.begin().await?;
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT memory_id, repo_root, file_path, anchor_commit AS head, blob_sha
              FROM memory_anchors WHERE memory_id IN (",
@@ -677,7 +682,7 @@ impl Db {
             separated.push_bind(*id);
         }
         separated.push_unseparated(")");
-        let rows: Vec<Anchor> = query.build_query_as().fetch_all(&self.pool).await?;
+        let rows: Vec<Anchor> = query.build_query_as().fetch_all(&mut *tx).await?;
 
         // One diff per (repo, commit), and only for anchors with no blob to
         // compare: a batch of hits usually shares both.
@@ -697,7 +702,8 @@ impl Db {
             }
         }
 
-        let (symbol_states, symbol_files) = self.symbol_anchor_states(memory_ids).await?;
+        let (symbol_states, symbol_files) = Self::symbol_anchor_states(&mut tx, memory_ids).await?;
+        drop(tx);
 
         let mut blobs: HashMap<(String, String), FileBlob> = HashMap::new();
         let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
@@ -768,14 +774,11 @@ impl Db {
     /// Symbol verdicts for the search path. The index is only trusted when
     /// the file on disk still has the hash it was parsed at.
     async fn symbol_anchor_states(
-        &self,
+        tx: &mut sqlx::SqliteConnection,
         memory_ids: &[Uuid],
     ) -> CoreResult<(HashMap<Uuid, AnchorState>, SymbolFiles)> {
         let mut symbol_files = SymbolFiles::new();
         let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
-        // Both reads share one snapshot: an index commit must not land between
-        // the symbol rows and their parse metadata.
-        let mut tx = self.pool.begin().await?;
         let mut symbol_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT a.memory_id, a.anchor_kind, a.anchor_hash, s.body_hash,
                     s.signature_hash, s.removed_at, s.repo_root, s.file_path,
@@ -809,7 +812,6 @@ impl Db {
                 indexed.insert((root, file), blob);
             }
         }
-        drop(tx);
 
         // The index is only trusted when the file on disk still has the hash
         // it was parsed at; a stale index must not report fresh. Hash each
@@ -910,13 +912,18 @@ impl Db {
             if matches!(check, AnchorCheck::Inconclusive) {
                 continue;
             }
+            // Only remove the row this refresh read: another writer may have
+            // stored a newer blob in the meantime.
             sqlx::query(
                 "DELETE FROM memory_anchors
-                 WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3",
+                 WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3
+                   AND anchor_commit = ?4 AND blob_sha IS ?5",
             )
             .bind(memory_id)
             .bind(&anchor.repo_root)
             .bind(&anchor.file_path)
+            .bind(&anchor.anchor_commit)
+            .bind(&anchor.blob_sha)
             .execute(&mut *tx)
             .await?;
         }
@@ -988,15 +995,19 @@ impl Db {
             let Some(blob) = current_blob(&root, &file) else {
                 continue;
             };
-            let indexed: Option<String> = sqlx::query_scalar(
-                "SELECT blob_sha FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ?2",
+            let indexed: Option<(String, String)> = sqlx::query_as(
+                "SELECT blob_sha, parser_version FROM symbol_parse_meta
+                 WHERE repo_root = ?1 AND file_path = ?2",
             )
             .bind(&root)
             .bind(&file)
             .fetch_optional(&mut *tx)
             .await?;
-            if indexed.as_deref() != Some(blob.as_str()) {
-                // A skipped or stale parse must not become the new baseline.
+            if indexed.as_ref().map(|(blob, _)| blob.as_str()) != Some(blob.as_str())
+                || indexed.as_ref().map(|(_, version)| version.as_str())
+                    != Some(crate::anchor::PARSER_VERSION)
+            {
+                // A skipped, stale or older-parser file is not a baseline.
                 continue;
             }
             let hash = if kind == "signature" {
@@ -1034,6 +1045,7 @@ pub struct MemoryAnchor {
     pub repo_root: String,
     pub file_path: String,
     pub anchor_commit: String,
+    pub blob_sha: Option<String>,
     pub state: AnchorState,
 }
 

@@ -87,6 +87,7 @@ struct AnchorDbRow {
     removed_at: Option<String>,
     last_commit: Option<String>,
     indexed_blob: Option<String>,
+    checked_at: Option<String>,
 }
 
 /// What a parse of the checkout produced, if it was needed.
@@ -559,6 +560,13 @@ impl Db {
                 "{file} is not a file in the repository"
             )));
         }
+        let metadata = std::fs::metadata(repo.join(&relative))
+            .map_err(|err| CoreError::Validation(format!("cannot read {file}: {err}")))?;
+        if metadata.len() > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES {
+            return Err(CoreError::Validation(format!(
+                "{file} is larger than the anchor file limit"
+            )));
+        }
         let bytes = std::fs::read(repo.join(&relative))
             .map_err(|err| CoreError::Validation(format!("cannot read {file}: {err}")))?;
         let blob = git_blob_hash(&repo, &bytes)
@@ -919,7 +927,8 @@ impl Db {
             "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
-                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob
+                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob,
+                    a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
                ON p.repo_root = s.repo_root AND p.file_path = s.file_path
@@ -1017,7 +1026,7 @@ impl Db {
                AND (SELECT body_hash FROM symbols WHERE id = symbol_anchors.symbol_id) = ?8
                AND (SELECT signature_hash FROM symbols WHERE id = symbol_anchors.symbol_id) = ?9
                AND (SELECT removed_at FROM symbols WHERE id = symbol_anchors.symbol_id) IS ?10
-               AND (checked_at IS NULL OR checked_at <= ?11)
+               AND checked_at IS ?11
                AND (SELECT p.blob_sha FROM symbol_parse_meta p
                     JOIN symbols s ON p.repo_root = s.repo_root AND p.file_path = s.file_path
                     WHERE s.id = symbol_anchors.symbol_id) IS ?12",
@@ -1032,7 +1041,7 @@ impl Db {
         .bind(&row.body_hash)
         .bind(&row.signature_hash)
         .bind(&row.removed_at)
-        .bind(now)
+        .bind(&row.checked_at)
         .bind(&row.indexed_blob)
         .execute(self.pool())
         .await?;
@@ -1047,7 +1056,8 @@ impl Db {
             "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
-                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob
+                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob,
+                    a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
                ON p.repo_root = s.repo_root AND p.file_path = s.file_path
@@ -1072,7 +1082,8 @@ impl Db {
             "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
-                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob
+                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob,
+                    a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
                ON p.repo_root = s.repo_root AND p.file_path = s.file_path
@@ -1210,7 +1221,8 @@ impl Db {
             "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
-                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob
+                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob,
+                    a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
                ON p.repo_root = s.repo_root AND p.file_path = s.file_path

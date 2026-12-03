@@ -237,7 +237,7 @@ mod tests {
         let dir = repo();
         std::fs::write(
             dir.path().join("old.py"),
-            b"# caf\xe9\ndef f():\n    return 1\n",
+            b"# -*- coding: latin-1 -*-\n# caf\xe9\ndef f():\n    return 1\n",
         )
         .expect("write");
         let db = Db::connect_in_memory().await.expect("db");
@@ -247,7 +247,12 @@ mod tests {
 
         let mut hashes = Vec::new();
         for byte in [0xe9, 0xe8] {
-            let source = [b"def f():\n    return '".as_slice(), &[byte], b"'\n"].concat();
+            let source = [
+                b"# -*- coding: latin-1 -*-\ndef f():\n    return '".as_slice(),
+                &[byte],
+                b"'\n",
+            ]
+            .concat();
             std::fs::write(dir.path().join("old.py"), source).expect("write");
             index_repo(&db, dir.path(), false).await.expect("index");
             let hash: String =
