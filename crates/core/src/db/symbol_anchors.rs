@@ -4,7 +4,7 @@ use crate::anchor::{
     AnchorKind, AnchorSnapshot, Lang, ParsedSymbol, Policy, SymbolSnapshot, evaluate_staleness,
 };
 use crate::db::Db;
-use crate::db::memory_anchors::{AnchorFile, git_blob_hash, read_anchor_file};
+use crate::db::memory_anchors::{AnchorFile, current_blob, git_blob_hash, read_anchor_file};
 use crate::error::{CoreError, CoreResult};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -139,13 +139,10 @@ impl FileCache {
                             LiveSymbols::NotNeeded
                         } else {
                             match Lang::from_path(Path::new(file)).and_then(|lang| {
-                                crate::anchor::parse_file_checked(
-                                    file,
-                                    &crate::anchor::decode_source(file, &bytes),
-                                    lang,
-                                )
-                                .ok()
-                                .and_then(|(symbols, broken)| (!broken).then_some(symbols))
+                                let source = crate::anchor::decode_source(file, &bytes)?;
+                                crate::anchor::parse_file_checked(file, &source, lang)
+                                    .ok()
+                                    .and_then(|(symbols, broken)| (!broken).then_some(symbols))
                             }) {
                                 Some(symbols) => LiveSymbols::Ready(
                                     symbols
@@ -273,11 +270,13 @@ fn unchanged_snapshot(
         return false;
     }
     let root = std::path::Path::new(repo_root);
-    if let Some(blob) = blob {
-        return git_blob_hash(root, bytes).is_some_and(|current| current == blob);
-    }
-    crate::db::memory_anchors::changed_paths(root, commit)
-        .is_some_and(|paths| !paths.contains(file))
+    let Some(blob) = blob else {
+        // No saved blob: a rename or a parent-directory entry can hide an
+        // edit, so there is no baseline worth promoting.
+        return false;
+    };
+    let _ = (commit, file);
+    git_blob_hash(root, bytes).is_some_and(|current| current == blob)
 }
 
 /// Reads the symbol rows only for the files being reindexed.
@@ -560,9 +559,9 @@ impl Db {
                 "{file} is not a file in the repository"
             )));
         }
-        let blob = crate::db::memory_anchors::git(&repo, &["hash-object", "--", &relative])
-            .map(|out| out.trim().to_string())
-            .filter(|blob| !blob.is_empty())
+        let bytes = std::fs::read(repo.join(&relative))
+            .map_err(|err| CoreError::Validation(format!("cannot read {file}: {err}")))?;
+        let blob = git_blob_hash(&repo, &bytes)
             .ok_or_else(|| CoreError::Validation(format!("cannot hash {file}")))?;
         sqlx::query(
             "INSERT INTO memory_anchors
@@ -717,6 +716,40 @@ impl Db {
         }
     }
 
+    /// Rejects an anchor whose symbol row no longer describes the file on
+    /// disk, so a skipped parse cannot become a fresh baseline.
+    async fn verify_indexed_symbol(
+        tx: &mut sqlx::SqliteConnection,
+        symbol_id: i64,
+    ) -> CoreResult<()> {
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT repo_root, file_path FROM symbols WHERE id = ?1")
+                .bind(symbol_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some((root, file)) = row else {
+            return Err(CoreError::Validation(
+                "cannot anchor a missing symbol; re-index first".to_string(),
+            ));
+        };
+        let blob = current_blob(&root, &file).ok_or_else(|| {
+            CoreError::Validation(format!("cannot read {file} to verify the index"))
+        })?;
+        let indexed: Option<String> = sqlx::query_scalar(
+            "SELECT blob_sha FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ?2",
+        )
+        .bind(&root)
+        .bind(&file)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if indexed.as_deref() != Some(blob.as_str()) {
+            return Err(CoreError::Validation(format!(
+                "the index for {file} is stale; run `sai anchor index` first"
+            )));
+        }
+        Ok(())
+    }
+
     /// Resolves a symbol by file and name without requiring a checkout root,
     /// so an anchor migrated with an unknown root can still be replaced.
     ///
@@ -777,6 +810,7 @@ impl Db {
                 "cannot anchor a removed symbol; re-index first".to_string(),
             ));
         }
+        Self::verify_indexed_symbol(&mut tx, new_symbol_id).await?;
         let hash = match kind {
             AnchorKind::Body => body_hash,
             AnchorKind::Signature => signature_hash,
@@ -846,6 +880,7 @@ impl Db {
                 "cannot anchor a removed symbol; re-index first".to_string(),
             ));
         }
+        Self::verify_indexed_symbol(&mut tx, symbol_id).await?;
         let hash = match kind {
             AnchorKind::Body => body_hash,
             AnchorKind::Signature => signature_hash,
@@ -1254,9 +1289,16 @@ mod tests {
             .await
             .expect("memory")
             .id;
-        db.add_symbol_anchor(memory, 1, AnchorKind::Body)
-            .await
-            .expect("anchor");
+        // Insert directly: this fixture has no checkout to verify against.
+        sqlx::query(
+            "INSERT INTO symbol_anchors
+             (memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, created_at)
+             VALUES (?1, 1, 'body', 'body', 'fresh', 'now')",
+        )
+        .bind(memory)
+        .execute(db.pool())
+        .await
+        .expect("anchor");
         let anchor_id: i64 =
             sqlx::query_scalar("SELECT id FROM symbol_anchors WHERE symbol_id = 1")
                 .fetch_one(db.pool())

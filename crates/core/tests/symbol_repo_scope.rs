@@ -259,3 +259,28 @@ async fn replacing_a_symbol_keeps_an_explicit_file_anchor() {
         .expect("count");
     assert_eq!(files, 0, "the confirmed-missing file goes on refresh");
 }
+
+#[tokio::test]
+async fn an_anchor_is_rejected_when_the_index_no_longer_matches_the_file() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn shared() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "stale index", "shared returns one").await;
+    let root = repo.path().canonicalize().expect("root");
+    let symbol = db
+        .symbol_id(&root.to_string_lossy(), "src/lib.rs", "shared")
+        .await
+        .expect("symbol")
+        .expect("indexed");
+
+    repo.write("src/lib.rs", "pub fn shared() -> u8 { 2 }\n");
+    assert!(
+        db.add_symbol_anchor(id, symbol, AnchorKind::Body)
+            .await
+            .is_err(),
+        "the index still describes the old body"
+    );
+}

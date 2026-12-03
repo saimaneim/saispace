@@ -1,7 +1,6 @@
 use rmcp::model::{CallToolRequestParams, ClientConfig};
 use rmcp::{ClientHandler, ServiceExt};
 use saispace_core::Db;
-use saispace_core::anchor::AnchorKind;
 use saispace_core::{MemoryKind, SaveMemoryInput};
 use saispace_mcp::SaiSpaceServer;
 use serde_json::json;
@@ -1534,9 +1533,16 @@ async fn mem_anchor_status_is_read_only() {
     .execute(db.pool())
     .await
     .expect("symbol");
-    db.add_symbol_anchor(memory.id, 1, AnchorKind::Body)
-        .await
-        .expect("anchor");
+    // Insert directly: this fixture has no checkout to verify against.
+    sqlx::query(
+        "INSERT INTO symbol_anchors
+         (memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, created_at)
+         VALUES (?1, 1, 'body', 'b', 'fresh', 'now')",
+    )
+    .bind(memory.id)
+    .execute(db.pool())
+    .await
+    .expect("anchor");
 
     let symbols_sql = "SELECT id || '|' || file_path || '|' || qualified_name || '|' ||
                               body_hash || '|' || signature_hash || '|' || COALESCE(removed_at, '')
