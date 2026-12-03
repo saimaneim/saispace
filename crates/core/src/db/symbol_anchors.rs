@@ -106,6 +106,7 @@ impl AnchorDbRow {
                 anchor_kind: policy_kind,
             },
         );
+        let unknown_root = self.repo_root.is_empty() && verdict.as_str() == "fresh";
         AnchorStatus {
             memory_id: self.memory_id,
             symbol_id: Some(self.symbol_id),
@@ -116,8 +117,16 @@ impl AnchorDbRow {
             anchor_kind: self.anchor_kind,
             anchor_hash: self.anchor_hash,
             observed_hash,
-            verdict: verdict.as_str().to_string(),
-            reason: verdict.reason().map(|r| r.as_str().to_string()),
+            verdict: if unknown_root {
+                "stale".to_string()
+            } else {
+                verdict.as_str().to_string()
+            },
+            reason: if unknown_root {
+                Some("unknown_repository".to_string())
+            } else {
+                verdict.reason().map(|r| r.as_str().to_string())
+            },
             commit: self.last_commit,
         }
     }

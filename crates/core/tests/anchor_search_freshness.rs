@@ -90,4 +90,29 @@ async fn an_anchor_with_an_unknown_root_is_never_fresh() {
 
     let states = db.anchor_states(&[id]).await.expect("states");
     assert_eq!(states.get(&id), Some(&AnchorState::Stale));
+    let rows = support::status(&db, id).await;
+    assert_eq!(rows[0].verdict, "stale");
+    assert_eq!(rows[0].reason.as_deref(), Some("unknown_repository"));
+}
+
+#[tokio::test]
+async fn a_comment_does_not_make_a_symbol_stale_through_its_own_file_anchor() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn a() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "a", "a returns one.").await;
+    let root = saispace_core::db::memory_anchors::repo_root(repo.path()).expect("root");
+    db.set_memory_anchors(id, &root, &["src/a.rs".to_string()], &head(&repo))
+        .await
+        .expect("file anchor");
+    anchor(&db, &repo, id, "src/a.rs", "a", AnchorKind::Body).await;
+
+    repo.write("src/a.rs", "// Note.\npub fn a() -> u8 { 1 }\n");
+    index(&db, &repo, false).await;
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Fresh));
 }
