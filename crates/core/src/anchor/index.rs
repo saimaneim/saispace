@@ -167,7 +167,13 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             report.skipped += 1;
             continue;
         }
-        let symbols = parsers.parse(&relative, &source, lang)?;
+        let (symbols, broken) = parsers.parse_checked(&relative, &source, lang)?;
+        if broken {
+            // A partial tree can hide a symbol that still exists: retire
+            // nothing and keep the previous index and blob for this file.
+            report.skipped += 1;
+            continue;
+        }
         parsed_files.push(ParsedFile {
             file_path: relative,
             lang,

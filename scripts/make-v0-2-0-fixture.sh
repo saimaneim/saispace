@@ -22,7 +22,12 @@ repo="$work/project"
 mkdir -p "$repo"
 git -C "$repo" init -q
 export SAISPACE_DB_PATH="$work/saispace.db"
-sai="$work/target/debug/sai"
+# CARGO_BUILD_TARGET can move the binary under target/<triple>/debug.
+sai=$(find "$work/target" -type f -name sai -perm -u+x | head -n 1)
+if [ -z "$sai" ]; then
+  echo "could not find the built sai binary" >&2
+  exit 1
+fi
 
 (
   cd "$repo"

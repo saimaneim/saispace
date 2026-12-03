@@ -217,7 +217,7 @@ async fn an_untracked_file_anchor_compares_the_recorded_blob() {
 }
 
 #[tokio::test]
-async fn replacing_a_symbol_drops_its_legacy_file_anchor() {
+async fn replacing_a_symbol_keeps_an_explicit_file_anchor() {
     let repo = Repo::new();
     repo.write("src/a.rs", "pub fn shared() -> u8 { 1 }\n");
     repo.commit("first");
@@ -244,5 +244,18 @@ async fn replacing_a_symbol_drops_its_legacy_file_anchor() {
         .fetch_one(db.pool())
         .await
         .expect("count");
-    assert_eq!(files, 0, "the moved file attachment goes away");
+    assert_eq!(
+        files, 1,
+        "an explicit file anchor is not the symbol's to drop"
+    );
+
+    // The documented recovery: a refresh confirms the old file is gone and
+    // removes its anchor.
+    db.reanchor_memory(id).await.expect("reanchor");
+    let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memory_anchors WHERE memory_id = ?1")
+        .bind(id)
+        .fetch_one(db.pool())
+        .await
+        .expect("count");
+    assert_eq!(files, 0, "the confirmed-missing file goes on refresh");
 }

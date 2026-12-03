@@ -286,26 +286,30 @@ async fn prefetch_symbols(
     repo_root: &str,
     files: &[ParsedFile],
 ) -> CoreResult<HashMap<String, Vec<(i64, String, String)>>> {
+    // Stay under SQLite's bind limit; one extra parameter is the repo root.
+    const BATCH: usize = 500;
     let mut existing: HashMap<String, Vec<(i64, String, String)>> = HashMap::new();
-    let mut prefetch = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT id, file_path, qualified_name, kind FROM symbols WHERE repo_root = ",
-    );
-    prefetch.push_bind(repo_root);
-    prefetch.push(" AND file_path IN (");
-    let mut paths = prefetch.separated(", ");
-    for file in files {
-        paths.push_bind(&file.file_path);
-    }
-    paths.push_unseparated(")");
-    for (id, file_path, qualified_name, kind) in prefetch
-        .build_query_as::<(i64, String, String, String)>()
-        .fetch_all(&mut *tx)
-        .await?
-    {
-        existing
-            .entry(file_path)
-            .or_default()
-            .push((id, qualified_name, kind));
+    for batch in files.chunks(BATCH) {
+        let mut prefetch = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT id, file_path, qualified_name, kind FROM symbols WHERE repo_root = ",
+        );
+        prefetch.push_bind(repo_root);
+        prefetch.push(" AND file_path IN (");
+        let mut paths = prefetch.separated(", ");
+        for file in batch {
+            paths.push_bind(&file.file_path);
+        }
+        paths.push_unseparated(")");
+        for (id, file_path, qualified_name, kind) in prefetch
+            .build_query_as::<(i64, String, String, String)>()
+            .fetch_all(&mut *tx)
+            .await?
+        {
+            existing
+                .entry(file_path)
+                .or_default()
+                .push((id, qualified_name, kind));
+        }
     }
     Ok(existing)
 }
@@ -757,14 +761,13 @@ impl Db {
         kind: AnchorKind,
     ) -> CoreResult<()> {
         let mut tx = self.pool().begin().await?;
-        let row: Option<(String, String, Option<String>, String, String)> = sqlx::query_as(
-            "SELECT body_hash, signature_hash, removed_at, repo_root, file_path
-             FROM symbols WHERE id = ?1",
+        let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT body_hash, signature_hash, removed_at FROM symbols WHERE id = ?1",
         )
         .bind(new_symbol_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((body_hash, signature_hash, removed, new_root, new_file)) = row else {
+        let Some((body_hash, signature_hash, removed)) = row else {
             return Err(CoreError::Validation(
                 "cannot anchor a missing symbol; re-index first".to_string(),
             ));
@@ -783,13 +786,6 @@ impl Db {
                 ));
             }
         };
-        // The old symbol's file attachment dies with its anchor, or a search
-        // keeps calling the memory orphaned for the file it moved away from.
-        let old_file: Option<(String, String)> =
-            sqlx::query_as("SELECT repo_root, file_path FROM symbols WHERE id = ?1")
-                .bind(old_symbol_id)
-                .fetch_optional(&mut *tx)
-                .await?;
         let deleted =
             sqlx::query("DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2")
                 .bind(memory_id)
@@ -800,19 +796,6 @@ impl Db {
             return Err(CoreError::Validation(format!(
                 "memory {memory_id} has no anchor on the old symbol"
             )));
-        }
-        if let Some((old_root, old_path)) = old_file
-            && (old_root != new_root || old_path != new_file)
-        {
-            sqlx::query(
-                "DELETE FROM memory_anchors
-                 WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3",
-            )
-            .bind(memory_id)
-            .bind(&old_root)
-            .bind(&old_path)
-            .execute(&mut *tx)
-            .await?;
         }
         sqlx::query(
             "INSERT INTO symbol_anchors
@@ -999,7 +982,10 @@ impl Db {
                AND (SELECT body_hash FROM symbols WHERE id = symbol_anchors.symbol_id) = ?8
                AND (SELECT signature_hash FROM symbols WHERE id = symbol_anchors.symbol_id) = ?9
                AND (SELECT removed_at FROM symbols WHERE id = symbol_anchors.symbol_id) IS ?10
-               AND (checked_at IS NULL OR checked_at <= ?11)",
+               AND (checked_at IS NULL OR checked_at <= ?11)
+               AND (SELECT p.blob_sha FROM symbol_parse_meta p
+                    JOIN symbols s ON p.repo_root = s.repo_root AND p.file_path = s.file_path
+                    WHERE s.id = symbol_anchors.symbol_id) IS ?12",
         )
         .bind(&status.verdict)
         .bind(&status.reason)
@@ -1012,6 +998,7 @@ impl Db {
         .bind(&row.signature_hash)
         .bind(&row.removed_at)
         .bind(now)
+        .bind(&row.indexed_blob)
         .execute(self.pool())
         .await?;
         Ok(written.rows_affected() > 0)
