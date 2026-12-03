@@ -51,6 +51,9 @@ session start. To go back to the plain setup, uninstall the plugin first.
 `get_active_plan`, `create_task`, `update_task`, `complete_task`,
 `list_secrets`, `request_secret_access`, `mem_anchor_status`.
 
+`mem_anchor_status` takes a memory id and reports whether its symbol anchors
+still match the code. An unknown id is an error, not an empty list.
+
 `save_memory` also takes `supersedes` (the id of the memory this one replaces:
 it stays for audit but leaves search, and its triggers move here when the new
 memory has none), `files` (the files it is about, so a later read reports when

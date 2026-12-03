@@ -8,10 +8,10 @@
   },
   {
     "link_id": "mcp-docs-drift",
-    "source_hash": "4f97f30a3481af72",
+    "source_hash": "c2ca082a8b40edf9",
     "target_ref": "docs/mcp.md##Tools",
     "status": "acked",
-    "ack_reason": "mem_anchor_status documented and snapshotted"
+    "ack_reason": "docs/mcp.md describes mem_anchor_status and its unknown id error"
   },
   {
     "link_id": "release-docs-drift",
