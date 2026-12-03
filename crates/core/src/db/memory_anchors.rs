@@ -48,6 +48,7 @@ struct Anchor {
     repo_root: String,
     file_path: String,
     head: String,
+    blob_sha: Option<String>,
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Option<String> {
@@ -212,6 +213,38 @@ pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
     }
 }
 
+/// `git hash-object` over bytes already read: the raw form and the form Git
+/// would store for this path (line-ending filters applied), so either a
+/// working-tree blob or a committed blob matches.
+pub(crate) fn git_blob_hash(root: &Path, file: &str, bytes: &[u8]) -> Option<String> {
+    let filtered = format!("--path={file}");
+    hash_object(root, &["hash-object", &filtered, "--stdin"], bytes)
+        .or_else(|| hash_object(root, &["hash-object", "--stdin"], bytes))
+}
+
+fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for var in crate::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    let mut child = command.spawn().ok()?;
+    child.stdin.take()?.write_all(bytes).ok()?;
+    let out = child.wait_with_output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 /// The disk state of the file, read at most once per query. The path must
 /// resolve inside the checkout and stay a small regular file, so a moved
 /// symlink cannot make a search read an arbitrary file.
@@ -241,12 +274,16 @@ struct SymbolCheck<'a> {
 
 type FileHashes = HashMap<(String, String), DiskFile>;
 
+/// Symbols parsed from a changed file, once per search.
+type SymbolParses = HashMap<(String, String), Option<Vec<(String, String, String, String)>>>;
+
 /// The verdict for one anchored symbol: the recorded hashes first, then the
 /// file on disk when the index no longer describes it.
 fn symbol_state(
     check: &SymbolCheck<'_>,
     indexed: &HashMap<(String, String), String>,
     hashes: &mut FileHashes,
+    parses: &mut SymbolParses,
 ) -> AnchorState {
     let verdict = evaluate_staleness(
         &AnchorSnapshot {
@@ -297,6 +334,7 @@ fn symbol_state(
                     check.symbol_kind,
                     check.kind,
                     check.anchor_hash,
+                    parses,
                 )
             }
         }
@@ -313,20 +351,17 @@ fn live_symbol_state(
     symbol_kind: &str,
     policy: AnchorKind,
     anchor_hash: &str,
+    parses: &mut SymbolParses,
 ) -> AnchorState {
-    let Some(lang) = Lang::from_path(Path::new(file)) else {
-        return AnchorState::Stale;
-    };
-    let source = match read_anchor_file(root, file) {
-        AnchorFile::Bytes(bytes) => crate::anchor::decode_source(&bytes),
-        _ => return AnchorState::Stale,
-    };
-    let Ok(symbols) = parse_file(file, &source, lang) else {
+    let cached = parses
+        .entry((root.to_string(), file.to_string()))
+        .or_insert_with(|| parse_symbols(root, file));
+    let Some(symbols) = cached else {
         return AnchorState::Stale;
     };
     let Some(symbol) = symbols
-        .into_iter()
-        .find(|symbol| symbol.qualified_name == qualified_name && symbol.kind == symbol_kind)
+        .iter()
+        .find(|(qualified, kind, _, _)| qualified == qualified_name && kind == symbol_kind)
     else {
         return AnchorState::Orphaned;
     };
@@ -336,8 +371,8 @@ fn live_symbol_state(
             hash: anchor_hash.to_string(),
         },
         Some(&SymbolSnapshot {
-            body_hash: symbol.body_hash,
-            signature_hash: symbol.signature_hash,
+            body_hash: symbol.2.clone(),
+            signature_hash: symbol.3.clone(),
             content_hash: String::new(),
             file_exists: true,
             removed: false,
@@ -351,6 +386,29 @@ fn live_symbol_state(
         crate::anchor::StalenessVerdict::Stale(_) => AnchorState::Stale,
         crate::anchor::StalenessVerdict::Orphaned(_) => AnchorState::Orphaned,
     }
+}
+
+/// Parses one anchored file from a single bounded read; `None` when it cannot
+/// be read, decoded or parsed.
+fn parse_symbols(root: &str, file: &str) -> Option<Vec<(String, String, String, String)>> {
+    let lang = Lang::from_path(Path::new(file))?;
+    let AnchorFile::Bytes(bytes) = read_anchor_file(root, file) else {
+        return None;
+    };
+    let symbols = parse_file(file, &crate::anchor::decode_source(&bytes), lang).ok()?;
+    Some(
+        symbols
+            .into_iter()
+            .map(|symbol| {
+                (
+                    symbol.qualified_name,
+                    symbol.kind,
+                    symbol.body_hash,
+                    symbol.signature_hash,
+                )
+            })
+            .collect(),
+    )
 }
 
 impl Db {
@@ -536,7 +594,7 @@ impl Db {
             return Ok(HashMap::new());
         }
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT memory_id, repo_root, file_path, anchor_commit AS head
+            "SELECT memory_id, repo_root, file_path, anchor_commit AS head, blob_sha
              FROM memory_anchors WHERE memory_id IN (",
         );
         let mut separated = query.separated(", ");
@@ -574,18 +632,30 @@ impl Db {
             )) {
                 continue;
             }
-            let exists = Path::new(&anchor.repo_root)
-                .join(&anchor.file_path)
-                .exists();
-            let state = if !exists {
-                AnchorState::Orphaned
-            } else if changed
-                .get(&(anchor.repo_root.clone(), anchor.head.clone()))
-                .is_some_and(|paths| paths.contains(&anchor.file_path))
-            {
-                AnchorState::Stale
-            } else {
-                AnchorState::Fresh
+            let state = match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
+                AnchorFile::Missing => AnchorState::Orphaned,
+                AnchorFile::Unreadable => AnchorState::Stale,
+                AnchorFile::Bytes(bytes) => {
+                    // A recorded blob is the content baseline, even for an
+                    // untracked file that `git diff` never lists.
+                    if let Some(blob) = &anchor.blob_sha {
+                        let root = Path::new(&anchor.repo_root);
+                        if git_blob_hash(root, &anchor.file_path, &bytes).as_deref()
+                            == Some(blob.as_str())
+                        {
+                            AnchorState::Fresh
+                        } else {
+                            AnchorState::Stale
+                        }
+                    } else if changed
+                        .get(&(anchor.repo_root.clone(), anchor.head.clone()))
+                        .is_some_and(|paths| paths.contains(&anchor.file_path))
+                    {
+                        AnchorState::Stale
+                    } else {
+                        AnchorState::Fresh
+                    }
+                }
             };
             states
                 .entry(anchor.memory_id)
@@ -653,6 +723,7 @@ impl Db {
         // it was parsed at; a stale index must not report fresh. Hash each
         // file once per query.
         let mut hashes: FileHashes = HashMap::new();
+        let mut parses: SymbolParses = HashMap::new();
         for (
             memory_id,
             kind,
@@ -684,6 +755,7 @@ impl Db {
                 },
                 &indexed,
                 &mut hashes,
+                &mut parses,
             );
             symbol_states
                 .entry(memory_id)

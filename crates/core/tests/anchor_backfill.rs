@@ -192,3 +192,18 @@ async fn backfill_does_not_match_inside_a_dollar_identifier() {
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
 }
+
+#[tokio::test]
+async fn backfill_accepts_a_prose_colon_after_the_name() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn stable() -> u8 { 1 }\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "stable", "stable: returns one").await;
+    db.add_file_anchor(id, repo.path(), "src/lib.rs")
+        .await
+        .expect("anchor");
+
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+}
