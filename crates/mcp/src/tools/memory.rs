@@ -718,6 +718,9 @@ impl SaiSpaceServer {
             Ok(id) => id,
             Err(err) => return format_error(&err),
         };
+        if let Err(err) = self.db.get_memory(memory_id).await {
+            return format_error(&err);
+        }
         match self.db.symbol_anchor_status(memory_id).await {
             Ok(anchors) => format_success(&serde_json::json!({
                 "memory_id": short_id(memory_id),
