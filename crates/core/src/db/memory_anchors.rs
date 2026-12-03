@@ -397,20 +397,22 @@ impl Db {
         )> = symbol_query.build_query_as().fetch_all(&self.pool).await?;
 
         let mut indexed: HashMap<(String, String), String> = HashMap::new();
-        let mut meta_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT repo_root, file_path, blob_sha FROM symbol_parse_meta WHERE file_path IN (",
-        );
-        let mut meta_separated = meta_query.separated(", ");
-        for (_, _, _, _, _, _, _, file_path) in &symbol_rows {
-            meta_separated.push_bind(file_path);
-        }
-        meta_separated.push_unseparated(")");
-        for (root, file, blob) in meta_query
-            .build_query_as::<(String, String, String)>()
-            .fetch_all(&self.pool)
-            .await?
-        {
-            indexed.insert((root, file), blob);
+        if !symbol_rows.is_empty() {
+            let mut meta_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT repo_root, file_path, blob_sha FROM symbol_parse_meta WHERE file_path IN (",
+            );
+            let mut meta_separated = meta_query.separated(", ");
+            for (_, _, _, _, _, _, _, file_path) in &symbol_rows {
+                meta_separated.push_bind(file_path);
+            }
+            meta_separated.push_unseparated(")");
+            for (root, file, blob) in meta_query
+                .build_query_as::<(String, String, String)>()
+                .fetch_all(&self.pool)
+                .await?
+            {
+                indexed.insert((root, file), blob);
+            }
         }
 
         // The index is only trusted when the file on disk still has the hash
