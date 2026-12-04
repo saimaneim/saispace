@@ -307,7 +307,8 @@ async fn repo_scope_migration_keeps_symbol_ids_and_anchors() {
     .expect("kept symbol");
     assert_eq!(
         (id, repo_root.as_str(), body.as_str()),
-        (7, "/repo", "body")
+        (7, "", "body"),
+        "a relative path does not prove the checkout"
     );
 
     let unknown: String =
@@ -315,7 +316,7 @@ async fn repo_scope_migration_keeps_symbol_ids_and_anchors() {
             .fetch_one(db.pool())
             .await
             .expect("ambiguous symbol");
-    assert_eq!(unknown, "", "two roots leave the symbol unknown");
+    assert_eq!(unknown, "", "ownership is never inferred from the path");
 
     let (anchor_id, symbol_id): (i64, i64) =
         sqlx::query_as("SELECT id, symbol_id FROM symbol_anchors WHERE memory_id = ?1")
@@ -331,7 +332,10 @@ async fn repo_scope_migration_keeps_symbol_ids_and_anchors() {
     .fetch_one(db.pool())
     .await
     .expect("meta");
-    assert_eq!(meta_root, "/repo");
+    assert_eq!(
+        meta_root, "",
+        "the first index reparses an unproven snapshot"
+    );
 }
 
 #[tokio::test]
