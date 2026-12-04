@@ -144,7 +144,9 @@ async fn anchor_corpus_real_history() {
         let Ok(metadata) = std::fs::metadata(repo.join(file)) else {
             continue;
         };
-        if metadata.len() > saispace_core::db::memory_anchors::MAX_ANCHOR_FILE_BYTES {
+        if !metadata.is_file()
+            || metadata.len() > saispace_core::db::memory_anchors::MAX_ANCHOR_FILE_BYTES
+        {
             broken.insert(file.clone());
             continue;
         }

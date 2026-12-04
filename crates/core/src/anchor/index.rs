@@ -207,8 +207,19 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             report.skipped += 1;
             continue;
         }
-        let bytes = read_inside(root, &path)
-            .map_err(|err| CoreError::Validation(format!("cannot read {relative}: {err}")))?;
+        let bytes = match read_inside(root, &path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Disappeared after the walk; retirement handles it.
+                report.skipped += 1;
+                continue;
+            }
+            Err(err) => {
+                return Err(CoreError::Validation(format!(
+                    "cannot read {relative}: {err}"
+                )));
+            }
+        };
         if bytes.len() as u64 > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES {
             // Anchoring cannot read it either: do not advertise its symbols.
             report.skipped += 1;
