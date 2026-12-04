@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-16";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-17";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -115,41 +115,7 @@ pub struct ParsedSymbol {
 /// decode returns `None`: unverifiable, not fresh.
 #[must_use]
 pub fn decode_source(path: &str, bytes: &[u8]) -> Option<String> {
-    // Text-only callers skip the offset map that stored spans need.
-    let is_python = std::path::Path::new(path)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
-    let (bytes, _) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
-        Some(rest) => {
-            if is_python
-                && python_encoding(rest).is_some_and(|encoding| {
-                    !matches!(encoding.to_ascii_lowercase().as_str(), "utf-8" | "utf8")
-                })
-            {
-                return None;
-            }
-            (rest, true)
-        }
-        None => (bytes, false),
-    };
-    let is_python = std::path::Path::new(path)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
-    if is_python {
-        if let Some(encoding) = python_encoding(bytes) {
-            return match encoding.to_ascii_lowercase().as_str() {
-                "latin-1" | "latin1" | "iso-8859-1" => Some(bytes_iter(bytes)),
-                "ascii" | "us-ascii" => bytes.is_ascii().then(|| bytes_iter(bytes)),
-                "utf-8" | "utf8" => std::str::from_utf8(bytes).ok().map(str::to_string),
-                _ => None,
-            };
-        }
-        return std::str::from_utf8(bytes).ok().map(str::to_string);
-    }
-    Some(match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_string(),
-        Err(_) => bytes_iter(bytes),
-    })
+    decode_source_with_offsets(path, bytes).map(|(text, _)| text)
 }
 
 /// Like [`decode_source`], and an offset map when decoding expanded bytes:
@@ -162,9 +128,23 @@ pub fn decode_source_with_offsets(
     let is_python = std::path::Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
-    if is_python {
+    // A UTF-8 BOM makes Python require a UTF-8 cookie and skip the BOM itself.
+    let (bytes, offset) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
+        Some(rest) => {
+            if is_python
+                && python_encoding(rest).is_some_and(|encoding| {
+                    !matches!(encoding.to_ascii_lowercase().as_str(), "utf-8" | "utf8")
+                })
+            {
+                return None;
+            }
+            (rest, 3usize)
+        }
+        None => (bytes, 0),
+    };
+    let decoded = if is_python {
         if let Some(encoding) = python_encoding(bytes) {
-            return match encoding.to_ascii_lowercase().as_str() {
+            match encoding.to_ascii_lowercase().as_str() {
                 "latin-1" | "latin1" | "iso-8859-1" => Some(bytes_decoded(bytes)),
                 "ascii" | "us-ascii" => bytes.is_ascii().then(|| (bytes_iter(bytes), None)),
                 "utf-8" | "utf8" => std::str::from_utf8(bytes)
@@ -172,18 +152,68 @@ pub fn decode_source_with_offsets(
                     .map(|text| (text.to_string(), None)),
                 // Python accepts many aliases we do not implement: never guess.
                 _ => None,
-            };
+            }
+        } else {
+            // No cookie: Python would reject invalid UTF-8.
+            std::str::from_utf8(bytes)
+                .ok()
+                .map(|text| (text.to_string(), None))
         }
-        // No cookie: Python would reject invalid UTF-8, so there is no source
-        // text to hash.
-        return std::str::from_utf8(bytes)
-            .ok()
-            .map(|text| (text.to_string(), None));
+    } else {
+        Some(match std::str::from_utf8(bytes) {
+            Ok(text) => (text.to_string(), None),
+            Err(_) => bytes_decoded(bytes),
+        })
+    }?;
+    let (text, map) = decoded;
+    let map = if offset == 0 {
+        map
+    } else {
+        Some(match map {
+            Some(map) => map.into_iter().map(|index| index + offset).collect(),
+            None => (offset..=offset + text.len()).collect(),
+        })
+    };
+    if is_python {
+        Some(normalize_newlines(text, map))
+    } else {
+        Some((text, map))
     }
-    Some(match std::str::from_utf8(bytes) {
-        Ok(text) => (text.to_string(), None),
-        Err(_) => bytes_decoded(bytes),
-    })
+}
+
+/// Python reads CRLF and CR as one LF. Parsing normalized text keeps a
+/// line-ending conversion from breaking the tree; the map still points at the
+/// original bytes.
+fn normalize_newlines(text: String, map: Option<Vec<usize>>) -> (String, Option<Vec<usize>>) {
+    if !text.contains('\r') {
+        return (text, map);
+    }
+    let original = |index: usize| map.as_ref().map_or(index, |map| map[index]);
+    let mut out = String::with_capacity(text.len());
+    let mut new_map = Vec::with_capacity(text.len() + 1);
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        if character == '\r' {
+            if matches!(chars.peek(), Some((_, '\n'))) {
+                chars.next();
+            }
+            out.push('\n');
+            new_map.push(original(index));
+            continue;
+        }
+        let mut buffer = [0u8; 4];
+        let encoded = character.encode_utf8(&mut buffer);
+        for byte in 0..encoded.len() {
+            new_map.push(original(index + byte));
+        }
+        out.push(character);
+    }
+    let end = map
+        .as_ref()
+        .and_then(|map| map.last().copied())
+        .unwrap_or(text.len());
+    new_map.push(end);
+    (out, Some(new_map))
 }
 
 /// Byte-by-byte decoding with the original offset of every decoded byte.
@@ -538,7 +568,7 @@ fn body_node(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
     node.child_by_field_name("body")
 }
 
-fn is_optional_trailing_comma(node: Node<'_>) -> bool {
+fn is_optional_trailing_comma(node: Node<'_>, source: &str) -> bool {
     if node.kind() != "," {
         return false;
     }
@@ -579,16 +609,15 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
     if matches!(parent.kind(), "where_clause" | "match_arm") {
         return previous_is_item(node);
     }
-    // Check the closing delimiter first: scanning back is quadratic and only
-    // a trailing comma needs it.
-    let mut next = node.next_sibling();
-    while let Some(sibling) = next {
-        if !sibling.kind().contains("comment") {
-            return matches!(sibling.kind(), ")" | "}" | "]" | ">") && previous_is_item(node);
-        }
-        next = sibling.next_sibling();
-    }
-    false
+    // Read the source after the comma instead of walking siblings: Tree-sitter
+    // scans from the parent's start for `next_sibling`, which is quadratic on
+    // a large generated list.
+    let rest = &source[node.end_byte()..parent.end_byte()];
+    let closing = rest
+        .chars()
+        .find(|c| !c.is_whitespace())
+        .is_some_and(|c| matches!(c, ')' | '}' | ']' | '>'));
+    closing && previous_is_item(node)
 }
 
 fn previous_is_item(node: Node<'_>) -> bool {
@@ -634,6 +663,21 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
         root = above;
     }
     ends_statement && root.kind() == "program"
+}
+
+/// Attributes only when the source right before the node ends with `]` or a
+/// decorator call: avoids a sibling walk for every plain function.
+fn attributes_before<'tree>(node: Node<'tree>, source: &str) -> Vec<Node<'tree>> {
+    let start = node.start_byte();
+    let from = source[..start]
+        .rfind("\n\n")
+        .map_or_else(|| start.saturating_sub(512), |index| index + 1);
+    let window = &source[from..start];
+    let decorated = window.contains(']') || window.contains('@');
+    if !decorated {
+        return Vec::new();
+    }
+    leading_attributes(node)
 }
 
 fn leading_attributes(node: Node<'_>) -> Vec<Node<'_>> {
@@ -693,7 +737,7 @@ fn collect_deep(node: Node<'_>, source: &str, end_byte: usize, depth: usize, out
         }
         if current.start_byte() >= end_byte
             || current.kind().contains("comment")
-            || is_optional_trailing_comma(current)
+            || is_optional_trailing_comma(current, source)
             || is_optional_terminator(current)
         {
             continue;
@@ -759,7 +803,7 @@ fn collect_tokens(
         return;
     }
     if node.start_byte() >= end_byte
-        || is_optional_trailing_comma(node)
+        || is_optional_trailing_comma(node, source)
         || is_optional_terminator(node)
     {
         return;
@@ -961,7 +1005,7 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
             let body = parent.child_by_field_name("body");
             let end = body.map_or(parent.end_byte(), |body| body.start_byte());
             let mut header = Vec::new();
-            for attribute in leading_attributes(parent) {
+            for attribute in attributes_before(parent, source) {
                 collect_tokens(
                     attribute,
                     source,
@@ -1007,7 +1051,7 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
         signature_root = parent;
     }
     let mut signature_tokens = Vec::new();
-    for attribute in leading_attributes(node) {
+    for attribute in attributes_before(node, source) {
         collect_tokens(
             attribute,
             source,
@@ -1472,12 +1516,24 @@ mod tools {
     }
 
     #[test]
+    fn python_cr_line_endings_parse_like_lf() {
+        let (text, map) = decode_source_with_offsets("a.py", b"def f():\r    return 1\r").unwrap();
+        assert_eq!(text, "def f():\n    return 1\n");
+        let symbols = ParserCache::default()
+            .parse_checked_mapped("a.py", &text, Lang::Python, map.as_deref())
+            .unwrap()
+            .0;
+        assert_eq!(symbols.len(), 1, "CR line endings still parse");
+        assert_eq!(symbols[0].start_byte, 0);
+    }
+
+    #[test]
     fn a_python_cookie_ignores_lone_cr_line_breaks() {
         // Three physical lines: the cookie on the third does not apply.
         let source = b"# first\r# second\r# coding: latin-1\nx = '\xc3\xa9'\n";
         assert_eq!(
             decode_source("a.py", source),
-            Some("# first\r# second\r# coding: latin-1\nx = '\u{e9}'\n".to_string())
+            Some("# first\n# second\n# coding: latin-1\nx = '\u{e9}'\n".to_string())
         );
     }
 

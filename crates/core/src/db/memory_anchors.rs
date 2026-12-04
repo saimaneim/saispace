@@ -8,7 +8,7 @@ use crate::anchor::{AnchorKind, AnchorSnapshot, Lang, Policy, SymbolSnapshot, ev
 use crate::db::Db;
 use crate::error::CoreResult;
 use crate::models::AnchorState;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -677,6 +677,54 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
     checks
 }
 
+/// Inserts the refreshed file rows that `deleted` still covered. Returns how
+/// many rows were stored.
+async fn insert_refreshed(
+    tx: &mut sqlx::SqliteConnection,
+    memory_id: Uuid,
+    refreshed: &[(&MemoryAnchor, &String, &Option<String>, &'static str)],
+    deleted: &BTreeSet<(String, String)>,
+    now: DateTime<Utc>,
+) -> CoreResult<usize> {
+    let mut inserted = 0usize;
+    for (anchor, commit, blob, baseline) in refreshed {
+        if !deleted.contains(&(anchor.repo_root.clone(), anchor.file_path.clone())) {
+            continue;
+        }
+        // Re-read a worktree baseline under the write lock so the file and its
+        // symbol baselines describe the same moment.
+        let blob = if *baseline == "worktree" {
+            match read_anchor_file(&anchor.repo_root, &anchor.file_path)
+                .bytes()
+                .and_then(|bytes| git_blob_hash(Path::new(&anchor.repo_root), &bytes))
+            {
+                Some(blob) => Some(blob),
+                None => continue,
+            }
+        } else {
+            (*blob).clone()
+        };
+        sqlx::query(
+            "INSERT INTO memory_anchors
+               (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
+                origin, staleness_state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'fresh', ?8)",
+        )
+        .bind(memory_id)
+        .bind(&anchor.repo_root)
+        .bind(&anchor.file_path)
+        .bind(commit)
+        .bind(&blob)
+        .bind(baseline)
+        .bind(&anchor.origin)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        inserted += 1;
+    }
+    Ok(inserted)
+}
+
 /// Deletes exactly the rows this refresh read and will reinsert or drop.
 async fn delete_refreshed_rows(
     tx: &mut sqlx::SqliteConnection,
@@ -1172,29 +1220,7 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         let deleted = delete_refreshed_rows(&mut tx, memory_id, &checks).await?;
-        let mut inserted = 0usize;
-        for (anchor, commit, blob, baseline) in &refreshed {
-            if !deleted.contains(&(anchor.repo_root.clone(), anchor.file_path.clone())) {
-                continue;
-            }
-            sqlx::query(
-                "INSERT INTO memory_anchors
-                   (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
-                    origin, staleness_state, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'fresh', ?8)",
-            )
-            .bind(memory_id)
-            .bind(&anchor.repo_root)
-            .bind(&anchor.file_path)
-            .bind(commit)
-            .bind(blob)
-            .bind(baseline)
-            .bind(&anchor.origin)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            inserted += 1;
-        }
+        let inserted = insert_refreshed(&mut tx, memory_id, &refreshed, &deleted, now).await?;
         if live_symbols > 0 {
             let roots: BTreeSet<String> = sqlx::query_scalar(
                 "SELECT DISTINCT s.repo_root FROM symbol_anchors a
@@ -1383,10 +1409,41 @@ impl Db {
                     state,
                 });
             }
-            if i64::try_from(out.len()).unwrap_or(0) >= limit {
-                break;
-            }
         }
+        // Promoted symbol anchors are no longer file rows; include their
+        // non-fresh verdicts before applying the limit.
+        let symbol_rows: Vec<(Uuid, String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT a.memory_id, m.title, s.file_path, a.staleness_state, s.removed_at
+             FROM symbol_anchors a
+             JOIN symbols s ON s.id = a.symbol_id
+             JOIN memories m ON m.id = a.memory_id
+             WHERE m.superseded_by IS NULL
+               AND (s.removed_at IS NOT NULL OR a.staleness_state <> 'fresh')
+             ORDER BY m.updated_at DESC",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let mut seen: BTreeSet<(Uuid, String)> = out
+            .iter()
+            .map(|row| (row.memory_id, row.file_path.clone()))
+            .collect();
+        for (memory_id, title, file_path, state, removed_at) in symbol_rows {
+            if !seen.insert((memory_id, file_path.clone())) {
+                continue;
+            }
+            let state = if removed_at.is_some() {
+                AnchorState::Orphaned
+            } else {
+                AnchorState::parse(&state)
+            };
+            out.push(StaleAnchor {
+                memory_id,
+                title,
+                file_path,
+                state,
+            });
+        }
+        out.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(out)
     }
 }
