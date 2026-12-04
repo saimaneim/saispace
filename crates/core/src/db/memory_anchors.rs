@@ -117,16 +117,12 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
         .map(str::to_string)
         .collect();
     // Uncommitted edits matter too: the memory saw that content.
-    if let Some(status) = git(root, &["status", "--porcelain", "-z"]) {
-        let mut entries = status.split('\0').filter(|e| !e.is_empty());
-        while let Some(entry) = entries.next() {
-            if entry.len() <= 3 {
-                continue;
-            }
-            paths.insert(entry[3..].to_string());
-            // A rename or copy carries the old path as the next record.
-            if entry.starts_with('R') || entry.starts_with('C') {
-                entries.next();
+    if let Some(status) = git(root, &["status", "--porcelain", "--no-renames", "-z"]) {
+        for entry in status.split('\0').filter(|entry| !entry.is_empty()) {
+            // Two status columns, then a space: always ASCII and never the
+            // original half of a rename record.
+            if let Some(path) = entry.get(3..) {
+                paths.insert(path.to_string());
             }
         }
     }
@@ -200,8 +196,16 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
 #[must_use]
 pub fn relative_posix(root: &Path, file: &Path) -> Option<String> {
     let canonical_root = root.canonicalize().ok()?;
-    let canonical_file = file.canonicalize().ok()?;
-    let relative = canonical_file.strip_prefix(&canonical_root).ok()?;
+    let name = file.file_name()?;
+    let parent = file.parent()?.canonicalize().ok()?;
+    let named = parent.join(name);
+    // Validate containment through the resolved target, but keep the name the
+    // memory used: retargeting a symlink must change the anchor.
+    let target = named.canonicalize().ok()?;
+    if !target.starts_with(&canonical_root) {
+        return None;
+    }
+    let relative = named.strip_prefix(&canonical_root).ok()?;
     let mut parts = Vec::new();
     for component in relative.components() {
         parts.push(component.as_os_str().to_str()?.to_string());
@@ -625,10 +629,12 @@ fn file_anchor_state(
             FileBlob::Unreadable => AnchorState::Stale,
             FileBlob::Blob { raw, filtered } => {
                 let mode_changed = anchor.baseline_kind != "worktree"
-                    && changed
-                        .get(&(anchor.repo_root.clone(), anchor.head.clone()))
-                        .and_then(|paths| paths.as_ref())
-                        .is_some_and(|paths| paths.contains(&anchor.file_path));
+                    && match changed.get(&(anchor.repo_root.clone(), anchor.head.clone())) {
+                        Some(Some(paths)) => paths.contains(&anchor.file_path),
+                        // A failed diff cannot prove the mode unchanged.
+                        Some(None) => true,
+                        None => false,
+                    };
                 let matches = raw.as_ref() == Some(blob)
                     || (anchor.baseline_kind != "worktree" && filtered.as_ref() == Some(blob));
                 if matches && !mode_changed {
@@ -1140,11 +1146,9 @@ impl Db {
         // One diff per commit, only for anchors with no blob to compare.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
         for anchor in &anchors {
-            if anchor.blob_sha.is_none() {
-                changed
-                    .entry((anchor.repo_root.clone(), anchor.head.clone()))
-                    .or_insert_with(|| changed_paths(Path::new(&anchor.repo_root), &anchor.head));
-            }
+            changed
+                .entry((anchor.repo_root.clone(), anchor.head.clone()))
+                .or_insert_with(|| changed_paths(Path::new(&anchor.repo_root), &anchor.head));
         }
         let mut blobs = HashMap::new();
         Ok(anchors
@@ -1196,11 +1200,9 @@ impl Db {
         // compare: a batch of hits usually shares both.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
         for anchor in &rows {
-            if anchor.blob_sha.is_none() {
-                changed
-                    .entry((anchor.repo_root.clone(), anchor.head.clone()))
-                    .or_insert(None);
-            }
+            changed
+                .entry((anchor.repo_root.clone(), anchor.head.clone()))
+                .or_insert(None);
         }
         for ((root, commit), paths) in &mut changed {
             if let Some(out) = git(Path::new(root), &["diff", "--name-only", commit, "--"]) {
@@ -1625,12 +1627,10 @@ impl Db {
         .await?;
         // One Git call per commit, only for anchors without a blob.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
-        for (_, _, root, _, commit, _, blob, _, _) in &rows {
-            if blob.is_none() {
-                changed
-                    .entry((root.clone(), commit.clone()))
-                    .or_insert_with(|| changed_paths(Path::new(root), commit));
-            }
+        for (_, _, root, _, commit, _, _, _, _) in &rows {
+            changed
+                .entry((root.clone(), commit.clone()))
+                .or_insert_with(|| changed_paths(Path::new(root), commit));
         }
         let symbol_files: BTreeSet<(Uuid, String, String)> = sqlx::query_as(
             "SELECT DISTINCT a.memory_id, s.repo_root, s.file_path

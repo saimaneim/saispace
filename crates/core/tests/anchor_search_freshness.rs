@@ -5,7 +5,7 @@ mod support;
 use saispace_core::MemoryScope;
 use saispace_core::anchor::AnchorKind;
 use saispace_core::models::AnchorState;
-use support::{Repo, anchor, db, index, memory};
+use support::{Repo, anchor, db, index, memory, status};
 
 fn head(repo: &Repo) -> String {
     let mut command = std::process::Command::new("git");
@@ -63,6 +63,7 @@ async fn a_fresh_symbol_does_not_hide_a_stale_file_anchor() {
     anchor(&db, &repo, id, "src/b.rs", "b", AnchorKind::Body).await;
 
     repo.write("src/a.rs", "pub fn a() -> u8 { 2 }\n");
+    assert_eq!(status(&db, id).await[0].verdict, "fresh");
 
     let states = db.anchor_states(&[id]).await.expect("states");
     assert_eq!(
@@ -122,6 +123,7 @@ async fn an_explicit_file_anchor_still_tracks_the_file() {
 
     repo.write("src/a.rs", "// Note.\npub fn a() -> u8 { 1 }\n");
     index(&db, &repo, false).await;
+    assert_eq!(status(&db, id).await[0].verdict, "fresh");
 
     let states = db.anchor_states(&[id]).await.expect("states");
     assert_eq!(
@@ -290,4 +292,28 @@ async fn a_syntax_broken_file_is_not_orphaned() {
 
     let rows = support::status(&db, id).await;
     assert_eq!(rows[0].verdict, "stale", "a partial parse proves nothing");
+}
+
+#[tokio::test]
+async fn duplicate_definitions_keep_the_last_one_fresh() {
+    let repo = Repo::new();
+    repo.write(
+        "src/a.py",
+        "def f():\n    return 1\n\ndef f():\n    return 2\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "f", "f returns two.").await;
+    anchor(&db, &repo, id, "src/a.py", "f", AnchorKind::Body).await;
+
+    repo.write(
+        "src/a.py",
+        "# Note.\ndef f():\n    return 1\n\ndef f():\n    return 2\n",
+    );
+    index(&db, &repo, false).await;
+    assert_eq!(status(&db, id).await[0].verdict, "fresh");
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Fresh));
 }

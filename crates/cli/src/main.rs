@@ -159,7 +159,7 @@ pub enum AnchorCommand {
     Index(anchor::IndexArgs),
     #[command(about = "Anchor a memory to a symbol present in the index")]
     Add(anchor::AddArgs),
-    #[command(about = "Recompute every anchor verdict")]
+    #[command(about = "Recompute every symbol-anchor verdict")]
     Refresh(anchor::RefreshArgs),
     #[command(about = "Explain why a memory is fresh, stale or orphaned")]
     Explain { memory_id: String },

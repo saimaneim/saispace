@@ -5,35 +5,35 @@ use saispace_core::Db;
 use saispace_core::models::{AnchorState, MemoryKind, MemoryScope, SaveMemoryInput};
 use std::process::Command;
 
-fn init_repo(dir: &std::path::Path) -> String {
-    let run = |args: &[&str]| {
-        let status = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .status()
-            .expect("git");
-        assert!(status.success(), "git {args:?}");
-    };
-    run(&["init", "-q"]);
-    std::fs::write(dir.join("app.rs"), "fn main() {}\n").expect("write");
-    run(&["add", "."]);
-    run(&["commit", "-qm", "first"]);
-    let out = Command::new("git")
-        .args(["rev-parse", "HEAD"])
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "commit.gpgSign=false"])
+        .args(["-c", "core.hooksPath=.git/no-hooks"])
+        .args(args)
         .current_dir(dir)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .output()
-        .expect("rev-parse");
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com");
+    for var in saispace_core::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    let output = command.output().expect("git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn init_repo(dir: &std::path::Path) -> String {
+    git(dir, &["init", "-q"]);
+    std::fs::write(dir.join("app.rs"), "fn main() {}\n").expect("write");
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "first"]);
+    git(dir, &["rev-parse", "HEAD"])
 }
 
 async fn save_with_file(dir: &std::path::Path, db: &Db, file: &str, title: &str) -> uuid::Uuid {
@@ -281,26 +281,10 @@ async fn a_symlink_anchor_is_refreshed_as_a_worktree_baseline() {
     let repo = tempfile::tempdir().expect("tempdir");
     init_repo(repo.path());
     std::os::unix::fs::symlink("app.rs", repo.path().join("link.rs")).expect("symlink");
-    let git = |args: &[&str]| {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(repo.path())
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .output()
-            .expect("git");
-        assert!(output.status.success(), "git {args:?}");
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
-    };
-    git(&["add", "link.rs"]);
-    git(&["commit", "-qm", "link"]);
-    let head = git(&["rev-parse", "HEAD"]);
-    let link_blob = git(&["rev-parse", "HEAD:link.rs"]);
+    git(repo.path(), &["add", "link.rs"]);
+    git(repo.path(), &["commit", "-qm", "link"]);
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    let link_blob = git(repo.path(), &["rev-parse", "HEAD:link.rs"]);
 
     let db = Db::open(&repo.path().join("saispace.db"))
         .await
@@ -343,22 +327,8 @@ async fn stale_list_breaks_timestamp_ties_by_path() {
     let repo = tempfile::tempdir().expect("tempdir");
     init_repo(repo.path());
     std::fs::write(repo.path().join("other.rs"), "fn other() {}\n").expect("write");
-    let status = Command::new("git")
-        .args(["add", "other.rs"])
-        .current_dir(repo.path())
-        .status()
-        .expect("git add");
-    assert!(status.success());
-    let status = Command::new("git")
-        .args(["commit", "-qm", "other"])
-        .current_dir(repo.path())
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .status()
-        .expect("git commit");
-    assert!(status.success());
+    git(repo.path(), &["add", "other.rs"]);
+    git(repo.path(), &["commit", "-qm", "other"]);
 
     let db = Db::open(&repo.path().join("saispace.db"))
         .await
@@ -389,4 +359,100 @@ async fn stale_list_breaks_timestamp_ties_by_path() {
     let second = db.stale_anchors(1).await.expect("second");
     assert_eq!(first[0].file_path, second[0].file_path);
     assert_eq!(first[0].file_path, "app.rs");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlink_keeps_the_name_the_memory_used() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::fs::create_dir_all(repo.path().join("src")).expect("src");
+    std::fs::write(repo.path().join("src/real.rs"), "fn real() {}\n").expect("write");
+    std::fs::write(repo.path().join("src/other.rs"), "fn other() {}\n").expect("write");
+    std::os::unix::fs::symlink("real.rs", repo.path().join("src/link.rs")).expect("symlink");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "link"]);
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Decision,
+            title: "Linked file".to_string(),
+            content: "See src/link.rs for details.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    db.anchor_memory(memory.id, repo.path(), &[])
+        .await
+        .expect("anchor");
+    let anchors = db.memory_anchors(memory.id).await.expect("anchors");
+    assert_eq!(anchors[0].file_path, "src/link.rs");
+
+    std::fs::remove_file(repo.path().join("src/link.rs")).expect("remove link");
+    std::os::unix::fs::symlink("other.rs", repo.path().join("src/link.rs")).expect("retarget");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "retarget"]);
+    let states = db.anchor_states(&[memory.id]).await.expect("states");
+    assert_eq!(states.get(&memory.id), Some(&AnchorState::Stale));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_verdicts_do_not_depend_on_batch_membership() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let alone = save_with_file(repo.path(), &db, "app.rs", "Alone").await;
+    let companion = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Decision,
+            title: "Companion".to_string(),
+            content: "Same file, no blob.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    let root = saispace_core::db::memory_anchors::root_key(repo.path());
+    sqlx::query(
+        "INSERT INTO memory_anchors
+           (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
+            origin, staleness_state, created_at)
+         VALUES (?1, ?2, 'app.rs', ?3, NULL, 'commit', 'explicit', 'fresh', 'now')",
+    )
+    .bind(companion.id)
+    .bind(&root)
+    .bind(&head)
+    .execute(db.pool())
+    .await
+    .expect("blobless anchor");
+
+    let mut permissions = std::fs::metadata(repo.path().join("app.rs"))
+        .expect("metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(repo.path().join("app.rs"), permissions).expect("chmod");
+
+    let alone_state = db
+        .anchor_states(&[alone])
+        .await
+        .expect("alone")
+        .remove(&alone);
+    let together = db
+        .anchor_states(&[alone, companion.id])
+        .await
+        .expect("together");
+    assert_eq!(alone_state, Some(AnchorState::Stale));
+    assert_eq!(together.get(&alone), Some(&AnchorState::Stale));
 }

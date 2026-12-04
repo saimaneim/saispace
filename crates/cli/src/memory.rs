@@ -1242,6 +1242,16 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
         if symbols.is_empty() {
             return Ok(());
         }
+        // A leftover symbol anchor in a missing checkout must not block a
+        // live file anchor in the current one.
+        let live_file = db
+            .memory_anchors(id)
+            .await?
+            .iter()
+            .any(|anchor| std::path::Path::new(&anchor.repo_root).is_dir());
+        if live_file {
+            return Ok(());
+        }
         return Err(CliError::Usage(
             "the anchored symbols have no repository; re-anchor them from their checkout"
                 .to_string(),
