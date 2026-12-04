@@ -343,14 +343,28 @@ async fn crlf_migration_checksums_are_accepted_but_nothing_else_is() {
     let db = Db::connect_in_memory().await.expect("db");
     db.migrate().await.expect("migrate");
     for migration in migrations::all() {
+        // Hash explicit CRLF SQL so this fixture does not depend on the
+        // helpers the test is checking.
+        let crlf_sql: &'static str = Box::leak(
+            migration
+                .sql
+                .replace("\r\n", "\n")
+                .replace('\n', "\r\n")
+                .into_boxed_str(),
+        );
+        let crlf = migrations::Migration {
+            version: migration.version,
+            name: migration.name,
+            sql: crlf_sql,
+        };
         sqlx::query("UPDATE schema_migrations SET checksum = ?1 WHERE version = ?2")
-            .bind(migrations::crlf_checksum(migration))
+            .bind(migrations::checksum(&crlf))
             .bind(migration.version)
             .execute(db.pool())
             .await
             .expect("crlf current checksum");
         sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = ?2")
-            .bind(migrations::crlf_legacy_checksum(migration))
+            .bind(migrations::legacy_checksum(&crlf))
             .bind(migration.version)
             .execute(db.pool())
             .await

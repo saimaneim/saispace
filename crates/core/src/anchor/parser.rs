@@ -6,13 +6,14 @@
 //! every field.
 
 use super::tokens::{Token, body_hash, content_hash, signature_hash};
+
 use crate::error::{CoreError, CoreResult};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-12";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-13";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -43,7 +44,7 @@ impl Lang {
         match path.extension().and_then(|ext| ext.to_str()) {
             Some("rs") => Some(Self::Rust),
             Some("py") => Some(Self::Python),
-            Some("ts") => Some(Self::TypeScript),
+            Some("ts" | "mts" | "cts") => Some(Self::TypeScript),
             Some("tsx") => Some(Self::Tsx),
             Some("js" | "jsx" | "mjs" | "cjs") => Some(Self::JavaScript),
             Some("go") => Some(Self::Go),
@@ -286,6 +287,19 @@ fn normalize_python_quotes(tokens: &mut [Token]) {
 
 /// Tokens of a computed member name joined with a space: formatting is
 /// ignored, but `a + ++b` and `a++ + b` stay different names.
+/// Tokens joined with a space: formatting is ignored but `dyn A` and `dynA`
+/// stay different names.
+fn token_name(node: Node<'_>, source: &str) -> String {
+    let mut tokens = Vec::new();
+    collect_tokens(node, source, node.end_byte(), 0, &mut tokens);
+    tokens
+        .into_iter()
+        .filter(|token| !token.kind.starts_with("node_"))
+        .map(|token| token.text)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn computed_name(node: Node<'_>, source: &str) -> String {
     let mut tokens = Vec::new();
     collect_tokens(node, source, node.end_byte(), 0, &mut tokens);
@@ -315,9 +329,13 @@ fn name_of(node: Node<'_>, source: &str) -> Option<String> {
             "computed_property_name" => computed_name(name, source),
             "string" => {
                 let raw = text(name, source);
-                raw.get(1..raw.len().saturating_sub(1))
-                    .unwrap_or(raw)
-                    .to_string()
+                let inner = raw.get(1..raw.len().saturating_sub(1)).unwrap_or(raw);
+                if inner.starts_with('#') {
+                    // `"#run"` is a public member; `#run` is private.
+                    format!("\"{inner}\"")
+                } else {
+                    inner.to_string()
+                }
             }
             _ => text(name, source).to_string(),
         }
@@ -327,6 +345,15 @@ fn name_of(node: Node<'_>, source: &str) -> Option<String> {
 fn has_method_parent(node: Node<'_>, lang: Lang) -> bool {
     let mut cursor = node.parent();
     while let Some(parent) = cursor {
+        if matches!(
+            lang,
+            Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript
+        ) && matches!(
+            parent.kind(),
+            "function_definition" | "function_declaration" | "method_definition"
+        ) {
+            return false;
+        }
         let method_parent = match lang {
             Lang::Rust => matches!(parent.kind(), "impl_item" | "trait_item"),
             Lang::Python => parent.kind() == "class_definition",
@@ -353,10 +380,10 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
             (Lang::Rust, "impl_item") => {
                 let target = parent
                     .child_by_field_name("type")
-                    .map(|node| normalized_text(node, source));
+                    .map(|node| token_name(node, source));
                 let trait_name = parent
                     .child_by_field_name("trait")
-                    .map(|node| normalized_text(node, source));
+                    .map(|node| token_name(node, source));
                 match (target, trait_name) {
                     // Two impls of different traits for one type both contain
                     // `fmt`; `<X as Display>` keeps them apart.
@@ -372,7 +399,8 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
             (
                 Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
                 "class_definition" | "class_declaration" | "abstract_class_declaration" | "class",
-            ) => name_of(parent, source),
+            )
+            | (Lang::Python, "function_definition") => name_of(parent, source),
             // A Go `type_spec` is named by itself: siblings in a grouped
             // `type (...)` must not become its namespace.
             _ => None,
@@ -760,6 +788,29 @@ fn collect_typescript_overloads(node: Node<'_>, source: &str, name: &str, out: &
     }
 }
 
+/// The header of the impl, trait or extern block that contains a method: its
+/// bounds, attributes and ABI decide whether and how the method exists.
+fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
+    let mut ancestor = node.parent();
+    while let Some(parent) = ancestor {
+        if matches!(
+            parent.kind(),
+            "impl_item" | "trait_item" | "foreign_mod_item"
+        ) {
+            let body = parent.child_by_field_name("body");
+            let end = body.map_or(parent.end_byte(), |body| body.start_byte());
+            let mut header = Vec::new();
+            for attribute in leading_attributes(parent) {
+                collect_tokens(attribute, source, attribute.end_byte(), 0, &mut header);
+            }
+            collect_tokens(parent, source, end, 0, &mut header);
+            return Some(header);
+        }
+        ancestor = parent.parent();
+    }
+    None
+}
+
 fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Option<ParsedSymbol> {
     let kind = symbol_kind(node, lang)?;
     let name = name_of(node, source)?;
@@ -807,39 +858,12 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
         0,
         &mut signature_tokens,
     );
-    // An impl's generics and bounds decide whether its methods exist at all,
-    // so they belong to every method signature. Sibling bodies stay out.
-    if lang == Lang::Rust {
-        let mut ancestor = node.parent();
-        while let Some(parent) = ancestor {
-            if parent.kind() == "foreign_mod_item" {
-                if let Some(body) = parent.child_by_field_name("body") {
-                    let mut header = Vec::new();
-                    for attribute in leading_attributes(parent) {
-                        collect_tokens(attribute, source, attribute.end_byte(), 0, &mut header);
-                    }
-                    collect_tokens(parent, source, body.start_byte(), 0, &mut header);
-                    header.extend(signature_tokens);
-                    signature_tokens = header;
-                }
-                break;
-            }
-            if parent.kind() == "impl_item" {
-                if let Some(impl_body) = parent.child_by_field_name("body") {
-                    let mut header = Vec::new();
-                    // `#[cfg(unix)]` on the impl decides whether its methods
-                    // exist at all.
-                    for attribute in leading_attributes(parent) {
-                        collect_tokens(attribute, source, attribute.end_byte(), 0, &mut header);
-                    }
-                    collect_tokens(parent, source, impl_body.start_byte(), 0, &mut header);
-                    header.extend(signature_tokens);
-                    signature_tokens = header;
-                }
-                break;
-            }
-            ancestor = parent.parent();
-        }
+    if lang == Lang::Rust
+        && let Some(header) = rust_container_header(node, source)
+    {
+        let mut combined = header;
+        combined.extend(signature_tokens);
+        signature_tokens = combined;
     }
     let mut body_tokens = Vec::new();
     if let Some(body) = body {

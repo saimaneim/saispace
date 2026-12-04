@@ -112,11 +112,19 @@ async fn anchor_corpus_real_history() {
             })
             .await
             .expect("memory");
-        let Some(symbol_id) = db
-            .symbol_id(&repo_root, file, qualified)
-            .await
-            .expect("symbol")
-        else {
+        // A trait and a function can share a name; include the kind.
+        let symbol_id: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM symbols
+             WHERE repo_root = ?1 AND file_path = ?2 AND qualified_name = ?3 AND kind = ?4",
+        )
+        .bind(&repo_root)
+        .bind(file)
+        .bind(qualified)
+        .bind(&symbol.kind)
+        .fetch_optional(db.pool())
+        .await
+        .expect("symbol");
+        let Some(symbol_id) = symbol_id else {
             continue;
         };
         db.add_symbol_anchor(memory.id, symbol_id, AnchorKind::Body)
@@ -128,12 +136,23 @@ async fn anchor_corpus_real_history() {
     git(&repo, &["checkout", "--quiet", &original]);
     index_repo(&db, &repo, false).await.expect("index new");
     let mut new: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
+    let mut broken = std::collections::HashSet::new();
     for file in &changed {
-        let Ok(source) = std::fs::read_to_string(repo.join(file)) else {
+        let Ok(bytes) = std::fs::read(repo.join(file)) else {
+            continue;
+        };
+        let Some(source) = saispace_core::anchor::decode_source(file, &bytes) else {
+            broken.insert(file.clone());
             continue;
         };
         let lang = Lang::from_path(Path::new(file)).expect("lang");
-        for symbol in parse_file(file, &source, lang).expect("parse new") {
+        let (symbols, has_errors) =
+            saispace_core::anchor::parse_file_checked(file, &source, lang).expect("parse new");
+        if has_errors {
+            broken.insert(file.clone());
+            continue;
+        }
+        for symbol in symbols {
             new.insert(key(file, &symbol), symbol);
         }
     }
@@ -143,10 +162,14 @@ async fn anchor_corpus_real_history() {
     let mut checked = 0usize;
     println!("file | symbol | expected_from_hashes | got");
     for (memory_id, file, qualified, old_symbol) in anchored {
-        let expected = match new.get(&(file.clone(), qualified.clone(), old_symbol.kind.clone())) {
-            None => "orphaned",
-            Some(current) if current.body_hash == old_symbol.body_hash => "fresh",
-            Some(_) => "stale",
+        let expected = if broken.contains(&file) {
+            "stale"
+        } else {
+            match new.get(&(file.clone(), qualified.clone(), old_symbol.kind.clone())) {
+                None => "orphaned",
+                Some(current) if current.body_hash == old_symbol.body_hash => "fresh",
+                Some(_) => "stale",
+            }
         };
         let rows = db.symbol_anchor_status(memory_id).await.expect("status");
         let got = rows

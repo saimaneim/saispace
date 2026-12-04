@@ -15,7 +15,16 @@ trap 'git -C "$root" worktree remove --force "$work/repo" >/dev/null 2>&1 || tru
 git -C "$root" worktree add --detach "$work/repo" v0.2.0 >/dev/null
 sai=$(cd "$work/repo" && CARGO_TARGET_DIR="$work/target" \
   cargo build --message-format=json -q -p saispace-cli --bin sai |
-  sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
+  python3 -c 'import json, sys
+for line in sys.stdin:
+    try:
+        message = json.loads(line)
+    except ValueError:
+        continue
+    target = message.get("target") or {}
+    if message.get("executable") and target.get("name") == "sai":
+        print(message["executable"])
+        break')
 
 repo="$work/project"
 mkdir -p "$repo"

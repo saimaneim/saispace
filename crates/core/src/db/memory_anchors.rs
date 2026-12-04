@@ -335,7 +335,7 @@ type SymbolParses = HashMap<(String, String), Option<Vec<(String, String, String
 /// file on disk when the index no longer describes it.
 fn symbol_state(
     check: &SymbolCheck<'_>,
-    indexed: &HashMap<(String, String), String>,
+    indexed: &HashMap<(String, String), (String, String)>,
     hashes: &mut FileHashes,
     parses: &mut SymbolParses,
 ) -> AnchorState {
@@ -371,7 +371,9 @@ fn symbol_state(
         DiskFile::Unreadable => AnchorState::Stale,
         DiskFile::Hash(hash) => {
             let key = (check.root.to_string(), check.file.to_string());
-            if indexed.get(&key) == Some(&hash) {
+            if indexed.get(&key).is_some_and(|(blob, version)| {
+                blob == &hash && version == crate::anchor::PARSER_VERSION
+            }) {
                 // The index describes the file on disk: its verdict stands.
                 cached
             } else {
@@ -469,7 +471,7 @@ fn parse_symbols(root: &str, file: &str) -> Option<Vec<(String, String, String, 
 /// The verdict for one explicit file anchor, from its recorded baseline.
 fn file_anchor_state(
     anchor: &Anchor,
-    changed: &HashMap<(String, String), BTreeSet<String>>,
+    changed: &HashMap<(String, String), Option<BTreeSet<String>>>,
     blobs: &mut HashMap<(String, String), FileBlob>,
 ) -> AnchorState {
     let key = (anchor.repo_root.clone(), anchor.file_path.clone());
@@ -491,9 +493,14 @@ fn file_anchor_state(
             FileBlob::Missing => AnchorState::Orphaned,
             FileBlob::Unreadable => AnchorState::Stale,
             FileBlob::Blob { raw, filtered } => {
+                let mode_changed = anchor.baseline_kind != "worktree"
+                    && changed
+                        .get(&(anchor.repo_root.clone(), anchor.head.clone()))
+                        .and_then(|paths| paths.as_ref())
+                        .is_some_and(|paths| paths.contains(&anchor.file_path));
                 let matches = raw.as_ref() == Some(blob)
                     || (anchor.baseline_kind != "worktree" && filtered.as_ref() == Some(blob));
-                if matches {
+                if matches && !mode_changed {
                     AnchorState::Fresh
                 } else {
                     AnchorState::Stale
@@ -505,13 +512,11 @@ fn file_anchor_state(
         FileBlob::Missing => AnchorState::Orphaned,
         FileBlob::Unreadable => AnchorState::Stale,
         FileBlob::Blob { .. } => {
-            if changed
-                .get(&(anchor.repo_root.clone(), anchor.head.clone()))
-                .is_some_and(|paths| paths.contains(&anchor.file_path))
-            {
-                AnchorState::Stale
-            } else {
-                AnchorState::Fresh
+            match changed.get(&(anchor.repo_root.clone(), anchor.head.clone())) {
+                Some(Some(paths)) if paths.contains(&anchor.file_path) => AnchorState::Stale,
+                Some(Some(_)) => AnchorState::Fresh,
+                // A failed diff proves nothing.
+                _ => AnchorState::Stale,
             }
         }
     }
@@ -538,7 +543,29 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
         let root = Path::new(&anchor.repo_root);
         let check = match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
             AnchorFile::Missing => AnchorCheck::Missing,
-            AnchorFile::Unreadable => AnchorCheck::Inconclusive,
+            AnchorFile::Unreadable => {
+                // A large tracked file is still refreshable from Git without
+                // reading it; an unknown or missing checkout is not.
+                let root = Path::new(&anchor.repo_root);
+                let tracked = std::fs::metadata(root.join(&anchor.file_path))
+                    .is_ok_and(|meta| meta.is_file());
+                match (tracked, head_commit(root)) {
+                    (true, Some(commit)) => {
+                        let blob = git(
+                            root,
+                            &["rev-parse", &format!("{commit}:{}", anchor.file_path)],
+                        )
+                        .map(|sha| sha.trim().to_string())
+                        .filter(|sha| !sha.is_empty());
+                        AnchorCheck::Refresh {
+                            commit,
+                            blob,
+                            baseline: "commit",
+                        }
+                    }
+                    _ => AnchorCheck::Inconclusive,
+                }
+            }
             AnchorFile::Bytes(bytes) => {
                 let Some(commit) = head_commit(root) else {
                     // A checkout without HEAD cannot prove a baseline.
@@ -585,6 +612,15 @@ async fn delete_refreshed_rows(
     let mut deleted = BTreeSet::new();
     for (anchor, check) in checks {
         if matches!(check, AnchorCheck::Inconclusive) {
+            continue;
+        }
+        if matches!(check, AnchorCheck::Missing)
+            && matches!(
+                read_anchor_file(&anchor.repo_root, &anchor.file_path),
+                AnchorFile::Bytes(_)
+            )
+        {
+            // Restored after the check: keep the row.
             continue;
         }
         let removed = sqlx::query(
@@ -851,19 +887,21 @@ impl Db {
 
         // One diff per (repo, commit), and only for anchors with no blob to
         // compare: a batch of hits usually shares both.
-        let mut changed: HashMap<(String, String), BTreeSet<String>> = HashMap::new();
+        let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
         for anchor in &rows {
             if anchor.blob_sha.is_none() {
                 changed
                     .entry((anchor.repo_root.clone(), anchor.head.clone()))
-                    .or_default();
+                    .or_insert(None);
             }
         }
         for ((root, commit), paths) in &mut changed {
             if let Some(out) = git(Path::new(root), &["diff", "--name-only", commit, "--"]) {
+                let mut set = BTreeSet::new();
                 for line in out.lines().take(MAX_CHANGED_PATHS) {
-                    paths.insert(line.trim().to_string());
+                    set.insert(line.trim().to_string());
                 }
+                *paths = Some(set);
             }
         }
 
@@ -922,26 +960,27 @@ impl Db {
         let symbol_rows: Vec<SymbolStateRow> =
             symbol_query.build_query_as().fetch_all(&mut *tx).await?;
 
-        let mut indexed: HashMap<(String, String), String> = HashMap::new();
+        let mut indexed: HashMap<(String, String), (String, String)> = HashMap::new();
         let paths: BTreeSet<&String> = symbol_rows
             .iter()
             .map(|(_, _, _, _, _, _, _, file_path, _, _)| file_path)
             .collect();
         for chunk in paths.into_iter().collect::<Vec<_>>().chunks(500) {
             let mut meta_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                "SELECT repo_root, file_path, blob_sha FROM symbol_parse_meta WHERE file_path IN (",
+                "SELECT repo_root, file_path, blob_sha, parser_version
+                 FROM symbol_parse_meta WHERE file_path IN (",
             );
             let mut meta_separated = meta_query.separated(", ");
             for file_path in chunk {
                 meta_separated.push_bind(*file_path);
             }
             meta_separated.push_unseparated(")");
-            for (root, file, blob) in meta_query
-                .build_query_as::<(String, String, String)>()
+            for (root, file, blob, version) in meta_query
+                .build_query_as::<(String, String, String, String)>()
                 .fetch_all(&mut *tx)
                 .await?
             {
-                indexed.insert((root, file), blob);
+                indexed.insert((root, file), (blob, version));
             }
         }
 
@@ -1116,11 +1155,17 @@ impl Db {
         .await?;
         let now = Utc::now().to_rfc3339();
         let mut updated = 0usize;
+        let mut blobs: HashMap<(String, String), Option<String>> = HashMap::new();
         for (anchor_id, root, file, body_hash, signature_hash, kind) in rows {
             if !roots.contains(&root) {
                 continue;
             }
-            let Some(blob) = current_blob(&root, &file) else {
+            let key = (root.clone(), file.clone());
+            let Some(blob) = blobs
+                .entry(key)
+                .or_insert_with(|| current_blob(&root, &file))
+                .clone()
+            else {
                 continue;
             };
             let indexed: Option<(String, String)> = sqlx::query_as(
