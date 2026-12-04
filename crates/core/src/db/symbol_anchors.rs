@@ -102,6 +102,7 @@ struct AnchorDbRow {
     indexed_blob: Option<String>,
     indexed_version: Option<String>,
     checked_at: Option<String>,
+    anchor_parser_version: String,
 }
 
 /// What a parse of the checkout produced, if it was needed.
@@ -1070,11 +1071,13 @@ impl Db {
         }
         sqlx::query(
             "INSERT INTO symbol_anchors
-             (memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, created_at)
-             VALUES (?1, ?2, ?3, ?4, 'fresh', ?5)
+             (memory_id, symbol_id, anchor_kind, anchor_hash, parser_version,
+              staleness_state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'fresh', ?6)
              ON CONFLICT(memory_id, symbol_id) DO UPDATE SET
                anchor_kind = excluded.anchor_kind,
                anchor_hash = excluded.anchor_hash,
+               parser_version = excluded.parser_version,
                staleness_state = 'fresh',
                stale_reason = NULL,
                checked_at = NULL,
@@ -1084,6 +1087,7 @@ impl Db {
         .bind(new_symbol_id)
         .bind(kind.as_str())
         .bind(hash)
+        .bind(crate::anchor::PARSER_VERSION)
         .bind(Utc::now().to_rfc3339())
         .execute(&mut *tx)
         .await?;
@@ -1132,11 +1136,13 @@ impl Db {
         };
         sqlx::query(
             "INSERT INTO symbol_anchors
-             (memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, created_at)
-             VALUES (?1, ?2, ?3, ?4, 'fresh', ?5)
+             (memory_id, symbol_id, anchor_kind, anchor_hash, parser_version,
+              staleness_state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'fresh', ?6)
              ON CONFLICT(memory_id, symbol_id) DO UPDATE SET
                anchor_kind = excluded.anchor_kind,
                anchor_hash = excluded.anchor_hash,
+               parser_version = excluded.parser_version,
                staleness_state = 'fresh',
                stale_reason = NULL,
                checked_at = NULL,
@@ -1146,6 +1152,7 @@ impl Db {
         .bind(symbol_id)
         .bind(kind.as_str())
         .bind(hash)
+        .bind(crate::anchor::PARSER_VERSION)
         .bind(Utc::now().to_rfc3339())
         .execute(&mut *tx)
         .await?;
@@ -1160,6 +1167,7 @@ impl Db {
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
+                    a.parser_version AS anchor_parser_version,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
@@ -1301,6 +1309,7 @@ impl Db {
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
+                    a.parser_version AS anchor_parser_version,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
@@ -1327,6 +1336,7 @@ impl Db {
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
+                    a.parser_version AS anchor_parser_version,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
@@ -1418,12 +1428,13 @@ impl Db {
             };
             let inserted = sqlx::query(
                 "INSERT OR IGNORE INTO symbol_anchors
-                 (memory_id, symbol_id, anchor_kind, anchor_hash, created_at)
-                 VALUES (?1, ?2, 'body', ?3, ?4)",
+                 (memory_id, symbol_id, anchor_kind, anchor_hash, parser_version, created_at)
+                 VALUES (?1, ?2, 'body', ?3, ?4, ?5)",
             )
             .bind(memory_id)
             .bind(symbol_id)
             .bind(&body_hash)
+            .bind(crate::anchor::PARSER_VERSION)
             .bind(Utc::now().to_rfc3339())
             .execute(&mut *tx)
             .await?;
@@ -1449,6 +1460,54 @@ impl Db {
         Ok(moved)
     }
 
+    /// A parser bump can change a symbol's hashes without a source edit.
+    /// When the index already runs the current parser and matches the file,
+    /// move the anchor to the new baseline instead of reporting a body edit.
+    async fn rebaseline_hash(&self, row: &AnchorDbRow) -> CoreResult<Option<String>> {
+        if row.removed_at.is_some() {
+            return Ok(None);
+        }
+        let Some(blob) = current_blob(&row.repo_root, &row.file_path) else {
+            return Ok(None);
+        };
+        let meta: Option<(String, String)> = sqlx::query_as(
+            "SELECT blob_sha, parser_version FROM symbol_parse_meta
+             WHERE repo_root = ?1 AND file_path = ?2",
+        )
+        .bind(&row.repo_root)
+        .bind(&row.file_path)
+        .fetch_optional(self.pool())
+        .await?;
+        if meta
+            .as_ref()
+            .map(|(blob, version)| (blob.as_str(), version.as_str()))
+            != Some((blob.as_str(), crate::anchor::PARSER_VERSION))
+        {
+            return Ok(None);
+        }
+        let policy = AnchorKind::parse(&row.anchor_kind).unwrap_or(AnchorKind::Body);
+        let hash = if policy == AnchorKind::Signature {
+            row.signature_hash.clone()
+        } else {
+            row.body_hash.clone()
+        };
+        let now = Utc::now().to_rfc3339();
+        let updated = sqlx::query(
+            "UPDATE symbol_anchors
+             SET anchor_hash = ?1, parser_version = ?2, staleness_state = 'fresh',
+                 stale_reason = NULL, checked_at = ?3, observed_hash = ?1
+             WHERE id = ?4 AND parser_version = ?5",
+        )
+        .bind(&hash)
+        .bind(crate::anchor::PARSER_VERSION)
+        .bind(&now)
+        .bind(row.anchor_id)
+        .bind(&row.anchor_parser_version)
+        .execute(self.pool())
+        .await?;
+        Ok((updated.rows_affected() > 0).then_some(hash))
+    }
+
     /// Re-evaluates every symbol anchor and stores its verdict.
     ///
     /// # Errors
@@ -1460,6 +1519,7 @@ impl Db {
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
+                    a.parser_version AS anchor_parser_version,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
@@ -1474,6 +1534,13 @@ impl Db {
         let mut unwritten = 0usize;
         for row in rows {
             let mut row = row;
+            if row.anchor_parser_version != crate::anchor::PARSER_VERSION
+                && let Some(hash) = self.rebaseline_hash(&row).await?
+            {
+                row.anchor_hash = hash;
+                row.anchor_parser_version = crate::anchor::PARSER_VERSION.to_string();
+                cache.forget(&row.repo_root, &row.file_path);
+            }
             let mut status = Self::checked_status(&row, &mut cache);
             let mut written = false;
             // A re-anchor or reindex between the read and this write changes
