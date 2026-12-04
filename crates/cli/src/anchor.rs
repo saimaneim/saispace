@@ -101,7 +101,13 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
                 if !repo.is_dir() {
                     continue;
                 }
-                if let Some(commit) = causing_commit(&repo, &row.file_path) {
+                // Keep the commit that was recorded when the anchor was made;
+                // a later cosmetic commit must not replace it.
+                let recorded_ok = row
+                    .commit
+                    .as_deref()
+                    .is_some_and(|commit| commit_exists(&repo, commit));
+                if !recorded_ok && let Some(commit) = causing_commit(&repo, &row.file_path) {
                     row.commit = Some(commit);
                 }
             }
@@ -260,6 +266,19 @@ fn normalized_file(root: &std::path::Path, file: &str) -> CliResult<String> {
     };
     saispace_core::db::memory_anchors::relative_posix(root, &absolute)
         .ok_or_else(|| CliError::Usage(format!("{file} does not exist in {}", root.display())))
+}
+
+fn commit_exists(root: &std::path::Path, commit: &str) -> bool {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(root)
+        .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for var in saispace_core::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    command.output().is_ok_and(|output| output.status.success())
 }
 
 fn causing_commit(root: &std::path::Path, file: &str) -> Option<String> {
