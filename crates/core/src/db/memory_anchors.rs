@@ -122,6 +122,25 @@ pub fn head_commit(path: &Path) -> Option<String> {
     (!sha.is_empty()).then(|| sha.to_string())
 }
 
+/// The stored identity of a checkout: canonical, without the Windows
+/// extended-length prefix, so old and new rows share one key.
+#[must_use]
+pub fn root_key(path: &Path) -> String {
+    let text = path
+        .canonicalize()
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .to_string();
+    #[cfg(windows)]
+    {
+        text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        text
+    }
+}
+
 /// The repo root that holds `path`.
 #[must_use]
 pub fn repo_root(path: &Path) -> Option<PathBuf> {
@@ -669,6 +688,7 @@ async fn only_suppressed(
     tx: &mut sqlx::SqliteConnection,
     memory_id: Uuid,
     refreshed: &[(&MemoryAnchor, &String, &Option<String>, &'static str)],
+    deleted: &BTreeSet<(String, String)>,
 ) -> CoreResult<bool> {
     let symbol_files: BTreeSet<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT s.repo_root, s.file_path
@@ -681,8 +701,9 @@ async fn only_suppressed(
     .into_iter()
     .collect();
     Ok(refreshed.iter().all(|(anchor, _, _, _)| {
-        anchor.origin == "backfill"
-            && symbol_files.contains(&(anchor.repo_root.clone(), anchor.file_path.clone()))
+        !deleted.contains(&(anchor.repo_root.clone(), anchor.file_path.clone()))
+            || (anchor.origin == "backfill"
+                && symbol_files.contains(&(anchor.repo_root.clone(), anchor.file_path.clone())))
     }))
 }
 
@@ -702,7 +723,7 @@ impl Db {
         commit: &str,
     ) -> CoreResult<()> {
         let now = Utc::now();
-        let root = repo_root.to_string_lossy().to_string();
+        let root = root_key(repo_root);
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM memory_anchors WHERE memory_id = ?1")
             .bind(memory_id)
@@ -1144,7 +1165,8 @@ impl Db {
             .collect();
             let updated = Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots).await?;
             if updated == 0
-                && (refreshed.is_empty() || only_suppressed(&mut tx, memory_id, &refreshed).await?)
+                && (inserted == 0
+                    || only_suppressed(&mut tx, memory_id, &refreshed, &deleted).await?)
             {
                 return Err(crate::error::CoreError::Validation(
                     "none of the anchored files or symbols could be refreshed".to_string(),

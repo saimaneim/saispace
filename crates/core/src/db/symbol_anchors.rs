@@ -254,6 +254,38 @@ impl AnchorDbRow {
 }
 
 /// How far the index behind a verdict can be trusted against the disk.
+/// Whether the memory and legacy anchor still match what backfill read.
+async fn snapshot_unchanged(
+    tx: &mut sqlx::SqliteConnection,
+    memory_id: Uuid,
+    repo_root: &str,
+    file_path: &str,
+    text: (&str, &str),
+    legacy: (&str, &Option<String>, &str),
+) -> CoreResult<bool> {
+    let current_memory: Option<(String, String)> =
+        sqlx::query_as("SELECT title, content FROM memories WHERE id = ?1")
+            .bind(memory_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if current_memory.as_ref() != Some(&(text.0.to_string(), text.1.to_string())) {
+        return Ok(false);
+    }
+    let current_anchor: Option<(String, Option<String>, String)> = sqlx::query_as(
+        "SELECT anchor_commit, blob_sha, baseline_kind FROM memory_anchors
+         WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3",
+    )
+    .bind(memory_id)
+    .bind(repo_root)
+    .bind(file_path)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let matches = current_anchor.as_ref().is_some_and(|(commit, blob, kind)| {
+        commit == legacy.0 && blob.as_deref() == legacy.1.as_deref() && kind == legacy.2
+    });
+    Ok(matches)
+}
+
 /// Whether the parse metadata for a file describes these bytes with the
 /// current parser.
 async fn index_matches(
@@ -730,7 +762,7 @@ impl Db {
                staleness_state = 'fresh'",
         )
         .bind(memory_id)
-        .bind(repo.to_string_lossy().to_string())
+        .bind(crate::db::memory_anchors::root_key(&repo))
         .bind(relative)
         .bind(commit)
         .bind(blob)
@@ -1333,24 +1365,16 @@ impl Db {
                 .await?;
             // A memory edited or a file anchor replaced since the outer query
             // must not produce an anchor from the old snapshot.
-            let current_memory: Option<(String, String)> =
-                sqlx::query_as("SELECT title, content FROM memories WHERE id = ?1")
-                    .bind(memory_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            if current_memory.as_ref() != Some(&(title.clone(), content.clone())) {
-                continue;
-            }
-            let current_anchor: Option<(String, Option<String>)> = sqlx::query_as(
-                "SELECT anchor_commit, blob_sha FROM memory_anchors
-                 WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3",
+            if !snapshot_unchanged(
+                &mut tx,
+                memory_id,
+                &repo_root,
+                &file_path,
+                (&title, &content),
+                (&anchor_commit, &blob_sha, &baseline),
             )
-            .bind(memory_id)
-            .bind(&repo_root)
-            .bind(&file_path)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if current_anchor.as_ref() != Some(&(anchor_commit.clone(), blob_sha.clone())) {
+            .await?
+            {
                 continue;
             }
             if !index_matches(&mut tx, &repo_root, &file_path, &disk).await? {
