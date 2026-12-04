@@ -214,13 +214,14 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
                 }
                 None => file.clone(),
             };
-            // A migrated anchor may have no known checkout root.
-            let old_id = match db.symbol_id_any(&repo_root, &old_file, old_symbol).await? {
+            // The memory's own binding wins over a same-named symbol in a
+            // different checkout; the repository lookup is the fallback.
+            let old_id = match db
+                .symbol_id_anywhere(memory_id, &old_file, old_symbol)
+                .await?
+            {
                 Some(id) => Some(id),
-                None => {
-                    db.symbol_id_anywhere(memory_id, &old_file, old_symbol)
-                        .await?
-                }
+                None => db.symbol_id_any(&repo_root, &old_file, old_symbol).await?,
             };
             let Some(old_id) = old_id else {
                 return Err(CliError::Usage(format!(
