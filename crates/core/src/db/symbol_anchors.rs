@@ -870,7 +870,7 @@ impl Db {
             [] => Ok(None),
             [id] => Ok(Some(*id)),
             _ => Err(CoreError::Validation(format!(
-                "symbol '{qualified_name}' is ambiguous in {file_path}; add its kind or rename it"
+                "symbol '{qualified_name}' is ambiguous in {file_path}; rename one of them or anchor a different symbol"
             ))),
         }
     }
@@ -900,7 +900,7 @@ impl Db {
             [] => Ok(None),
             [id] => Ok(Some(*id)),
             _ => Err(CoreError::Validation(format!(
-                "symbol '{qualified_name}' is ambiguous in {file_path}; add its kind or rename it"
+                "symbol '{qualified_name}' is ambiguous in {file_path}; rename one of them or anchor a different symbol"
             ))),
         }
     }
@@ -960,9 +960,8 @@ impl Db {
         let ids: Vec<i64> = sqlx::query_scalar(
             "SELECT s.id FROM symbols s
              WHERE s.file_path = ?3 AND s.qualified_name = ?4
-               AND (?2 = '' OR s.repo_root = ?2)
                AND s.id IN (SELECT symbol_id FROM symbol_anchors WHERE memory_id = ?1)
-             ORDER BY s.id LIMIT 2",
+             ORDER BY CASE WHEN s.repo_root = ?2 THEN 0 ELSE 1 END, s.id LIMIT 2",
         )
         .bind(memory_id)
         .bind(repo_root)
@@ -971,29 +970,9 @@ impl Db {
         .fetch_all(self.pool())
         .await?;
         match ids.as_slice() {
-            [] => {
-                // No binding here: fall back to a migrated or cross-checkout row.
-                let ids: Vec<i64> = sqlx::query_scalar(
-                    "SELECT s.id FROM symbols s
-                     WHERE s.file_path = ?2 AND s.qualified_name = ?3
-                       AND s.id IN (SELECT symbol_id FROM symbol_anchors WHERE memory_id = ?1)
-                     ORDER BY s.id LIMIT 2",
-                )
-                .bind(memory_id)
-                .bind(file_path)
-                .bind(qualified_name)
-                .fetch_all(self.pool())
-                .await?;
-                match ids.as_slice() {
-                    [] => Ok(None),
-                    [id] => Ok(Some(*id)),
-                    _ => Err(CoreError::Validation(format!(
-                        "symbol '{qualified_name}' in {file_path} exists in several checkouts; \
-                         run the command from the right one"
-                    ))),
-                }
-            }
+            [] => Ok(None),
             [id] => Ok(Some(*id)),
+            // Two matches in the preferred set can still be ambiguous.
             _ => Err(CoreError::Validation(format!(
                 "symbol '{qualified_name}' in {file_path} exists in several checkouts; \
                  run the command from the right one"

@@ -352,8 +352,17 @@ fn disk_file(
     cache: &mut HashMap<(String, String), DiskFile>,
     need_filter: bool,
 ) -> DiskFile {
+    let key = (root.to_string(), file.to_string());
+    if need_filter
+        && matches!(
+            cache.get(&key),
+            Some(DiskFile::Loaded { filtered: None, .. })
+        )
+    {
+        cache.remove(&key);
+    }
     cache
-        .entry((root.to_string(), file.to_string()))
+        .entry(key)
         .or_insert_with(|| match read_anchor_file(root, file) {
             AnchorFile::Missing => DiskFile::Missing,
             AnchorFile::Unreadable => DiskFile::Unreadable,
@@ -641,6 +650,10 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                 } else {
                     "commit"
                 };
+                if baseline == "worktree" && raw.is_none() {
+                    checks.push((anchor, AnchorCheck::Inconclusive));
+                    continue;
+                }
                 let (blob, baseline) = if baseline == "worktree" {
                     (raw, "worktree")
                 } else if let Some(committed) = committed {

@@ -102,9 +102,9 @@ pub async fn anchor(
     symbol: &str,
     kind: AnchorKind,
 ) -> i64 {
-    let repo_root = repo.path().canonicalize().expect("canonical repo");
+    let repo_root = saispace_core::db::memory_anchors::root_key(repo.path());
     let symbol_id = db
-        .symbol_id(&repo_root.to_string_lossy(), file, symbol)
+        .symbol_id(&repo_root, file, symbol)
         .await
         .expect("symbol query")
         .unwrap_or_else(|| panic!("symbol {symbol} in {file}"));

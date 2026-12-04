@@ -698,6 +698,17 @@ fn collect_deep(node: Node<'_>, source: &str, end_byte: usize, depth: usize, out
         {
             continue;
         }
+        if current.kind() == "format_specifier" {
+            let range = current.byte_range();
+            let visible_end = range.end.min(end_byte);
+            if range.start < visible_end {
+                out.push(Token::new(
+                    format!("{}@{level}", current.kind()),
+                    source[range.start..visible_end].to_string(),
+                ));
+            }
+            continue;
+        }
         if current.kind() == "string_content" {
             let range = current.byte_range();
             let visible_end = range.end.min(end_byte);
