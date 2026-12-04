@@ -686,22 +686,25 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
         parent.kind(),
         "tuple" | "tuple_expression" | "tuple_pattern"
     ) {
-        // A trailing comma is optional only once a separator already makes a
-        // tuple; `(1,)` must keep its comma to stay a tuple.
-        let mut previous = node.prev_sibling();
-        while previous.is_some_and(|sibling| sibling.kind().contains("comment")) {
-            previous = previous.and_then(|sibling| sibling.prev_sibling());
-        }
-        let earlier_comma = previous.is_some_and(|element| {
-            let mut before = element.prev_sibling();
-            while before.is_some_and(|sibling| sibling.kind().contains("comment")) {
-                before = before.and_then(|sibling| sibling.prev_sibling());
-            }
-            before.is_some_and(|sibling| sibling.kind() == ",")
-        });
-        return closing && earlier_comma;
+        return closing && tuple_has_earlier_comma(node);
     }
     closing && previous_is_item(node)
+}
+
+/// A trailing comma is optional only once a separator already makes a tuple;
+/// `(1,)` must keep its comma to stay a tuple.
+fn tuple_has_earlier_comma(node: Node<'_>) -> bool {
+    let mut previous = node.prev_sibling();
+    while previous.is_some_and(|sibling| sibling.kind().contains("comment")) {
+        previous = previous.and_then(|sibling| sibling.prev_sibling());
+    }
+    previous.is_some_and(|element| {
+        let mut before = element.prev_sibling();
+        while before.is_some_and(|sibling| sibling.kind().contains("comment")) {
+            before = before.and_then(|sibling| sibling.prev_sibling());
+        }
+        before.is_some_and(|sibling| sibling.kind() == ",")
+    })
 }
 
 fn previous_is_item(node: Node<'_>) -> bool {
