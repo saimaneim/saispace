@@ -1045,6 +1045,18 @@ impl Db {
                 ));
             }
         };
+        let exists: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2",
+        )
+        .bind(memory_id)
+        .bind(new_symbol_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if exists.is_some() {
+            return Err(CoreError::Validation(
+                "the memory already anchors the destination symbol".to_string(),
+            ));
+        }
         let deleted =
             sqlx::query("DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2")
                 .bind(memory_id)
@@ -1165,8 +1177,9 @@ impl Db {
     fn checked_status(row: &AnchorDbRow, cache: &mut FileCache) -> AnchorStatus {
         let mut status = row.status();
         if row.repo_root.is_empty() {
-            // An unknown checkout cannot be checked; row.status() already
-            // keeps it from reporting fresh.
+            // An unknown checkout is unverifiable, whatever the tombstone says.
+            status.verdict = "stale".to_string();
+            status.reason = Some("unknown_repository".to_string());
             return status;
         }
         let policy = AnchorKind::parse(&row.anchor_kind).unwrap_or(AnchorKind::Body);

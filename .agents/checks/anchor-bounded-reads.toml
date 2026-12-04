@@ -9,4 +9,4 @@ files = [
 
 [check]
 kind = "forbid"
-pattern = 'std::fs::read(_to_string)?\('
+pattern = '\b(fs|std::fs)::read(_to_string)?\('

@@ -8,4 +8,4 @@ files = [
 
 [check]
 kind = "forbid"
-pattern = '\.to_string_lossy\(\)'
+pattern = '(to_string_lossy\(\)|display\(\)\.to_string\(\))'

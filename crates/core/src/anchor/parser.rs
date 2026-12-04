@@ -382,7 +382,11 @@ fn computed_name(node: Node<'_>, source: &str, lang: Lang) -> String {
     collect_tokens(node, source, node.end_byte(), 0, &mut tokens, lang);
     tokens
         .into_iter()
-        .filter(|token| !token.kind.starts_with("node_"))
+        .filter(|token| {
+            !token.kind.starts_with("node_")
+                && !token.kind.starts_with("string_start")
+                && !token.kind.starts_with("string_end")
+        })
         .map(|token| token.text)
         .collect::<Vec<_>>()
         .join(" ")
@@ -634,6 +638,13 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str) -> bool {
             rest = after.split_once("*/").map_or("", |(_, tail)| tail);
             continue;
         }
+        if let Some(after) = rest.strip_prefix('\\') {
+            rest = after
+                .strip_prefix("\r\n")
+                .or_else(|| after.strip_prefix('\n'))
+                .unwrap_or(after);
+            continue;
+        }
         break;
     }
     let closing = rest
@@ -663,6 +674,7 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
             parent.kind(),
             "statement_list"
                 | "field_declaration_list"
+                | "var_spec_list"
                 | "class_body"
                 | "module"
                 | "block"
@@ -687,11 +699,14 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
             | "lexical_declaration"
             | "variable_declaration"
     );
+    if !ends_statement {
+        return false;
+    }
     let mut root = parent;
     while let Some(above) = root.parent() {
         root = above;
     }
-    ends_statement && root.kind() == "program"
+    root.kind() == "program"
 }
 
 /// Attributes only when the source right before the node ends with `]` or a
@@ -741,7 +756,11 @@ fn collect_parenthesized(
         let mut cursor = current.walk();
         let children: Vec<Node<'_>> = current
             .children(&mut cursor)
-            .filter(|child| !matches!(child.kind(), "(" | ")"))
+            .filter(|child| {
+                !matches!(child.kind(), "(" | ")")
+                    && !child.kind().contains("comment")
+                    && !child.kind().starts_with("line_continuation")
+            })
             .collect();
         if children.len() == 1 && children[0].kind() == "parenthesized_expression" {
             current = children[0];

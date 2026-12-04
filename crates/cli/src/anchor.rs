@@ -2,6 +2,7 @@
 
 use crate::{CliError, CliResult};
 use saispace_core::anchor::{AnchorKind, index_repo};
+use saispace_core::db::memory_anchors::MemoryAnchor;
 use saispace_core::db::symbol_anchors::AnchorStatus;
 use saispace_core::{Db, default_db_path, short_id};
 use std::process::{Command, ExitCode};
@@ -112,21 +113,26 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
                     row.commit = Some(commit);
                 }
             }
-            if rows.is_empty() {
-                out!("no symbol anchors for {}", short_id(memory_id));
+            let file_anchors = runtime.block_on(db.memory_anchors(memory_id))?;
+            if rows.is_empty() && file_anchors.is_empty() {
+                out!("no anchors for {}", short_id(memory_id));
             }
             print_rows(&rows, true);
+            print_file_anchors(&file_anchors, memory_id);
         }
         super::AnchorCommand::Status { memory_id } => {
             let db = runtime.block_on(Db::open(&db_path))?;
-            let rows = if let Some(memory_id) = memory_id {
+            if let Some(memory_id) = memory_id {
                 let memory_id = runtime.block_on(db.resolve_memory_id(memory_id))?;
                 runtime.block_on(db.get_memory(memory_id))?;
-                runtime.block_on(db.symbol_anchor_status(memory_id))?
+                let rows = runtime.block_on(db.symbol_anchor_status(memory_id))?;
+                print_rows(&rows, false);
+                let file_anchors = runtime.block_on(db.memory_anchors(memory_id))?;
+                print_file_anchors(&file_anchors, memory_id);
             } else {
-                runtime.block_on(db.all_symbol_anchor_status())?
-            };
-            print_rows(&rows, false);
+                let rows = runtime.block_on(db.all_symbol_anchor_status())?;
+                print_rows(&rows, false);
+            }
         }
         super::AnchorCommand::Backfill => {
             let db = runtime.block_on(Db::open(&db_path))?;
@@ -307,6 +313,21 @@ fn causing_commit(root: &std::path::Path, file: &str) -> Option<String> {
         .success()
         .then_some(commit)
         .filter(|s| !s.is_empty())
+}
+
+fn print_file_anchors(anchors: &[MemoryAnchor], memory_id: uuid::Uuid) {
+    if anchors.is_empty() {
+        return;
+    }
+    out!("file | path | verdict");
+    for anchor in anchors {
+        out!(
+            "{} | {} | {}",
+            short_id(memory_id),
+            anchor.file_path,
+            anchor.state.as_str()
+        );
+    }
 }
 
 fn print_rows(rows: &[AnchorStatus], explain: bool) {
