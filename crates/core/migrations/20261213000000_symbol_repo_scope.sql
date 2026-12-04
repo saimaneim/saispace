@@ -64,7 +64,12 @@ CREATE TABLE symbol_anchors (
     UNIQUE (memory_id, symbol_id)
 );
 
-INSERT INTO symbol_anchors SELECT * FROM symbol_anchors_stage;
+INSERT INTO symbol_anchors
+    (id, memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, stale_reason,
+     checked_at, observed_hash, created_at)
+SELECT id, memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, stale_reason,
+       checked_at, observed_hash, created_at
+FROM symbol_anchors_stage;
 DROP TABLE symbol_anchors_stage;
 
 CREATE INDEX IF NOT EXISTS idx_symbol_anchors_symbol ON symbol_anchors(symbol_id);
