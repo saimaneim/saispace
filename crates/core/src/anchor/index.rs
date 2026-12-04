@@ -209,8 +209,14 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         }
         let bytes = match read_inside(root, &path) {
             Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                // Disappeared after the walk; retirement handles it.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                ) =>
+            {
+                // Disappeared after the walk, or grew past the index limit:
+                // retirement handles the former, indexing skips both.
                 report.skipped += 1;
                 continue;
             }

@@ -14,6 +14,7 @@ repo="$work/repo"
 db="$work/index.db"
 mkdir -p "$repo/src"
 git -C "$repo" init -q
+git -C "$repo" config commit.gpgSign false
 for i in $(seq 0 29); do
   printf 'fn target_%s() -> i32 { %s }\n' "$i" "$i" > "$repo/src/f$i.rs"
 done

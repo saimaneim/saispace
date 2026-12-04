@@ -583,7 +583,7 @@ fn body_node(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
     node.child_by_field_name("body")
 }
 
-fn is_optional_trailing_comma(node: Node<'_>, source: &str) -> bool {
+fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool {
     if node.kind() != "," {
         return false;
     }
@@ -630,6 +630,12 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str) -> bool {
     let mut rest = &source[node.end_byte()..parent.end_byte()];
     loop {
         rest = rest.trim_start();
+        if lang == Lang::Python
+            && let Some(after) = rest.strip_prefix('#')
+        {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+            continue;
+        }
         if let Some(after) = rest.strip_prefix("//") {
             rest = after.split_once('\n').map_or("", |(_, tail)| tail);
             continue;
@@ -710,19 +716,9 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
     root.kind() == "program"
 }
 
-/// Attributes only when the source right before the node ends with `]` or a
-/// decorator call: avoids a sibling walk for every plain function.
-fn attributes_before<'tree>(node: Node<'tree>, source: &str) -> Vec<Node<'tree>> {
-    let start = node.start_byte();
-    let mut from = start.saturating_sub(512);
-    while !source.is_char_boundary(from) {
-        from -= 1;
-    }
-    let window = &source[from..start];
-    let decorated = window.contains(']') || window.contains('@');
-    if !decorated {
-        return Vec::new();
-    }
+/// Attributes attach as syntax siblings, whatever their arguments' length:
+/// a byte window would miss a decorator with a long string argument.
+fn attributes_before(node: Node<'_>) -> Vec<Node<'_>> {
     leading_attributes(node)
 }
 
@@ -781,7 +777,14 @@ fn collect_parenthesized(
 
 /// The same token walk without recursion, for subtrees past the depth cap:
 /// comments are still dropped and structure still keeps its markers.
-fn collect_deep(node: Node<'_>, source: &str, end_byte: usize, depth: usize, out: &mut Vec<Token>) {
+fn collect_deep(
+    node: Node<'_>,
+    source: &str,
+    end_byte: usize,
+    depth: usize,
+    out: &mut Vec<Token>,
+    lang: Lang,
+) {
     let mut stack = vec![(node, false, depth)];
     while let Some((current, closing, level)) = stack.pop() {
         if closing {
@@ -792,7 +795,7 @@ fn collect_deep(node: Node<'_>, source: &str, end_byte: usize, depth: usize, out
         }
         if current.start_byte() >= end_byte
             || current.kind().contains("comment")
-            || is_optional_trailing_comma(current, source)
+            || is_optional_trailing_comma(current, source, lang)
             || is_optional_terminator(current)
         {
             continue;
@@ -854,11 +857,11 @@ fn collect_tokens(
     // Generated syntax can nest deeply; hash the rest verbatim instead of
     // risking a stack overflow.
     if depth >= 256 {
-        collect_deep(node, source, end_byte, depth, out);
+        collect_deep(node, source, end_byte, depth, out, lang);
         return;
     }
     if node.start_byte() >= end_byte
-        || is_optional_trailing_comma(node, source)
+        || is_optional_trailing_comma(node, source, lang)
         || is_optional_terminator(node)
     {
         return;
@@ -1008,16 +1011,6 @@ fn collect_format_specifier(
     }
 }
 
-/// An overload ends with `;`, so a plain function has no prior signature.
-fn follows_overload(node: &Node<'_>, source: &str) -> bool {
-    let mut index = node.start_byte();
-    let bytes = source.as_bytes();
-    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
-        index -= 1;
-    }
-    index > 0 && bytes[index - 1] == b';'
-}
-
 /// TypeScript overloads precede their implementation as siblings; their
 /// declarations decide which calls type-check, so they belong to its
 /// signature without becoming symbols of their own.
@@ -1070,7 +1063,7 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
             let body = parent.child_by_field_name("body");
             let end = body.map_or(parent.end_byte(), |body| body.start_byte());
             let mut header = Vec::new();
-            for attribute in attributes_before(parent, source) {
+            for attribute in attributes_before(parent) {
                 collect_tokens(
                     attribute,
                     source,
@@ -1116,7 +1109,7 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
         signature_root = parent;
     }
     let mut signature_tokens = Vec::new();
-    for attribute in attributes_before(node, source) {
+    for attribute in attributes_before(node) {
         collect_tokens(
             attribute,
             source,
@@ -1126,7 +1119,7 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
             lang,
         );
     }
-    if matches!(lang, Lang::TypeScript | Lang::Tsx) && follows_overload(&node, source) {
+    if matches!(lang, Lang::TypeScript | Lang::Tsx) {
         collect_typescript_overloads(node, source, &name, &mut signature_tokens, lang);
     }
     collect_tokens(
@@ -1507,6 +1500,13 @@ mod tools {
                 run("class A { @first run() {} }"),
                 run("class A { @second run() {} }")
             );
+            let payload = "x".repeat(600);
+            let other = "y".repeat(600);
+            assert_ne!(
+                run(&format!("class A {{ @dec(\"{payload}\") run() {{}} }}")),
+                run(&format!("class A {{ @dec(\"{other}\") run() {{}} }}")),
+                "a decorator argument must stay in the signature"
+            );
         }
     }
 
@@ -1699,6 +1699,11 @@ mod tools {
             signature("function f(x: string): void;\nfunction f(x: unknown) {}\n"),
             signature("function f(x: number): void;\nfunction f(x: unknown) {}\n")
         );
+        assert_ne!(
+            signature("function f(x: string): void;\n// note\nfunction f(x: unknown) {}\n"),
+            signature("function f(x: number): void;\n// note\nfunction f(x: unknown) {}\n"),
+            "an overload before a comment still belongs to the implementation"
+        );
     }
 
     #[test]
@@ -1733,6 +1738,11 @@ mod tools {
         for (lang, plain, comma) in same {
             assert_eq!(body(plain, lang), body(comma, lang), "{lang:?}");
         }
+        assert_eq!(
+            body("def f():\n    return [1]\n", Lang::Python),
+            body("def f():\n    return [1, # note\n        ]\n", Lang::Python),
+            "a Python comment is trivia, not an element"
+        );
         assert_ne!(
             body("def f():\n    g((1))\n", Lang::Python),
             body("def f():\n    g((1,))\n", Lang::Python)

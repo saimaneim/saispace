@@ -66,6 +66,11 @@ when a file is actually parsed.
 `symbols` are never deleted: a missing file or symbol gets `removed_at`, which
 keeps diagnostics and tests possible.
 
+`symbol_anchors.parser_version` and `file_blob` record the parser and the
+source blob that produced an anchor. After a parser upgrade, `anchor refresh`
+moves an anchor to the new hashes only when the file still matches that blob;
+an edited source stays `stale` instead of becoming a fresh baseline.
+
 `anchor status <memory>` and `anchor explain <memory>` evaluate file anchors
 against the current working tree instead of printing their stored verdict, so
 they never report a stale `fresh`. The repository-wide listing still shows the
@@ -74,7 +79,8 @@ last refreshed verdict.
 ## Tables
 
 - `symbols`: one row per parsed symbol and its three hashes.
-- `symbol_anchors`: memory ↔ symbol with the chosen policy and cached verdict.
+- `symbol_anchors`: memory ↔ symbol with the chosen policy, parser, source blob
+  and cached verdict.
 - `symbol_parse_meta`: file blob, parser version and last parse.
 
 The original `memory_anchors` table stays as the legacy file-level model. New
