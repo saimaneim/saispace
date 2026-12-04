@@ -612,6 +612,11 @@ fn parse_symbols(
     )
 }
 
+/// Whether a file anchor needs a checkout-wide diff.
+fn needs_diff(blob: Option<&str>, baseline: &str) -> bool {
+    blob.is_none() || !matches!(baseline, "worktree" | "symlink")
+}
+
 /// Whether the saved commit knows this path at all.
 fn commit_contains(root: &str, commit: &str, file: &str) -> bool {
     git(
@@ -641,11 +646,17 @@ fn file_anchor_state(
                 if !path.exists() {
                     // A dangling link no longer names a usable file.
                     AnchorState::Orphaned
-                } else if symlink_baseline(&anchor.repo_root, &anchor.file_path).as_ref()
-                    == anchor.blob_sha.as_ref()
-                {
-                    AnchorState::Fresh
+                } else if let (Some(current), Some(saved)) = (
+                    symlink_baseline(&anchor.repo_root, &anchor.file_path),
+                    anchor.blob_sha.as_ref(),
+                ) {
+                    if &current == saved {
+                        AnchorState::Fresh
+                    } else {
+                        AnchorState::Stale
+                    }
                 } else {
+                    // No verified baseline: never fresh.
                     AnchorState::Stale
                 }
             }
@@ -910,8 +921,9 @@ async fn insert_refreshed(
     refreshed: &[RefreshedRow<'_>],
     deleted: &BTreeSet<(String, String)>,
     now: DateTime<Utc>,
-) -> CoreResult<usize> {
+) -> CoreResult<(usize, BTreeSet<(String, String)>)> {
     let mut inserted = 0usize;
+    let mut advanced = BTreeSet::new();
     for (anchor, commit, blob, baseline, digest) in refreshed {
         if !deleted.contains(&(anchor.repo_root.clone(), anchor.file_path.clone())) {
             continue;
@@ -961,8 +973,9 @@ async fn insert_refreshed(
         .execute(&mut *tx)
         .await?;
         inserted += 1;
+        advanced.insert((anchor.repo_root.clone(), anchor.file_path.clone()));
     }
-    Ok(inserted)
+    Ok((inserted, advanced))
 }
 
 /// Deletes exactly the rows this refresh read and will reinsert or drop.
@@ -1026,8 +1039,7 @@ async fn delete_refreshed_rows(
 async fn only_suppressed(
     tx: &mut sqlx::SqliteConnection,
     memory_id: Uuid,
-    refreshed: &[RefreshedRow<'_>],
-    deleted: &BTreeSet<(String, String)>,
+    advanced: &BTreeSet<(String, String)>,
 ) -> CoreResult<bool> {
     let symbol_files: BTreeSet<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT s.repo_root, s.file_path
@@ -1039,11 +1051,7 @@ async fn only_suppressed(
     .await?
     .into_iter()
     .collect();
-    Ok(refreshed.iter().all(|(anchor, _, _, _, _)| {
-        !deleted.contains(&(anchor.repo_root.clone(), anchor.file_path.clone()))
-            || (anchor.origin == "backfill"
-                && symbol_files.contains(&(anchor.repo_root.clone(), anchor.file_path.clone())))
-    }))
+    Ok(advanced.iter().all(|key| symbol_files.contains(key)))
 }
 
 impl Db {
@@ -1295,9 +1303,11 @@ impl Db {
         // One diff per commit, only for anchors with no blob to compare.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
         for anchor in &anchors {
-            changed
-                .entry((anchor.repo_root.clone(), anchor.head.clone()))
-                .or_insert_with(|| changed_paths(Path::new(&anchor.repo_root), &anchor.head));
+            if needs_diff(anchor.blob_sha.as_deref(), &anchor.baseline_kind) {
+                changed
+                    .entry((anchor.repo_root.clone(), anchor.head.clone()))
+                    .or_insert_with(|| changed_paths(Path::new(&anchor.repo_root), &anchor.head));
+            }
         }
         let mut blobs = HashMap::new();
         Ok(anchors
@@ -1349,9 +1359,11 @@ impl Db {
         // compare: a batch of hits usually shares both.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
         for anchor in &rows {
-            changed
-                .entry((anchor.repo_root.clone(), anchor.head.clone()))
-                .or_insert(None);
+            if needs_diff(anchor.blob_sha.as_deref(), &anchor.baseline_kind) {
+                changed
+                    .entry((anchor.repo_root.clone(), anchor.head.clone()))
+                    .or_insert(None);
+            }
         }
         for ((root, commit), paths) in &mut changed {
             *paths = changed_paths(Path::new(root), commit);
@@ -1561,7 +1573,8 @@ impl Db {
         .fetch_one(&mut *tx)
         .await?;
         let deleted = delete_refreshed_rows(&mut tx, memory_id, &checks).await?;
-        let inserted = insert_refreshed(&mut tx, memory_id, &refreshed, &deleted, now).await?;
+        let (inserted, advanced) =
+            insert_refreshed(&mut tx, memory_id, &refreshed, &deleted, now).await?;
         if live_symbols > 0 {
             let roots: BTreeSet<String> = sqlx::query_scalar(
                 "SELECT DISTINCT s.repo_root FROM symbol_anchors a
@@ -1577,8 +1590,7 @@ impl Db {
             let updated =
                 Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots, &digests).await?;
             if updated == 0
-                && (inserted == 0
-                    || only_suppressed(&mut tx, memory_id, &refreshed, &deleted).await?)
+                && (inserted == 0 || only_suppressed(&mut tx, memory_id, &advanced).await?)
             {
                 return Err(crate::error::CoreError::Validation(
                     "none of the anchored files or symbols could be refreshed".to_string(),
@@ -1805,10 +1817,12 @@ impl Db {
         let (rows, symbol_files, statuses, memories) = self.stale_anchor_inputs().await?;
         // One Git call per commit, only for anchors without a blob.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
-        for (_, _, root, _, commit, _, _, _, _) in &rows {
-            changed
-                .entry((root.clone(), commit.clone()))
-                .or_insert_with(|| changed_paths(Path::new(root), commit));
+        for (_, _, root, _, commit, _, blob, baseline, _) in &rows {
+            if needs_diff(blob.as_deref(), baseline) {
+                changed
+                    .entry((root.clone(), commit.clone()))
+                    .or_insert_with(|| changed_paths(Path::new(root), commit));
+            }
         }
         let mut hashes: HashMap<(String, String), DiskFile> = HashMap::new();
         let mut merged: StaleMap = HashMap::new();

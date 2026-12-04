@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-24";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-25";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -889,6 +889,25 @@ fn collect_deep(
             collect_format_specifier(current, source, end_byte, level, out, lang);
             continue;
         }
+        if matches!(current.kind(), "interpolation" | "format_expression")
+            && let Some(boundary) = debug_prefix_end(current)
+        {
+            let visible_end = boundary.min(end_byte);
+            if current.start_byte() < visible_end {
+                out.push(Token::new(
+                    format!("debug_prefix@{level}"),
+                    source[current.start_byte()..visible_end].to_string(),
+                ));
+            }
+            let mut cursor = current.walk();
+            let children: Vec<Node<'_>> = current.children(&mut cursor).collect();
+            for child in children.into_iter().rev() {
+                if child.start_byte() >= visible_end {
+                    stack.push((child, false, level + 1));
+                }
+            }
+            continue;
+        }
         if current.kind() == "string_content" {
             let range = current.byte_range();
             let visible_end = range.end.min(end_byte);
@@ -956,6 +975,23 @@ fn raw_string_prefix(node: Node<'_>, source: &str) -> Option<String> {
     (!prefix.is_empty()).then_some(prefix)
 }
 
+/// The source span a debug f-string prints before a conversion or the brace.
+fn debug_prefix_end(node: Node<'_>) -> Option<usize> {
+    let mut cursor = node.walk();
+    let equals = node
+        .children(&mut cursor)
+        .find(|child| child.kind() == "=")?
+        .end_byte();
+    let mut boundary = node.end_byte().saturating_sub(1);
+    let mut after = node.walk();
+    for child in node.children(&mut after) {
+        if child.start_byte() >= equals && child.kind() != "}" {
+            boundary = boundary.min(child.start_byte());
+        }
+    }
+    Some(boundary)
+}
+
 fn collect_tokens(
     node: Node<'_>,
     source: &str,
@@ -983,6 +1019,22 @@ fn collect_tokens(
     }
     // A JSX child with only a comment renders nothing.
     if node.kind() == "jsx_expression" && jsx_expression_is_empty(node) {
+        return;
+    }
+    // `return a, b` and `return (a, b)` return the same tuple.
+    if node.kind() == "tuple"
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "return_statement")
+    {
+        out.push(Token::new("node_start", "expression_list"));
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if !matches!(child.kind(), "(" | ")") {
+                collect_tokens(child, source, end_byte, depth + 1, out, lang);
+            }
+        }
+        out.push(Token::new("node_end", "expression_list"));
         return;
     }
     // Parentheses that only group or wrap an expression are formatting:
@@ -1015,38 +1067,24 @@ fn collect_tokens(
     }
     // A debug f-string returns the source it shows, spaces included:
     // `f"{x=}"` prints `x=` and `f"{ x = }"` prints ` x = `.
-    if matches!(node.kind(), "interpolation" | "format_expression") {
-        let mut cursor = node.walk();
-        let equals = node
-            .children(&mut cursor)
-            .find(|child| child.kind() == "=")
-            .map(|equals| equals.end_byte());
-        if let Some(equals) = equals {
-            // Debug fields print their source verbatim, spaces included,
-            // up to a conversion, a format specifier or the closing brace.
-            let mut boundary = node.end_byte().saturating_sub(1).min(end_byte);
-            let mut after = node.walk();
-            for child in node.children(&mut after) {
-                if child.start_byte() >= equals && child.kind() != "}" {
-                    boundary = boundary.min(child.start_byte());
-                }
-            }
-            let visible_end = boundary.min(end_byte);
-            if node.start_byte() < visible_end {
-                out.push(Token::new(
-                    format!("debug_prefix@{depth}"),
-                    source[node.start_byte()..visible_end].to_string(),
-                ));
-            }
-            // The rest still normalizes embedded expressions.
-            let mut rest = node.walk();
-            for child in node.children(&mut rest) {
-                if child.start_byte() >= visible_end {
-                    collect_tokens(child, source, end_byte, depth + 1, out, lang);
-                }
-            }
-            return;
+    if matches!(node.kind(), "interpolation" | "format_expression")
+        && let Some(boundary) = debug_prefix_end(node)
+    {
+        let visible_end = boundary.min(end_byte);
+        if node.start_byte() < visible_end {
+            out.push(Token::new(
+                format!("debug_prefix@{depth}"),
+                source[node.start_byte()..visible_end].to_string(),
+            ));
         }
+        // The rest still normalizes embedded expressions.
+        let mut rest = node.walk();
+        for child in node.children(&mut rest) {
+            if child.start_byte() >= visible_end {
+                collect_tokens(child, source, end_byte, depth + 1, out, lang);
+            }
+        }
+        return;
     }
     if node.child_count() == 0 {
         let range = node.byte_range();
@@ -1225,7 +1263,12 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
             parent.kind(),
             "impl_item" | "trait_item" | "foreign_mod_item" | "mod_item"
         ) {
-            let body = parent.child_by_field_name("body");
+            let body = parent.child_by_field_name("body").or_else(|| {
+                let mut cursor = parent.walk();
+                parent
+                    .children(&mut cursor)
+                    .find(|child| child.kind() == "declaration_list")
+            });
             let end = body.map_or(parent.end_byte(), |body| body.start_byte());
             for attribute in attributes_before(parent) {
                 collect_tokens(
@@ -1240,6 +1283,18 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
             collect_tokens(parent, source, end, 0, &mut header, Lang::Rust);
             if parent.kind() != "mod_item" {
                 return Some(header);
+            }
+            if let Some(body) = body {
+                let mut cursor = body.walk();
+                for child in body.children(&mut cursor) {
+                    if matches!(child.kind(), "{" | "}") {
+                        continue;
+                    }
+                    if !child.kind().contains("attribute") {
+                        break;
+                    }
+                    collect_tokens(child, source, child.end_byte(), 0, &mut header, Lang::Rust);
+                }
             }
         }
         ancestor = parent.parent();
@@ -1700,16 +1755,53 @@ mod tools {
 
     #[test]
     fn rust_module_cfg_attributes_change_method_signatures() {
-        let run = |attribute: &str| {
-            let source = format!("{attribute} mod api {{ pub fn run() {{}} }}\n");
-            parse_file("a.rs", &source, Lang::Rust)
+        let run = |source: &str| {
+            parse_file("a.rs", source, Lang::Rust)
                 .unwrap()
                 .into_iter()
                 .find(|symbol| symbol.qualified_name == "api::run")
                 .expect("run")
                 .signature_hash
         };
-        assert_ne!(run("#[cfg(unix)]"), run("#[cfg(windows)]"));
+        assert_ne!(
+            run("#[cfg(unix)] mod api { pub fn run() {} }\n"),
+            run("#[cfg(windows)] mod api { pub fn run() {} }\n")
+        );
+        assert_ne!(
+            run("mod api { #![cfg(unix)] pub fn run() {} }\n"),
+            run("mod api { #![cfg(windows)] pub fn run() {} }\n")
+        );
+    }
+
+    #[test]
+    fn python_return_tuples_ignore_wrapping_parentheses() {
+        let body = |source: &str| {
+            parse_file("a.py", source, Lang::Python).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_eq!(
+            body("def f():\n    return a, b\n"),
+            body("def f():\n    return (a, b)\n")
+        );
+        assert_ne!(
+            body("def f():\n    return a\n"),
+            body("def f():\n    return a,\n")
+        );
+    }
+
+    #[test]
+    fn python_debug_fstrings_normalize_past_the_depth_cap() {
+        let body = |debug: &str| {
+            let chain = (0..300).fold(format!("f\"{{x={debug}}}\""), |inner, _| {
+                format!("{inner} + 1")
+            });
+            let source = format!("def f():\n    return {chain}\n");
+            parse_file("a.py", &source, Lang::Python).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_ne!(body(""), body(" "));
     }
 
     #[test]

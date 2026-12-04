@@ -287,10 +287,14 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
                 // A file restored after the walk stays live, but an ignored
                 // one still retires: walk again with the same rules.
                 if Lang::from_path(Path::new(&path)).is_some() {
-                    let restored = WalkBuilder::new(root)
-                        .build()
-                        .filter_map(Result::ok)
-                        .any(|entry| entry.path() == target);
+                    let restored =
+                        WalkBuilder::new(root)
+                            .build()
+                            .filter_map(Result::ok)
+                            .any(|entry| {
+                                entry.path() == target
+                                    && entry.file_type().is_some_and(|kind| kind.is_file())
+                            });
                     if restored {
                         continue;
                     }
@@ -332,7 +336,7 @@ mod tests {
             }
             assert!(command.status().expect("git").success());
         };
-        run(&["init", "-q"]);
+        run(&["init", "-q", "--template="]);
         let excludes = dir.path().join("no-excludes");
         std::fs::write(&excludes, "").expect("excludes");
         run(&[
