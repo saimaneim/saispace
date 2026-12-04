@@ -20,7 +20,6 @@ use uuid::Uuid;
 const MAX_EVALUATED: usize = 64;
 /// More changed paths than this and the commit is treated as "everything
 /// moved": the exact list stops being useful.
-const MAX_CHANGED_PATHS: usize = 4_000;
 /// A source file this large is not a checkout file we should read on the
 /// search path, so its anchor is never proven fresh.
 pub const MAX_ANCHOR_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -606,6 +605,15 @@ fn parse_symbols(
     )
 }
 
+/// Whether the saved commit knows this path at all.
+fn commit_contains(root: &str, commit: &str, file: &str) -> bool {
+    git(
+        Path::new(root),
+        &["cat-file", "-e", &format!("{commit}:{file}")],
+    )
+    .is_some()
+}
+
 /// The verdict for one explicit file anchor, from its recorded baseline.
 fn file_anchor_state(
     anchor: &Anchor,
@@ -617,7 +625,10 @@ fn file_anchor_state(
         return match std::fs::symlink_metadata(&path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorState::Orphaned,
             Ok(meta) if meta.file_type().is_symlink() => {
-                if symlink_hash(&path).as_ref() == anchor.blob_sha.as_ref() {
+                if !path.exists() {
+                    // A dangling link no longer names a usable file.
+                    AnchorState::Orphaned
+                } else if symlink_hash(&path).as_ref() == anchor.blob_sha.as_ref() {
                     AnchorState::Fresh
                 } else {
                     AnchorState::Stale
@@ -672,7 +683,13 @@ fn file_anchor_state(
         FileBlob::Blob { .. } => {
             match changed.get(&(anchor.repo_root.clone(), anchor.head.clone())) {
                 Some(Some(paths)) if paths.contains(&anchor.file_path) => AnchorState::Stale,
-                Some(Some(_)) => AnchorState::Fresh,
+                // An untracked file was never in the saved commit; an empty
+                // diff cannot prove it fresh.
+                Some(Some(_))
+                    if commit_contains(&anchor.repo_root, &anchor.head, &anchor.file_path) =>
+                {
+                    AnchorState::Fresh
+                }
                 // A failed diff proves nothing.
                 _ => AnchorState::Stale,
             }
@@ -1282,13 +1299,7 @@ impl Db {
                 .or_insert(None);
         }
         for ((root, commit), paths) in &mut changed {
-            if let Some(out) = git(Path::new(root), &["diff", "--name-only", commit, "--"]) {
-                let mut set = BTreeSet::new();
-                for line in out.lines().take(MAX_CHANGED_PATHS) {
-                    set.insert(line.trim().to_string());
-                }
-                *paths = Some(set);
-            }
+            *paths = changed_paths(Path::new(root), commit);
         }
 
         let mut hashes: FileHashes = HashMap::new();
