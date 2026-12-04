@@ -114,28 +114,57 @@ pub struct ParsedSymbol {
 /// decode returns `None`: unverifiable, not fresh.
 #[must_use]
 pub fn decode_source(path: &str, bytes: &[u8]) -> Option<String> {
+    decode_source_with_offsets(path, bytes).map(|(text, _)| text)
+}
+
+/// Like [`decode_source`], and an offset map when decoding expanded bytes:
+/// entry `i` is the original-file byte offset of decoded UTF-8 byte `i`.
+#[must_use]
+pub fn decode_source_with_offsets(
+    path: &str,
+    bytes: &[u8],
+) -> Option<(String, Option<Vec<usize>>)> {
     let is_python = std::path::Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
     if is_python {
         if let Some(encoding) = python_encoding(bytes) {
             return match encoding.to_ascii_lowercase().as_str() {
-                "latin-1" | "latin1" | "iso-8859-1" => Some(bytes_iter(bytes)),
-                "utf-8" | "utf8" | "ascii" | "us-ascii" => {
-                    std::str::from_utf8(bytes).ok().map(str::to_string)
-                }
+                "latin-1" | "latin1" | "iso-8859-1" => Some(bytes_decoded(bytes)),
+                "ascii" | "us-ascii" => bytes.is_ascii().then(|| (bytes_iter(bytes), None)),
+                "utf-8" | "utf8" => std::str::from_utf8(bytes)
+                    .ok()
+                    .map(|text| (text.to_string(), None)),
                 // Python accepts many aliases we do not implement: never guess.
                 _ => None,
             };
         }
         // No cookie: Python would reject invalid UTF-8, so there is no source
         // text to hash.
-        return std::str::from_utf8(bytes).ok().map(str::to_string);
+        return std::str::from_utf8(bytes)
+            .ok()
+            .map(|text| (text.to_string(), None));
     }
     Some(match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_string(),
-        Err(_) => bytes_iter(bytes),
+        Ok(text) => (text.to_string(), None),
+        Err(_) => bytes_decoded(bytes),
     })
+}
+
+/// Byte-by-byte decoding with the original offset of every decoded byte.
+fn bytes_decoded(bytes: &[u8]) -> (String, Option<Vec<usize>>) {
+    let mut text = String::with_capacity(bytes.len());
+    let mut map = Vec::with_capacity(bytes.len() + 1);
+    for (index, &byte) in bytes.iter().enumerate() {
+        let character = char::from(byte);
+        let mut buffer = [0u8; 4];
+        for _ in 0..character.encode_utf8(&mut buffer).len() {
+            map.push(index);
+        }
+        text.push(character);
+    }
+    map.push(bytes.len());
+    (text, Some(map))
 }
 
 fn bytes_iter(bytes: &[u8]) -> String {
@@ -638,19 +667,22 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     let name = name_of(node, source)?;
     let body = body_node(node, lang);
     let signature_end = body.map_or(node.end_byte(), |b| b.start_byte());
-    let signature_root = node
-        .parent()
-        .filter(|parent| {
-            matches!(
-                (lang, parent.kind()),
-                (Lang::Python, "decorated_definition")
-                    | (
-                        Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
-                        "export_statement"
-                    )
-            )
-        })
-        .unwrap_or(node);
+    // Declarations keep syntax on wrappers: `export`, `declare`, decorators.
+    let mut signature_root = node;
+    while let Some(parent) = signature_root.parent() {
+        let wrapper = matches!(
+            (lang, parent.kind()),
+            (Lang::Python, "decorated_definition")
+                | (
+                    Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+                    "export_statement" | "ambient_declaration"
+                )
+        );
+        if !wrapper {
+            break;
+        }
+        signature_root = parent;
+    }
     let mut signature_tokens = Vec::new();
     for attribute in leading_attributes(node) {
         collect_tokens(
@@ -742,6 +774,22 @@ impl ParserCache {
         source: &str,
         lang: Lang,
     ) -> CoreResult<(Vec<ParsedSymbol>, bool)> {
+        self.parse_checked_mapped(path, source, lang, None)
+    }
+
+    /// Parses decoded text and translates byte offsets back to the file on
+    /// disk when decoding expanded bytes (Latin-1).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the grammar or query cannot be loaded.
+    pub fn parse_checked_mapped(
+        &mut self,
+        path: &str,
+        source: &str,
+        lang: Lang,
+        offsets: Option<&[usize]>,
+    ) -> CoreResult<(Vec<ParsedSymbol>, bool)> {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.entries.entry(lang) {
             let language = lang.grammar();
             let mut parser = Parser::new();
@@ -773,6 +821,22 @@ impl ParserCache {
                 }
                 if let Some(symbol) = build_symbol(node, source, path, lang) {
                     symbols.push(symbol);
+                }
+            }
+        }
+        if let Some(map) = offsets {
+            for symbol in &mut symbols {
+                let start = usize::try_from(symbol.start_byte)
+                    .ok()
+                    .and_then(|offset| map.get(offset).copied());
+                let end = usize::try_from(symbol.end_byte)
+                    .ok()
+                    .and_then(|offset| map.get(offset).copied());
+                if let (Some(start), Some(end)) = (start, end)
+                    && let (Ok(start), Ok(end)) = (i64::try_from(start), i64::try_from(end))
+                {
+                    symbol.start_byte = start;
+                    symbol.end_byte = end;
                 }
             }
         }
@@ -999,6 +1063,46 @@ mod tools {
             name("class A { [\"run\"]() {} }\n"),
             name("class A { [ \"run\" ]() {} }\n")
         );
+    }
+
+    #[test]
+    fn a_declare_modifier_changes_the_signature() {
+        let signature = |source| {
+            parse_file("a.ts", source, Lang::TypeScript)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.qualified_name == "A")
+                .expect("class")
+                .signature_hash
+        };
+        assert_ne!(signature("class A {}\n"), signature("declare class A {}\n"));
+    }
+
+    #[test]
+    fn a_declared_ascii_cookie_rejects_high_bytes() {
+        assert_eq!(
+            decode_source("a.py", b"# coding: ascii\nx = '\xc3\xa9'\n"),
+            None
+        );
+        assert_eq!(
+            decode_source("a.py", b"# coding: ascii\nx = 'a'\n"),
+            Some("# coding: ascii\nx = 'a'\n".to_string())
+        );
+    }
+
+    #[test]
+    fn a_latin1_symbol_keeps_original_byte_offsets() {
+        let bytes = b"// caf\xe9\npub fn f() {}\n";
+        let (source, map) = decode_source_with_offsets("a.rs", bytes).unwrap();
+        let symbols = ParserCache::default()
+            .parse_checked_mapped("a.rs", &source, Lang::Rust, map.as_deref())
+            .unwrap()
+            .0;
+        let symbol = symbols
+            .iter()
+            .find(|symbol| symbol.qualified_name == "f")
+            .expect("function");
+        assert_eq!(symbol.start_byte, 8, "the expanded byte is counted once");
     }
 
     #[test]

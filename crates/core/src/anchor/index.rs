@@ -154,15 +154,18 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     }
 
     let mut parsed_files = Vec::new();
+    let mut read_paths = BTreeSet::new();
     let mut parsers = ParserCache::default();
     for (relative, path) in targets {
         let bytes = std::fs::read(&path)
             .map_err(|err| CoreError::Validation(format!("cannot read {relative}: {err}")))?;
+        read_paths.insert(relative.clone());
         let Some(lang) = Lang::from_path(&path) else {
             continue;
         };
         let blob = blake3::hash(&bytes).to_hex().to_string();
-        let Some(source) = crate::anchor::decode_source(&relative, &bytes) else {
+        let Some((source, offsets)) = crate::anchor::decode_source_with_offsets(&relative, &bytes)
+        else {
             report.skipped += 1;
             continue;
         };
@@ -170,7 +173,8 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             report.skipped += 1;
             continue;
         }
-        let (symbols, broken) = parsers.parse_checked(&relative, &source, lang)?;
+        let (symbols, broken) =
+            parsers.parse_checked_mapped(&relative, &source, lang, offsets.as_deref())?;
         if broken {
             // A partial tree can hide a symbol that still exists: retire
             // nothing and keep the previous index and blob for this file.
@@ -186,6 +190,9 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         report.parsed += 1;
     }
 
+    // A path that was read this run is not absent, however it appeared to the
+    // earlier changed-path check or the parser (a broken file keeps its index).
+    to_retire.retain(|path| !read_paths.contains(path));
     let (removed, symbols) = db
         .index_files(&repo_root, &parsed_files, head.as_deref())
         .await?;
