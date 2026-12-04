@@ -65,6 +65,14 @@ type StaleAnchorRow = (
 
 type StaleMap = HashMap<(Uuid, String, String), (String, StaleAnchor)>;
 
+type RefreshedRow<'a> = (
+    &'a MemoryAnchor,
+    &'a String,
+    &'a Option<String>,
+    &'static str,
+    &'a Option<String>,
+);
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct Anchor {
     memory_id: Uuid,
@@ -611,6 +619,7 @@ enum AnchorCheck {
         commit: String,
         blob: Option<String>,
         baseline: &'static str,
+        digest: Option<String>,
     },
     /// The path is confirmed absent.
     Missing,
@@ -645,6 +654,7 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                                 commit,
                                 blob: Some(blob),
                                 baseline: "commit",
+                                digest: None,
                             },
                             None => AnchorCheck::Inconclusive,
                         }
@@ -686,6 +696,7 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                     commit,
                     blob,
                     baseline,
+                    digest: Some(blake3::hash(&bytes).to_hex().to_string()),
                 }
             }
         };
@@ -699,28 +710,18 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
 async fn insert_refreshed(
     tx: &mut sqlx::SqliteConnection,
     memory_id: Uuid,
-    refreshed: &[(&MemoryAnchor, &String, &Option<String>, &'static str)],
+    refreshed: &[RefreshedRow<'_>],
     deleted: &BTreeSet<(String, String)>,
     now: DateTime<Utc>,
 ) -> CoreResult<usize> {
     let mut inserted = 0usize;
-    for (anchor, commit, blob, baseline) in refreshed {
+    for (anchor, commit, blob, baseline, _digest) in refreshed {
         if !deleted.contains(&(anchor.repo_root.clone(), anchor.file_path.clone())) {
             continue;
         }
-        // Re-read a worktree baseline under the write lock so the file and its
-        // symbol baselines describe the same moment.
-        let blob = if *baseline == "worktree" {
-            match read_anchor_file(&anchor.repo_root, &anchor.file_path)
-                .bytes()
-                .and_then(|bytes| git_blob_hash(Path::new(&anchor.repo_root), &bytes))
-            {
-                Some(blob) => Some(blob),
-                None => continue,
-            }
-        } else {
-            (*blob).clone()
-        };
+        // The worktree baseline and the symbol baseline come from the same
+        // observation captured before the transaction.
+        let blob = (*blob).clone();
         sqlx::query(
             "INSERT INTO memory_anchors
                (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
@@ -800,7 +801,7 @@ async fn delete_refreshed_rows(
 async fn only_suppressed(
     tx: &mut sqlx::SqliteConnection,
     memory_id: Uuid,
-    refreshed: &[(&MemoryAnchor, &String, &Option<String>, &'static str)],
+    refreshed: &[RefreshedRow<'_>],
     deleted: &BTreeSet<(String, String)>,
 ) -> CoreResult<bool> {
     let symbol_files: BTreeSet<(String, String)> = sqlx::query_as(
@@ -813,7 +814,7 @@ async fn only_suppressed(
     .await?
     .into_iter()
     .collect();
-    Ok(refreshed.iter().all(|(anchor, _, _, _)| {
+    Ok(refreshed.iter().all(|(anchor, _, _, _, _)| {
         !deleted.contains(&(anchor.repo_root.clone(), anchor.file_path.clone()))
             || (anchor.origin == "backfill"
                 && symbol_files.contains(&(anchor.repo_root.clone(), anchor.file_path.clone())))
@@ -1227,15 +1228,27 @@ impl Db {
             ));
         }
         let checks = refreshable_anchors(&anchors);
-        let refreshed: Vec<(&MemoryAnchor, &String, &Option<String>, &'static str)> = checks
+        let refreshed: Vec<RefreshedRow<'_>> = checks
             .iter()
             .filter_map(|(anchor, check)| match check {
                 AnchorCheck::Refresh {
                     commit,
                     blob,
                     baseline,
-                } => Some((*anchor, commit, blob, *baseline)),
+                    digest,
+                } => Some((*anchor, commit, blob, *baseline, digest)),
                 AnchorCheck::Missing | AnchorCheck::Inconclusive => None,
+            })
+            .collect();
+        let digests: HashMap<(String, String), String> = refreshed
+            .iter()
+            .filter_map(|(anchor, _, _, _, digest)| {
+                digest.as_ref().map(|digest| {
+                    (
+                        (anchor.repo_root.clone(), anchor.file_path.clone()),
+                        digest.clone(),
+                    )
+                })
             })
             .collect();
         if refreshed.is_empty() && live_symbols == 0 {
@@ -1264,7 +1277,8 @@ impl Db {
             .into_iter()
             .filter(|root: &String| Path::new(root).is_dir())
             .collect();
-            let updated = Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots).await?;
+            let updated =
+                Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots, &digests).await?;
             if updated == 0
                 && (inserted == 0
                     || only_suppressed(&mut tx, memory_id, &refreshed, &deleted).await?)
@@ -1287,6 +1301,7 @@ impl Db {
         tx: &mut sqlx::SqliteConnection,
         memory_id: Uuid,
         roots: &BTreeSet<String>,
+        digests: &HashMap<(String, String), String>,
     ) -> CoreResult<usize> {
         if roots.is_empty() {
             return Ok(0);
@@ -1307,11 +1322,12 @@ impl Db {
                 continue;
             }
             let key = (root.clone(), file.clone());
-            let Some(blob) = blobs
-                .entry(key)
-                .or_insert_with(|| current_blob(&root, &file))
-                .clone()
-            else {
+            let Some(blob) = digests.get(&key).cloned().or_else(|| {
+                blobs
+                    .entry(key)
+                    .or_insert_with(|| current_blob(&root, &file))
+                    .clone()
+            }) else {
                 continue;
             };
             let indexed: Option<(String, String)> = sqlx::query_as(
