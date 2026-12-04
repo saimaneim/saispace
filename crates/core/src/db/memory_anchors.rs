@@ -41,6 +41,18 @@ type SymbolStateRow = (
     String,
 );
 
+type MemoryAnchorRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+);
+
+type StaleAnchorRow = (Uuid, String, String, String, String, Option<String>, String);
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct Anchor {
     memory_id: Uuid,
@@ -48,6 +60,7 @@ struct Anchor {
     file_path: String,
     head: String,
     blob_sha: Option<String>,
+    baseline_kind: String,
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Option<String> {
@@ -174,7 +187,10 @@ pub fn files_in_text(root: &Path, text: &str, max: usize) -> Vec<String> {
 enum FileBlob {
     Missing,
     Unreadable,
-    Blob(Option<String>),
+    Blob {
+        raw: Option<String>,
+        filtered: Option<String>,
+    },
 }
 
 /// What the checkout holds for one anchored file.
@@ -391,8 +407,11 @@ fn live_symbol_state(
     let Some(symbols) = cached else {
         return AnchorState::Stale;
     };
+    // The index keeps the last duplicate (getter/setter share a name), so the
+    // live check must look at the same declaration.
     let Some(symbol) = symbols
         .iter()
+        .rev()
         .find(|(qualified, kind, _, _)| qualified == qualified_name && kind == symbol_kind)
     else {
         return AnchorState::Orphaned;
@@ -447,11 +466,63 @@ fn parse_symbols(root: &str, file: &str) -> Option<Vec<(String, String, String, 
     )
 }
 
+/// The verdict for one explicit file anchor, from its recorded baseline.
+fn file_anchor_state(
+    anchor: &Anchor,
+    changed: &HashMap<(String, String), BTreeSet<String>>,
+    blobs: &mut HashMap<(String, String), FileBlob>,
+) -> AnchorState {
+    let key = (anchor.repo_root.clone(), anchor.file_path.clone());
+    let current = blobs.entry(key).or_insert_with(|| {
+        match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
+            AnchorFile::Missing => FileBlob::Missing,
+            AnchorFile::Unreadable => FileBlob::Unreadable,
+            AnchorFile::Bytes(bytes) => {
+                let root = Path::new(&anchor.repo_root);
+                FileBlob::Blob {
+                    raw: git_blob_hash(root, &bytes),
+                    filtered: filtered_blob_hash(root, &anchor.file_path, &bytes),
+                }
+            }
+        }
+    });
+    if let Some(blob) = &anchor.blob_sha {
+        return match current {
+            FileBlob::Missing => AnchorState::Orphaned,
+            FileBlob::Unreadable => AnchorState::Stale,
+            FileBlob::Blob { raw, filtered } => {
+                let matches = raw.as_ref() == Some(blob)
+                    || (anchor.baseline_kind != "worktree" && filtered.as_ref() == Some(blob));
+                if matches {
+                    AnchorState::Fresh
+                } else {
+                    AnchorState::Stale
+                }
+            }
+        };
+    }
+    match current {
+        FileBlob::Missing => AnchorState::Orphaned,
+        FileBlob::Unreadable => AnchorState::Stale,
+        FileBlob::Blob { .. } => {
+            if changed
+                .get(&(anchor.repo_root.clone(), anchor.head.clone()))
+                .is_some_and(|paths| paths.contains(&anchor.file_path))
+            {
+                AnchorState::Stale
+            } else {
+                AnchorState::Fresh
+            }
+        }
+    }
+}
+
 /// What a refresh may do with one file anchor.
 enum AnchorCheck {
     Refresh {
         commit: String,
         blob: Option<String>,
+        baseline: &'static str,
     },
     /// The path is confirmed absent.
     Missing,
@@ -483,17 +554,78 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                 .filter(|sha| !sha.is_empty());
                 // Keep the anchor's baseline mode: a working-tree anchor stays
                 // on raw bytes even when the file has uncommitted edits.
-                let blob = if raw.is_some() && anchor.blob_sha == raw {
+                let baseline = if anchor.baseline_kind == "worktree" {
+                    "worktree"
+                } else {
+                    "commit"
+                };
+                let blob = if baseline == "worktree" {
                     raw
                 } else {
                     committed.or(raw)
                 };
-                AnchorCheck::Refresh { commit, blob }
+                AnchorCheck::Refresh {
+                    commit,
+                    blob,
+                    baseline,
+                }
             }
         };
         checks.push((anchor, check));
     }
     checks
+}
+
+/// Deletes exactly the rows this refresh read and will reinsert or drop.
+async fn delete_refreshed_rows(
+    tx: &mut sqlx::SqliteConnection,
+    memory_id: Uuid,
+    checks: &[(&MemoryAnchor, AnchorCheck)],
+) -> CoreResult<BTreeSet<(String, String)>> {
+    let mut deleted = BTreeSet::new();
+    for (anchor, check) in checks {
+        if matches!(check, AnchorCheck::Inconclusive) {
+            continue;
+        }
+        let removed = sqlx::query(
+            "DELETE FROM memory_anchors
+             WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3
+               AND anchor_commit = ?4 AND blob_sha IS ?5",
+        )
+        .bind(memory_id)
+        .bind(&anchor.repo_root)
+        .bind(&anchor.file_path)
+        .bind(&anchor.anchor_commit)
+        .bind(&anchor.blob_sha)
+        .execute(&mut *tx)
+        .await?;
+        if removed.rows_affected() > 0 {
+            deleted.insert((anchor.repo_root.clone(), anchor.file_path.clone()));
+        }
+    }
+    Ok(deleted)
+}
+
+/// Whether every refreshed file anchor is the same file as a live symbol
+/// anchor, whose verdict suppresses it.
+async fn only_suppressed(
+    tx: &mut sqlx::SqliteConnection,
+    memory_id: Uuid,
+    refreshed: &[(&MemoryAnchor, &String, &Option<String>, &'static str)],
+) -> CoreResult<bool> {
+    let symbol_files: BTreeSet<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT s.repo_root, s.file_path
+         FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+         WHERE a.memory_id = ?1 AND s.removed_at IS NULL",
+    )
+    .bind(memory_id)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+    Ok(refreshed.iter().all(|(anchor, _, _, _)| {
+        symbol_files.contains(&(anchor.repo_root.clone(), anchor.file_path.clone()))
+    }))
 }
 
 impl Db {
@@ -519,26 +651,31 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         for file in files {
-            let blob = git(repo_root, &["rev-parse", &format!("HEAD:{file}")])
+            let committed = git(repo_root, &["rev-parse", &format!("{commit}:{file}")])
                 .map(|sha| sha.trim().to_string())
-                .or_else(|| {
-                    // Never block on a FIFO or device: only regular files.
-                    std::fs::metadata(repo_root.join(file))
-                        .ok()
-                        .filter(|meta| meta.is_file() && meta.len() <= MAX_ANCHOR_FILE_BYTES)
-                        .and_then(|_| {
-                            git(repo_root, &["hash-object", "--", file])
-                                .map(|sha| sha.trim().to_string())
-                        })
+                .filter(|sha| !sha.is_empty());
+            let worktree = std::fs::metadata(repo_root.join(file))
+                .ok()
+                .filter(|meta| meta.is_file() && meta.len() <= MAX_ANCHOR_FILE_BYTES)
+                .and_then(|_| {
+                    git(repo_root, &["hash-object", "--", file]).map(|sha| sha.trim().to_string())
                 })
                 .filter(|sha| !sha.is_empty());
+            let (blob, baseline) = match (&committed, &worktree) {
+                (Some(blob), _) => (Some(blob.clone()), "commit"),
+                (None, Some(blob)) => (Some(blob.clone()), "worktree"),
+                (None, None) => (None, "commit"),
+            };
             sqlx::query(
                 "INSERT INTO memory_anchors
-                   (memory_id, repo_root, file_path, anchor_commit, blob_sha, staleness_state, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'fresh', ?6)
+                   (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
+                    origin, staleness_state, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'explicit', 'fresh', ?7)
                  ON CONFLICT(memory_id, repo_root, file_path) DO UPDATE SET
                    anchor_commit = excluded.anchor_commit,
                    blob_sha = excluded.blob_sha,
+                   baseline_kind = excluded.baseline_kind,
+                   origin = excluded.origin,
                    staleness_state = 'fresh',
                    created_at = excluded.created_at",
             )
@@ -547,6 +684,7 @@ impl Db {
             .bind(file)
             .bind(commit)
             .bind(blob)
+            .bind(baseline)
             .bind(now)
             .execute(&mut *tx)
             .await?;
@@ -657,9 +795,10 @@ impl Db {
     ///
     /// Returns an error if the anchors cannot be read.
     pub async fn memory_anchors(&self, memory_id: Uuid) -> CoreResult<Vec<MemoryAnchor>> {
-        let rows: Vec<(String, String, String, Option<String>, String)> = sqlx::query_as(
-            "SELECT repo_root, file_path, anchor_commit, blob_sha, staleness_state
-             FROM memory_anchors WHERE memory_id = ?1 ORDER BY file_path",
+        let rows: Vec<MemoryAnchorRow> = sqlx::query_as(
+            "SELECT repo_root, file_path, anchor_commit, blob_sha, baseline_kind, origin,
+                        staleness_state
+                 FROM memory_anchors WHERE memory_id = ?1 ORDER BY file_path",
         )
         .bind(memory_id)
         .fetch_all(&self.pool)
@@ -667,12 +806,16 @@ impl Db {
         Ok(rows
             .into_iter()
             .map(
-                |(repo_root, file_path, anchor_commit, blob_sha, state)| MemoryAnchor {
-                    repo_root,
-                    file_path,
-                    anchor_commit,
-                    blob_sha,
-                    state: AnchorState::parse(&state),
+                |(repo_root, file_path, anchor_commit, blob_sha, baseline_kind, origin, state)| {
+                    MemoryAnchor {
+                        repo_root,
+                        file_path,
+                        anchor_commit,
+                        blob_sha,
+                        baseline_kind,
+                        origin,
+                        state: AnchorState::parse(&state),
+                    }
                 },
             )
             .collect())
@@ -695,7 +838,8 @@ impl Db {
         // file verdict with a new symbol verdict.
         let mut tx = self.pool.begin().await?;
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT memory_id, repo_root, file_path, anchor_commit AS head, blob_sha
+            "SELECT memory_id, repo_root, file_path, anchor_commit AS head, blob_sha,
+                    baseline_kind
              FROM memory_anchors WHERE memory_id IN (",
         );
         let mut separated = query.separated(", ");
@@ -738,44 +882,7 @@ impl Db {
             )) {
                 continue;
             }
-            let key = (anchor.repo_root.clone(), anchor.file_path.clone());
-            let current = blobs.entry(key).or_insert_with(|| {
-                match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
-                    AnchorFile::Missing => FileBlob::Missing,
-                    AnchorFile::Unreadable => FileBlob::Unreadable,
-                    AnchorFile::Bytes(bytes) => {
-                        let root = Path::new(&anchor.repo_root);
-                        FileBlob::Blob(
-                            git_blob_hash(root, &bytes)
-                                .or_else(|| filtered_blob_hash(root, &anchor.file_path, &bytes)),
-                        )
-                    }
-                }
-            });
-            let state = if let Some(blob) = &anchor.blob_sha {
-                // A recorded blob is the content baseline, even for an
-                // untracked file that `git diff` never lists.
-                match current {
-                    FileBlob::Missing => AnchorState::Orphaned,
-                    FileBlob::Blob(Some(current)) if current == blob => AnchorState::Fresh,
-                    FileBlob::Unreadable | FileBlob::Blob(_) => AnchorState::Stale,
-                }
-            } else {
-                match current {
-                    FileBlob::Missing => AnchorState::Orphaned,
-                    FileBlob::Unreadable => AnchorState::Stale,
-                    FileBlob::Blob(_) => {
-                        if changed
-                            .get(&(anchor.repo_root.clone(), anchor.head.clone()))
-                            .is_some_and(|paths| paths.contains(&anchor.file_path))
-                        {
-                            AnchorState::Stale
-                        } else {
-                            AnchorState::Fresh
-                        }
-                    }
-                }
-            };
+            let state = file_anchor_state(&anchor, &changed, &mut blobs);
             states
                 .entry(anchor.memory_id)
                 .and_modify(|current| *current = current.worst(state))
@@ -916,10 +1023,14 @@ impl Db {
             ));
         }
         let checks = refreshable_anchors(&anchors);
-        let refreshed: Vec<(&MemoryAnchor, &String, &Option<String>)> = checks
+        let refreshed: Vec<(&MemoryAnchor, &String, &Option<String>, &'static str)> = checks
             .iter()
             .filter_map(|(anchor, check)| match check {
-                AnchorCheck::Refresh { commit, blob } => Some((*anchor, commit, blob)),
+                AnchorCheck::Refresh {
+                    commit,
+                    blob,
+                    baseline,
+                } => Some((*anchor, commit, blob, *baseline)),
                 AnchorCheck::Missing | AnchorCheck::Inconclusive => None,
             })
             .collect();
@@ -930,39 +1041,29 @@ impl Db {
         }
         let now = Utc::now();
         let mut tx = self.pool.begin().await?;
-        // Delete only the rows this call read, and only now: a file anchor a
-        // concurrent writer adds meanwhile must survive. Inconclusive checks
-        // keep their row.
-        for (anchor, check) in &checks {
-            if matches!(check, AnchorCheck::Inconclusive) {
-                continue;
-            }
-            // Only remove the row this refresh read: another writer may have
-            // stored a newer blob in the meantime.
-            sqlx::query(
-                "DELETE FROM memory_anchors
-                 WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3
-                   AND anchor_commit = ?4 AND blob_sha IS ?5",
-            )
-            .bind(memory_id)
-            .bind(&anchor.repo_root)
-            .bind(&anchor.file_path)
-            .bind(&anchor.anchor_commit)
-            .bind(&anchor.blob_sha)
+        // Take the write lock before reading anything: otherwise a concurrent
+        // writer makes the later upgrade fail with a busy snapshot.
+        sqlx::query("UPDATE memories SET updated_at = updated_at WHERE 0")
             .execute(&mut *tx)
             .await?;
-        }
-        for (anchor, commit, blob) in &refreshed {
+        let deleted = delete_refreshed_rows(&mut tx, memory_id, &checks).await?;
+        for (anchor, commit, blob, baseline) in &refreshed {
+            if !deleted.contains(&(anchor.repo_root.clone(), anchor.file_path.clone())) {
+                continue;
+            }
             sqlx::query(
                 "INSERT INTO memory_anchors
-                   (memory_id, repo_root, file_path, anchor_commit, blob_sha, staleness_state, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'fresh', ?6)",
+                   (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
+                    origin, staleness_state, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'fresh', ?8)",
             )
             .bind(memory_id)
             .bind(&anchor.repo_root)
             .bind(&anchor.file_path)
             .bind(commit)
             .bind(blob)
+            .bind(baseline)
+            .bind(&anchor.origin)
             .bind(now)
             .execute(&mut *tx)
             .await?;
@@ -980,7 +1081,9 @@ impl Db {
             .filter(|root: &String| Path::new(root).is_dir())
             .collect();
             let updated = Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots).await?;
-            if refreshed.is_empty() && updated == 0 {
+            if updated == 0
+                && (refreshed.is_empty() || only_suppressed(&mut tx, memory_id, &refreshed).await?)
+            {
                 return Err(crate::error::CoreError::Validation(
                     "none of the anchored files or symbols could be refreshed".to_string(),
                 ));
@@ -1071,6 +1174,8 @@ pub struct MemoryAnchor {
     pub file_path: String,
     pub anchor_commit: String,
     pub blob_sha: Option<String>,
+    pub baseline_kind: String,
+    pub origin: String,
     pub state: AnchorState,
 }
 
@@ -1090,8 +1195,9 @@ impl Db {
     ///
     /// Returns an error if the memories or their anchors cannot be read.
     pub async fn stale_anchors(&self, limit: i64) -> CoreResult<Vec<StaleAnchor>> {
-        let rows: Vec<(Uuid, String, String, String, String, Option<String>)> = sqlx::query_as(
-            "SELECT m.id, m.title, a.repo_root, a.file_path, a.anchor_commit, a.blob_sha
+        let rows: Vec<StaleAnchorRow> = sqlx::query_as(
+            "SELECT m.id, m.title, a.repo_root, a.file_path, a.anchor_commit, a.blob_sha,
+                    a.baseline_kind
              FROM memory_anchors a JOIN memories m ON m.id = a.memory_id
              WHERE m.superseded_by IS NULL
              ORDER BY m.updated_at DESC",
@@ -1100,7 +1206,7 @@ impl Db {
         .await?;
         // One Git call per commit, only for anchors without a blob.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
-        for (_, _, root, _, commit, blob) in &rows {
+        for (_, _, root, _, commit, blob, _) in &rows {
             if blob.is_none() {
                 changed
                     .entry((root.clone(), commit.clone()))
@@ -1109,7 +1215,7 @@ impl Db {
         }
         let mut out = Vec::new();
         let mut hashes: HashMap<(String, String), FileBlob> = HashMap::new();
-        for (memory_id, title, root, file, commit, blob) in rows {
+        for (memory_id, title, root, file, commit, blob, baseline) in rows {
             let current = hashes
                 .entry((root.clone(), file.clone()))
                 .or_insert_with(|| match read_anchor_file(&root, &file) {
@@ -1117,19 +1223,25 @@ impl Db {
                     AnchorFile::Unreadable => FileBlob::Unreadable,
                     AnchorFile::Bytes(bytes) => {
                         let root_path = Path::new(&root);
-                        FileBlob::Blob(
-                            git_blob_hash(root_path, &bytes)
-                                .or_else(|| filtered_blob_hash(root_path, &file, &bytes)),
-                        )
+                        FileBlob::Blob {
+                            raw: git_blob_hash(root_path, &bytes),
+                            filtered: filtered_blob_hash(root_path, &file, &bytes),
+                        }
                     }
                 });
             let state = match (blob.as_deref(), current) {
                 (_, FileBlob::Missing) => AnchorState::Orphaned,
-                (Some(blob), FileBlob::Blob(Some(current))) if current == blob => {
-                    AnchorState::Fresh
+                (Some(blob), FileBlob::Blob { raw, filtered }) => {
+                    let matches = raw.as_deref() == Some(blob)
+                        || (baseline != "worktree" && filtered.as_deref() == Some(blob));
+                    if matches {
+                        AnchorState::Fresh
+                    } else {
+                        AnchorState::Stale
+                    }
                 }
-                (_, FileBlob::Unreadable) | (Some(_), FileBlob::Blob(_)) => AnchorState::Stale,
-                (None, FileBlob::Blob(_)) => match changed.get(&(root, commit)) {
+                (_, FileBlob::Unreadable) => AnchorState::Stale,
+                (None, FileBlob::Blob { .. }) => match changed.get(&(root, commit)) {
                     Some(Some(paths)) if paths.contains(&file) => AnchorState::Stale,
                     Some(Some(_)) => AnchorState::Fresh,
                     _ => AnchorState::Stale,

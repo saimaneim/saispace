@@ -245,6 +245,29 @@ impl AnchorDbRow {
 }
 
 /// How far the index behind a verdict can be trusted against the disk.
+/// Whether the parse metadata for a file describes these bytes with the
+/// current parser.
+async fn index_matches(
+    tx: &mut sqlx::SqliteConnection,
+    repo_root: &str,
+    file_path: &str,
+    disk: &str,
+) -> CoreResult<bool> {
+    let indexed: Option<(String, String)> = sqlx::query_as(
+        "SELECT blob_sha, parser_version FROM symbol_parse_meta
+         WHERE repo_root = ?1 AND file_path = ?2",
+    )
+    .bind(repo_root)
+    .bind(file_path)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(
+        indexed.as_ref().map(|(blob, _)| blob.as_str()) == Some(disk)
+            && indexed.as_ref().map(|(_, version)| version.as_str())
+                == Some(crate::anchor::PARSER_VERSION),
+    )
+}
+
 /// The single symbol a memory text names, preferring a qualified name.
 fn backfill_match(text: &str, symbols: &[(i64, String, String)]) -> Option<(i64, String)> {
     let mut rest = text.to_string();
@@ -687,11 +710,14 @@ impl Db {
             .ok_or_else(|| CoreError::Validation(format!("cannot hash {file}")))?;
         sqlx::query(
             "INSERT INTO memory_anchors
-             (memory_id, repo_root, file_path, anchor_commit, blob_sha, staleness_state, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'fresh', ?6)
+             (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind, origin,
+              staleness_state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'worktree', 'explicit', 'fresh', ?6)
              ON CONFLICT(memory_id, repo_root, file_path) DO UPDATE SET
                anchor_commit = excluded.anchor_commit,
                blob_sha = excluded.blob_sha,
+               baseline_kind = excluded.baseline_kind,
+               origin = excluded.origin,
                staleness_state = 'fresh'",
         )
         .bind(memory_id)
@@ -1286,6 +1312,10 @@ impl Db {
             // snapshot together with the symbols it produced.
             let disk = blake3::hash(&bytes).to_hex().to_string();
             let mut tx = self.pool().begin().await?;
+            // Same reason as indexing: write lock before the row reads.
+            sqlx::query("UPDATE memories SET updated_at = updated_at WHERE 0")
+                .execute(&mut *tx)
+                .await?;
             // A memory edited or a file anchor replaced since the outer query
             // must not produce an anchor from the old snapshot.
             let current_memory: Option<(String, String)> =
@@ -1308,18 +1338,7 @@ impl Db {
             if current_anchor.as_ref() != Some(&(anchor_commit.clone(), blob_sha.clone())) {
                 continue;
             }
-            let indexed: Option<(String, String)> = sqlx::query_as(
-                "SELECT blob_sha, parser_version FROM symbol_parse_meta
-                 WHERE repo_root = ?1 AND file_path = ?2",
-            )
-            .bind(&repo_root)
-            .bind(&file_path)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if indexed.as_ref().map(|(blob, _)| blob.as_str()) != Some(disk.as_str())
-                || indexed.as_ref().map(|(_, version)| version.as_str())
-                    != Some(crate::anchor::PARSER_VERSION)
-            {
+            if !index_matches(&mut tx, &repo_root, &file_path, &disk).await? {
                 continue;
             }
             let text = format!("{title}\n{content}");

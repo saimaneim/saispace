@@ -1,5 +1,6 @@
--- Symbol-level anchors. The old memory_anchors table stays as the legacy
--- file-level model so a v0.2.0 binary can still read the database.
+-- Symbol-level anchors. The legacy memory_anchors table stays as the
+-- file-level model. A v0.2.0 binary rejects this database with a
+-- newer-schema error.
 CREATE TABLE IF NOT EXISTS symbols (
     id INTEGER PRIMARY KEY,
     file_path TEXT NOT NULL,

@@ -12,7 +12,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-11";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-12";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -233,12 +233,24 @@ fn normalize_tokens(lang: Lang, signature: &mut [Token], body: &mut [Token]) {
         Lang::Python => {
             normalize_python_quotes(signature);
             normalize_python_quotes(body);
+            // Python reads CRLF and CR as LF, including inside literals.
+            normalize_python_newlines(signature);
+            normalize_python_newlines(body);
         }
         Lang::Go => {
             strip_raw_carriage_returns(signature);
             strip_raw_carriage_returns(body);
         }
         _ => {}
+    }
+}
+
+/// Python's universal newlines make CRLF and CR the same as LF.
+fn normalize_python_newlines(tokens: &mut [Token]) {
+    for token in tokens {
+        if token.text.contains('\r') {
+            token.text = token.text.replace("\r\n", "\n").replace('\r', "\n");
+        }
     }
 }
 
