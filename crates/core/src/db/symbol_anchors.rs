@@ -420,7 +420,13 @@ fn inside_path(text: &str, start: usize, end: usize) -> bool {
     let right = text[end..]
         .find(char::is_whitespace)
         .map_or(text.len(), |index| end + index);
-    text[left..right].contains('/')
+    let token = &text[left..right];
+    token.contains('/')
+        && (token.contains('.')
+            || token.starts_with('/')
+            || token.starts_with("./")
+            || token.starts_with("../")
+            || token.contains("//"))
 }
 
 /// A bare `name`, never part of a longer identifier or of `Other::name`.
@@ -804,7 +810,8 @@ impl Db {
         }
         let joined = repo.join(&relative);
         if crate::db::memory_anchors::is_symlink(&joined) {
-            let blob = crate::db::memory_anchors::symlink_hash(&joined)
+            let root_key = crate::db::memory_anchors::root_key(&repo);
+            let blob = crate::db::memory_anchors::symlink_baseline(&root_key, &relative)
                 .ok_or_else(|| CoreError::Validation(format!("cannot read {file}")))?;
             sqlx::query(
                 "INSERT INTO memory_anchors
@@ -1431,6 +1438,14 @@ impl Db {
     ///
     /// Returns an error if the anchors cannot be read.
     pub async fn all_symbol_anchor_status(&self) -> CoreResult<Vec<AnchorStatus>> {
+        let mut tx = self.pool().acquire().await?;
+        self.all_symbol_anchor_status_in(&mut tx).await
+    }
+
+    pub(crate) async fn all_symbol_anchor_status_in(
+        &self,
+        tx: &mut sqlx::SqliteConnection,
+    ) -> CoreResult<Vec<AnchorStatus>> {
         let rows: Vec<AnchorDbRow> = sqlx::query_as(
             "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
@@ -1440,11 +1455,12 @@ impl Db {
                     a.file_blob AS anchor_file_blob,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             JOIN memories m ON m.id = a.memory_id AND m.superseded_by IS NULL
              LEFT JOIN symbol_parse_meta p
                ON p.repo_root = s.repo_root AND p.file_path = s.file_path
              ORDER BY a.memory_id, s.file_path, s.qualified_name",
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
         let mut cache = FileCache::default();
         let mut statuses = Vec::with_capacity(rows.len());

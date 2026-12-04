@@ -114,6 +114,12 @@ async fn reanchor_leaves_an_unavailable_repository_alone() {
     let id = memory(&db, "pair", "shared in two checkouts.").await;
     let first = anchor(&db, &one, id, "src/lib.rs", "shared", AnchorKind::Body).await;
     let second = anchor(&db, &two, id, "src/lib.rs", "shared", AnchorKind::Body).await;
+    let first_hash: String =
+        sqlx::query_scalar("SELECT anchor_hash FROM symbol_anchors WHERE symbol_id = ?1")
+            .bind(first)
+            .fetch_one(db.pool())
+            .await
+            .expect("first hash");
     for symbol in [first, second] {
         sqlx::query("UPDATE symbol_anchors SET anchor_hash = 'sentinel' WHERE symbol_id = ?1")
             .bind(symbol)
@@ -137,10 +143,10 @@ async fn reanchor_leaves_an_unavailable_repository_alone() {
             .expect("hash")
         }
     };
-    assert_ne!(
+    assert_eq!(
         hash(first).await,
-        "sentinel",
-        "the available repo is refreshed"
+        first_hash,
+        "the available repo is refreshed from its own index"
     );
     assert_eq!(
         hash(second).await,

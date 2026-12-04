@@ -334,3 +334,20 @@ async fn backfill_accepts_a_clean_crlf_checkout() {
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
     assert_eq!(support::status(&db, id).await[0].qualified_name, "run");
 }
+
+#[tokio::test]
+async fn call_references_separated_by_slashes_keep_the_file_anchor() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "pub fn read() {}\npub fn write() {}\npub fn reset() {}\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "io", "Call read()/write() or reset().").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}
