@@ -403,6 +403,14 @@ async fn a_symlink_keeps_the_name_the_memory_used() {
         Some(&AnchorState::Stale),
         "identical bytes behind a different link are a different file"
     );
+
+    std::fs::remove_file(repo.path().join("src/copy.rs")).expect("remove target");
+    let states = db.anchor_states(&[memory.id]).await.expect("states");
+    assert_eq!(
+        states.get(&memory.id),
+        Some(&AnchorState::Orphaned),
+        "a dangling link is orphaned"
+    );
 }
 
 #[cfg(unix)]
@@ -477,4 +485,68 @@ async fn restoring_the_saved_content_after_head_advances_stays_fresh() {
 
     let states = db.anchor_states(&[id]).await.expect("states");
     assert_eq!(states.get(&id), Some(&AnchorState::Fresh));
+}
+
+#[tokio::test]
+async fn an_untracked_legacy_file_is_never_fresh() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::fs::write(repo.path().join("notes.txt"), "notes\n").expect("write");
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Note,
+            title: "Notes".to_string(),
+            content: "notes.txt".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    sqlx::query(
+        "INSERT INTO memory_anchors
+           (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
+            origin, staleness_state, created_at)
+         VALUES (?1, ?2, 'notes.txt', ?3, NULL, 'commit', 'explicit', 'fresh', 'now')",
+    )
+    .bind(memory.id)
+    .bind(saispace_core::db::memory_anchors::root_key(repo.path()))
+    .bind(&head)
+    .execute(db.pool())
+    .await
+    .expect("legacy anchor");
+
+    let states = db.anchor_states(&[memory.id]).await.expect("states");
+    assert_eq!(states.get(&memory.id), Some(&AnchorState::Stale));
+    assert_eq!(db.stale_anchors(5).await.expect("stale").len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_change_on_a_unicode_path_is_stale() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::fs::write(repo.path().join("café.sh"), "#!/bin/sh\n").expect("write");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "script"]);
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, "café.sh", "Script").await;
+
+    let mut permissions = std::fs::metadata(repo.path().join("café.sh"))
+        .expect("metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(repo.path().join("café.sh"), permissions).expect("chmod");
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Stale));
+    assert_eq!(db.stale_anchors(5).await.expect("stale").len(), 1);
 }

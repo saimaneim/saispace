@@ -323,6 +323,13 @@ mod tests {
             assert!(command.status().expect("git").success());
         };
         run(&["init", "-q"]);
+        let excludes = dir.path().join("no-excludes");
+        std::fs::write(&excludes, "").expect("excludes");
+        run(&[
+            "config",
+            "core.excludesFile",
+            excludes.to_str().expect("utf8"),
+        ]);
         std::fs::write(dir.path().join("lib.rs"), "pub fn a() -> i32 { 1 }\n").expect("write");
         run(&["add", "."]);
         run(&[

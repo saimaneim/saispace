@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-20";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-21";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -174,9 +174,11 @@ pub fn decode_source_with_offsets(
             None => (offset..=offset + text.len()).collect(),
         })
     };
-    if is_python || is_rust {
-        // Both languages define CRLF and CR as line endings, not content.
-        Some(normalize_newlines(text, map))
+    if is_python {
+        Some(normalize_newlines(text, map, true))
+    } else if is_rust {
+        // Rust normalizes CRLF; a bare CR stays inside a line comment.
+        Some(normalize_newlines(text, map, false))
     } else {
         Some((text, map))
     }
@@ -185,7 +187,11 @@ pub fn decode_source_with_offsets(
 /// Python reads CRLF and CR as one LF. Parsing normalized text keeps a
 /// line-ending conversion from breaking the tree; the map still points at the
 /// original bytes.
-fn normalize_newlines(text: String, map: Option<Vec<usize>>) -> (String, Option<Vec<usize>>) {
+fn normalize_newlines(
+    text: String,
+    map: Option<Vec<usize>>,
+    bare_carriage_return: bool,
+) -> (String, Option<Vec<usize>>) {
     if !text.contains('\r') {
         return (text, map);
     }
@@ -195,12 +201,15 @@ fn normalize_newlines(text: String, map: Option<Vec<usize>>) -> (String, Option<
     let mut chars = text.char_indices().peekable();
     while let Some((index, character)) = chars.next() {
         if character == '\r' {
-            if matches!(chars.peek(), Some((_, '\n'))) {
+            let paired = matches!(chars.peek(), Some((_, '\n')));
+            if paired {
                 chars.next();
             }
-            out.push('\n');
-            new_map.push(original(index));
-            continue;
+            if paired || bare_carriage_return {
+                out.push('\n');
+                new_map.push(original(index));
+                continue;
+            }
         }
         let mut buffer = [0u8; 4];
         let encoded = character.encode_utf8(&mut buffer);
@@ -692,10 +701,12 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
         .chars()
         .next()
         .is_some_and(|c| matches!(c, ')' | '}' | ']' | '>'));
+    let singleton_tuple = parent.kind() == "tuple_type" && lang == Lang::Rust;
     if matches!(
         parent.kind(),
         "tuple" | "tuple_expression" | "tuple_pattern"
-    ) {
+    ) || singleton_tuple
+    {
         return closing && tuple_has_earlier_comma(node);
     }
     closing && previous_is_item(node)
@@ -742,6 +753,7 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
                 | "var_declaration"
                 | "type_declaration"
                 | "interface_type"
+                | "object_type"
                 | "class_body"
                 | "module"
                 | "block"
@@ -1904,6 +1916,11 @@ mod tools {
             body(b"fn f() { let s = r\"a\r\nb\"; }\n"),
             "Rust defines CRLF as a line ending, not raw string content"
         );
+        assert_eq!(
+            decode_source("a.rs", b"// a\rlet x = 1;\n").expect("decode"),
+            "// a\rlet x = 1;\n",
+            "a bare CR stays inside a Rust line comment"
+        );
     }
 
     #[test]
@@ -1943,6 +1960,37 @@ mod tools {
         assert_ne!(
             body("def f():\n    return (1)\n", Lang::Python),
             body("def f():\n    return (1,)\n", Lang::Python)
+        );
+    }
+
+    #[test]
+    fn rust_singleton_tuple_types_keep_their_comma() {
+        let signature = |source: &str| {
+            parse_file("a.rs", source, Lang::Rust).unwrap()[0]
+                .signature_hash
+                .clone()
+        };
+        assert_ne!(
+            signature("fn f(_: (u8,)) {}\n"),
+            signature("fn f(_: (u8)) {}\n"),
+            "a one-element tuple type is not a parenthesized type"
+        );
+        assert_eq!(
+            signature("fn f(_: (u8, u8,)) {}\n"),
+            signature("fn f(_: (u8, u8)) {}\n")
+        );
+    }
+
+    #[test]
+    fn typescript_object_type_separators_are_optional() {
+        let signature = |source: &str| {
+            parse_file("a.ts", source, Lang::TypeScript).unwrap()[0]
+                .signature_hash
+                .clone()
+        };
+        assert_eq!(
+            signature("function f(x: { a: number }) {}\n"),
+            signature("function f(x: { a: number; }) {}\n")
         );
     }
 

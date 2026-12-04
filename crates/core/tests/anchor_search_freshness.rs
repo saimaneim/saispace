@@ -104,6 +104,7 @@ async fn an_anchor_with_an_unknown_root_is_never_fresh() {
     let rows = support::status(&db, id).await;
     assert_eq!(rows[0].verdict, "stale");
     assert_eq!(rows[0].reason.as_deref(), Some("unknown_repository"));
+    assert_eq!(rows[0].observed_hash, "unavailable");
 }
 
 #[tokio::test]

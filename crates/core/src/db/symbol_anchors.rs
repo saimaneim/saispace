@@ -264,7 +264,7 @@ async fn snapshot_unchanged(
     repo_root: &str,
     file_path: &str,
     text: (&str, &str),
-    legacy: (&str, &Option<String>, &str),
+    legacy: (&str, &Option<String>, &str, &str),
 ) -> CoreResult<bool> {
     let current_memory: Option<(String, String)> =
         sqlx::query_as("SELECT title, content FROM memories WHERE id = ?1")
@@ -274,8 +274,8 @@ async fn snapshot_unchanged(
     if current_memory.as_ref() != Some(&(text.0.to_string(), text.1.to_string())) {
         return Ok(false);
     }
-    let current_anchor: Option<(String, Option<String>, String)> = sqlx::query_as(
-        "SELECT anchor_commit, blob_sha, baseline_kind FROM memory_anchors
+    let current_anchor: Option<(String, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT anchor_commit, blob_sha, baseline_kind, origin FROM memory_anchors
          WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3",
     )
     .bind(memory_id)
@@ -283,9 +283,14 @@ async fn snapshot_unchanged(
     .bind(file_path)
     .fetch_optional(&mut *tx)
     .await?;
-    let matches = current_anchor.as_ref().is_some_and(|(commit, blob, kind)| {
-        commit == legacy.0 && blob.as_deref() == legacy.1.as_deref() && kind == legacy.2
-    });
+    let matches = current_anchor
+        .as_ref()
+        .is_some_and(|(commit, blob, kind, row_origin)| {
+            commit == legacy.0
+                && blob.as_deref() == legacy.1.as_deref()
+                && kind == legacy.2
+                && row_origin == legacy.3
+        });
     Ok(matches)
 }
 
@@ -1276,6 +1281,7 @@ impl Db {
             // An unknown checkout is unverifiable, whatever the tombstone says.
             status.verdict = "stale".to_string();
             status.reason = Some("unknown_repository".to_string());
+            status.observed_hash = "unavailable".to_string();
             return status;
         }
         let policy = AnchorKind::parse(&row.anchor_kind).unwrap_or(AnchorKind::Body);
@@ -1510,7 +1516,7 @@ impl Db {
                 &repo_root,
                 &file_path,
                 (&title, &content),
-                (&anchor_commit, &blob_sha, &baseline),
+                (&anchor_commit, &blob_sha, &baseline, &origin),
             )
             .await?
             {
