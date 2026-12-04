@@ -745,8 +745,17 @@ impl Db {
                 "{file} is larger than the anchor file limit"
             )));
         }
-        let bytes = std::fs::read(repo.join(&relative))
-            .map_err(|err| CoreError::Validation(format!("cannot read {file}: {err}")))?;
+        let bytes = match read_anchor_file(&crate::db::memory_anchors::root_key(&repo), &relative) {
+            AnchorFile::Bytes(bytes) => bytes,
+            AnchorFile::Missing => {
+                return Err(CoreError::Validation(format!("{file} does not exist")));
+            }
+            AnchorFile::Unreadable => {
+                return Err(CoreError::Validation(format!(
+                    "{file} cannot be read inside the checkout"
+                )));
+            }
+        };
         let blob = git_blob_hash(&repo, &bytes)
             .ok_or_else(|| CoreError::Validation(format!("cannot hash {file}")))?;
         sqlx::query(

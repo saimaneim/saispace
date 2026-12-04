@@ -1,0 +1,11 @@
+id = "anchor-checkout-key"
+description = "Persisted checkout roots use root_key, never a lossy path"
+severity = "error"
+files = [
+    "crates/core/src/db/memory_anchors.rs",
+    "crates/core/src/db/symbol_anchors.rs",
+]
+
+[check]
+kind = "forbid"
+pattern = '\.to_string_lossy\(\)'
