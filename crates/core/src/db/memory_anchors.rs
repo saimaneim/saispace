@@ -6,6 +6,7 @@
 
 use crate::anchor::{AnchorKind, AnchorSnapshot, Lang, Policy, SymbolSnapshot, evaluate_staleness};
 use crate::db::Db;
+use crate::db::symbol_anchors::FileCache;
 use crate::error::CoreResult;
 use crate::models::AnchorState;
 use chrono::{DateTime, Utc};
@@ -646,11 +647,42 @@ fn legacy_symlink_blob(root: &str, path: &Path) -> Option<String> {
     git_blob_hash(Path::new(root), target.as_os_str().as_encoded_bytes())
 }
 
+/// The file bytes from this request's cache, or one bounded disk read.
+fn current_file_blob(
+    anchor: &Anchor,
+    need_filter: bool,
+    blobs: &mut HashMap<(String, String), DiskFile>,
+    cache: Option<&mut FileCache>,
+) -> FileBlob {
+    if let Some(cache) = cache
+        && let Some(bytes) = cache.bytes(&anchor.repo_root, &anchor.file_path)
+    {
+        return FileBlob::Blob {
+            raw: git_blob_hash(Path::new(&anchor.repo_root), bytes),
+            filtered: need_filter
+                .then(|| filtered_blob_hash(Path::new(&anchor.repo_root), &anchor.file_path, bytes))
+                .flatten(),
+        };
+    }
+    match disk_file(
+        &anchor.repo_root,
+        &anchor.file_path,
+        blobs,
+        true,
+        need_filter,
+    ) {
+        DiskFile::Missing => FileBlob::Missing,
+        DiskFile::Unreadable => FileBlob::Unreadable,
+        DiskFile::Loaded { raw, filtered, .. } => FileBlob::Blob { raw, filtered },
+    }
+}
+
 /// The verdict for one explicit file anchor, from its recorded baseline.
 fn file_anchor_state(
     anchor: &Anchor,
     changed: &HashMap<(String, String), Option<BTreeSet<String>>>,
     blobs: &mut HashMap<(String, String), DiskFile>,
+    cache: Option<&mut FileCache>,
 ) -> AnchorState {
     if anchor.baseline_kind == "symlink" {
         let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
@@ -698,21 +730,7 @@ fn file_anchor_state(
         };
     }
     let need_filter = anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree";
-    let current = &disk_file(
-        &anchor.repo_root,
-        &anchor.file_path,
-        blobs,
-        true,
-        need_filter,
-    );
-    let current = match current {
-        DiskFile::Missing => FileBlob::Missing,
-        DiskFile::Unreadable => FileBlob::Unreadable,
-        DiskFile::Loaded { raw, filtered, .. } => FileBlob::Blob {
-            raw: raw.clone(),
-            filtered: filtered.clone(),
-        },
-    };
+    let current = current_file_blob(anchor, need_filter, blobs, cache);
     let current = &current;
     if let Some(blob) = &anchor.blob_sha {
         return match current {
@@ -1340,7 +1358,7 @@ impl Db {
         Ok(anchors
             .into_iter()
             .map(|anchor| {
-                let state = file_anchor_state(&anchor, &changed, &mut blobs);
+                let state = file_anchor_state(&anchor, &changed, &mut blobs, None);
                 MemoryAnchor {
                     repo_root: anchor.repo_root,
                     file_path: anchor.file_path,
@@ -1414,7 +1432,7 @@ impl Db {
             {
                 continue;
             }
-            let state = file_anchor_state(&anchor, &changed, &mut hashes);
+            let state = file_anchor_state(&anchor, &changed, &mut hashes, None);
             states
                 .entry(anchor.memory_id)
                 .and_modify(|current| *current = current.worst(state))
@@ -1802,6 +1820,7 @@ impl Db {
         BTreeSet<(Uuid, String, String)>,
         Vec<crate::db::symbol_anchors::AnchorStatus>,
         HashMap<Uuid, (String, String)>,
+        FileCache,
     )> {
         // One read snapshot: a concurrent re-anchor must not hide both the old
         // symbol and the newly unsuppressed file row.
@@ -1823,7 +1842,10 @@ impl Db {
         .await?
         .into_iter()
         .collect();
-        let statuses = self.all_symbol_anchor_status_in(&mut tx).await?;
+        let mut cache = FileCache::with_bytes();
+        let statuses = self
+            .all_symbol_anchor_status_cached(&mut tx, &mut cache)
+            .await?;
         let memories: HashMap<Uuid, (String, String)> =
             sqlx::query_as::<_, (Uuid, String, String)>(
                 "SELECT id, title, updated_at FROM memories WHERE superseded_by IS NULL",
@@ -1833,7 +1855,7 @@ impl Db {
             .into_iter()
             .map(|(id, title, updated_at)| (id, (title, updated_at)))
             .collect();
-        Ok((rows, symbol_files, statuses, memories))
+        Ok((rows, symbol_files, statuses, memories, cache))
     }
 
     /// Memories whose anchored files changed since the commit, newest first.
@@ -1842,7 +1864,8 @@ impl Db {
     ///
     /// Returns an error if the memories or their anchors cannot be read.
     pub async fn stale_anchors(&self, limit: i64) -> CoreResult<Vec<StaleAnchor>> {
-        let (rows, symbol_files, statuses, memories) = self.stale_anchor_inputs().await?;
+        let (rows, symbol_files, statuses, memories, mut cache) =
+            self.stale_anchor_inputs().await?;
         // One Git call per commit, only for anchors without a blob.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
         for (_, _, root, _, commit, _, blob, baseline, _) in &rows {
@@ -1899,6 +1922,7 @@ impl Db {
                 },
                 &changed,
                 &mut hashes,
+                Some(&mut cache),
             );
             if state != AnchorState::Fresh {
                 remember(*memory_id, title, root, file, updated_at, state);
