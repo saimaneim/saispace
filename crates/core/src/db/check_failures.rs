@@ -60,7 +60,7 @@ impl Db {
              ORDER BY m.updated_at DESC LIMIT 1",
         )
         .bind(file_path)
-        .bind(repo_root.to_string_lossy().to_string())
+        .bind(crate::db::memory_anchors::root_key(repo_root))
         .fetch_optional(self.pool())
         .await?;
         Ok(title.map(|(title,)| title))

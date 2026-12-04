@@ -737,12 +737,26 @@ async fn delete_refreshed_rows(
             continue;
         }
         if matches!(check, AnchorCheck::Missing)
-            && matches!(
+            && !matches!(
                 read_anchor_file(&anchor.repo_root, &anchor.file_path),
-                AnchorFile::Bytes(_)
+                AnchorFile::Missing
             )
         {
-            // Restored after the check: keep the row.
+            // Restored or unreadable now: keep the row.
+            continue;
+        }
+        if matches!(
+            check,
+            AnchorCheck::Refresh {
+                baseline: "worktree",
+                ..
+            }
+        ) && read_anchor_file(&anchor.repo_root, &anchor.file_path)
+            .bytes()
+            .and_then(|bytes| git_blob_hash(Path::new(&anchor.repo_root), &bytes))
+            .is_none()
+        {
+            // The replacement hash is unavailable: keep the old baseline.
             continue;
         }
         let removed = sqlx::query(

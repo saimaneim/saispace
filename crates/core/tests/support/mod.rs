@@ -54,6 +54,7 @@ impl Repo {
         let run = |args: &[&str]| {
             let mut command = Command::new("git");
             command
+                .args(["-c", "core.hooksPath=.git/no-hooks"])
                 .args(args)
                 .current_dir(self.path())
                 .env("GIT_AUTHOR_NAME", "test")

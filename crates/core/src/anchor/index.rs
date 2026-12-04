@@ -299,7 +299,15 @@ mod tests {
         run(&["init", "-q"]);
         std::fs::write(dir.path().join("lib.rs"), "pub fn a() -> i32 { 1 }\n").expect("write");
         run(&["add", "."]);
-        run(&["-c", "commit.gpgSign=false", "commit", "-qm", "first"]);
+        run(&[
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=.git/no-hooks",
+            "commit",
+            "-qm",
+            "first",
+        ]);
         dir
     }
 
