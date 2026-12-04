@@ -42,6 +42,8 @@ memory attached to them, so an agent gets the rule before writing code.
 
 Every rule in `.agents/checks`, kept in step by `.agents/links/checks-docs.toml`.
 
+- `anchor-bounded-reads`
+- `anchor-checkout-key`
 - `component-size`
 - `desktop-launcher-never-removed`
 - `mcp-client-paths-single-source`

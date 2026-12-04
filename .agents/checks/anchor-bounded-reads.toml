@@ -1,0 +1,12 @@
+id = "anchor-bounded-reads"
+description = "Anchor reads go through the bounded checkout reader, never plain fs::read"
+severity = "error"
+files = [
+    "crates/core/src/anchor/**/*.rs",
+    "crates/core/src/db/memory_anchors.rs",
+    "crates/core/src/db/symbol_anchors.rs",
+]
+
+[check]
+kind = "forbid"
+pattern = 'std::fs::read(_to_string)?\('

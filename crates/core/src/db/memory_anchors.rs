@@ -158,6 +158,7 @@ pub fn root_key(path: &Path) -> String {
     let text = path
         .canonicalize()
         .unwrap_or_else(|_| path.to_path_buf())
+        // sai-ignore: anchor-checkout-key
         .to_string_lossy()
         .to_string();
     #[cfg(windows)]
@@ -849,7 +850,7 @@ impl Db {
             let (blob, baseline) = if let Some(blob) = commit_blob(repo_root, commit, file) {
                 (Some(blob), "commit")
             } else {
-                let root_text = repo_root.to_string_lossy().to_string();
+                let root_text = root_key(repo_root);
                 match read_anchor_file(&root_text, file)
                     .bytes()
                     .and_then(|bytes| git_blob_hash(repo_root, &bytes))
