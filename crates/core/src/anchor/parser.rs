@@ -616,6 +616,8 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
             | "list"
             | "dictionary"
             | "set"
+            | "tuple"
+            | "tuple_expression"
     );
     if !in_list {
         return false;
@@ -641,7 +643,27 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
             continue;
         }
         if let Some(after) = rest.strip_prefix("/*") {
-            rest = after.split_once("*/").map_or("", |(_, tail)| tail);
+            // Rust block comments nest; stop at the matching delimiter.
+            let bytes = after.as_bytes();
+            let mut depth = 1usize;
+            let mut index = 0usize;
+            while index + 1 < bytes.len() {
+                match &bytes[index..index + 2] {
+                    b"/*" => {
+                        depth += 1;
+                        index += 2;
+                    }
+                    b"*/" => {
+                        depth -= 1;
+                        index += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => index += 1,
+                }
+            }
+            rest = if depth == 0 { &after[index..] } else { "" };
             continue;
         }
         if let Some(after) = rest.strip_prefix('\\') {
@@ -657,6 +679,22 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
         .chars()
         .next()
         .is_some_and(|c| matches!(c, ')' | '}' | ']' | '>'));
+    if matches!(parent.kind(), "tuple" | "tuple_expression") {
+        // A trailing comma is optional only once a separator already makes a
+        // tuple; `(1,)` must keep its comma to stay a tuple.
+        let mut previous = node.prev_sibling();
+        while previous.is_some_and(|sibling| sibling.kind().contains("comment")) {
+            previous = previous.and_then(|sibling| sibling.prev_sibling());
+        }
+        let earlier_comma = previous.is_some_and(|element| {
+            let mut before = element.prev_sibling();
+            while before.is_some_and(|sibling| sibling.kind().contains("comment")) {
+                before = before.and_then(|sibling| sibling.prev_sibling());
+            }
+            before.is_some_and(|sibling| sibling.kind() == ",")
+        });
+        return closing && earlier_comma;
+    }
     closing && previous_is_item(node)
 }
 
@@ -846,6 +884,28 @@ fn collect_deep(
     }
 }
 
+/// Rust macro punctuation carries its spacing: a procedural macro sees `++`
+/// (joint) differently from `+ +` (alone). Ordinary Rust spacing stays free.
+fn is_joint_macro_punct(node: Node<'_>, end: usize, lang: Lang) -> bool {
+    lang == Lang::Rust
+        && is_macro_punct(node)
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "token_tree")
+        && node.next_sibling().is_some_and(|next| {
+            next.start_byte() == end && !next.is_named() && is_macro_punct(next)
+        })
+}
+
+/// Delimiters form groups, not punctuation; everything else that is one ASCII
+/// symbol can carry `Punct::spacing`.
+fn is_macro_punct(node: Node<'_>) -> bool {
+    let kind = node.kind();
+    kind.len() == 1
+        && !kind.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+        && !matches!(kind, "(" | ")" | "[" | "]" | "{" | "}")
+}
+
 fn collect_tokens(
     node: Node<'_>,
     source: &str,
@@ -938,6 +998,9 @@ fn collect_tokens(
         let range = node.byte_range();
         if range.start < end_byte {
             let visible_end = range.end.min(end_byte);
+            if is_joint_macro_punct(node, range.end, lang) {
+                out.push(Token::new("punct_joint", node.kind()));
+            }
             out.push(Token::new(
                 format!("{}@{depth}", node.kind()),
                 source[range.start..visible_end].to_string(),
@@ -1707,6 +1770,25 @@ mod tools {
     }
 
     #[test]
+    fn rust_macro_punctuation_keeps_its_spacing() {
+        let body = |source: &str| {
+            parse_file("a.rs", source, Lang::Rust).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_ne!(
+            body("fn f() { joint!(++); }"),
+            body("fn f() { joint!(+ +); }"),
+            "joint punctuation is visible to the macro"
+        );
+        assert_eq!(
+            body("fn f() { joint!(++); }"),
+            body("fn f() { joint!( ++ ); }"),
+            "spacing outside the punctuation pair stays trivia"
+        );
+    }
+
+    #[test]
     fn a_tree_with_syntax_errors_is_reported() {
         let (_, broken) =
             parse_file_checked("a.rs", "fn ok() {}\nfn broken( {", Lang::Rust).unwrap();
@@ -1742,6 +1824,32 @@ mod tools {
             body("def f():\n    return [1]\n", Lang::Python),
             body("def f():\n    return [1, # note\n        ]\n", Lang::Python),
             "a Python comment is trivia, not an element"
+        );
+        assert_eq!(
+            body("fn f() { let t = (1, 2); }", Lang::Rust),
+            body("fn f() { let t = (1, 2,); }", Lang::Rust),
+            "a multi-element tuple may drop its final comma"
+        );
+        assert_ne!(
+            body("fn f() { let t = (1); }", Lang::Rust),
+            body("fn f() { let t = (1,); }", Lang::Rust),
+            "one element needs its comma to stay a tuple"
+        );
+        assert_eq!(
+            body("def f():\n    return (1, 2)\n", Lang::Python),
+            body("def f():\n    return (1, 2,)\n", Lang::Python)
+        );
+        assert_ne!(
+            body("def f():\n    return (1)\n", Lang::Python),
+            body("def f():\n    return (1,)\n", Lang::Python)
+        );
+        assert_eq!(
+            body(
+                "fn f() { g([1, /* outer /* inner */ tail */]); }",
+                Lang::Rust
+            ),
+            body("fn f() { g([1]); }", Lang::Rust),
+            "nested block comments are trivia"
         );
         assert_ne!(
             body("def f():\n    g((1))\n", Lang::Python),

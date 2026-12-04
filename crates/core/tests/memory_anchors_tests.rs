@@ -274,3 +274,119 @@ async fn a_reanchor_keeps_each_file_in_its_own_repository() {
         .collect();
     assert_eq!(roots, expected);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlink_anchor_is_refreshed_as_a_worktree_baseline() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::os::unix::fs::symlink("app.rs", repo.path().join("link.rs")).expect("symlink");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git(&["add", "link.rs"]);
+    git(&["commit", "-qm", "link"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let link_blob = git(&["rev-parse", "HEAD:link.rs"]);
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Decision,
+            title: "Link".to_string(),
+            content: "See app.rs through a link.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    // A legacy anchor recorded the symlink's tree blob, not the target bytes.
+    sqlx::query(
+        "INSERT INTO memory_anchors
+           (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
+            origin, staleness_state, created_at)
+         VALUES (?1, ?2, 'link.rs', ?3, ?4, 'commit', 'explicit', 'fresh', 'now')",
+    )
+    .bind(memory.id)
+    .bind(saispace_core::db::memory_anchors::root_key(repo.path()))
+    .bind(&head)
+    .bind(&link_blob)
+    .execute(db.pool())
+    .await
+    .expect("legacy anchor");
+
+    db.reanchor_memory(memory.id).await.expect("reanchor");
+    let anchors = db.memory_anchors(memory.id).await.expect("anchors");
+    assert_eq!(anchors[0].baseline_kind, "worktree");
+    let states = db.anchor_states(&[memory.id]).await.expect("states");
+    assert_eq!(states.get(&memory.id), Some(&AnchorState::Fresh));
+}
+
+#[tokio::test]
+async fn stale_list_breaks_timestamp_ties_by_path() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::fs::write(repo.path().join("other.rs"), "fn other() {}\n").expect("write");
+    let status = Command::new("git")
+        .args(["add", "other.rs"])
+        .current_dir(repo.path())
+        .status()
+        .expect("git add");
+    assert!(status.success());
+    let status = Command::new("git")
+        .args(["commit", "-qm", "other"])
+        .current_dir(repo.path())
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .status()
+        .expect("git commit");
+    assert!(status.success());
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Decision,
+            title: "Both files".to_string(),
+            content: "See both.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    db.set_memory_anchors(
+        memory.id,
+        repo.path(),
+        &["app.rs".to_string(), "other.rs".to_string()],
+        "HEAD",
+    )
+    .await
+    .expect("anchor");
+    std::fs::write(repo.path().join("app.rs"), "fn main() { a(); }\n").expect("edit");
+    std::fs::write(repo.path().join("other.rs"), "fn other() { b(); }\n").expect("edit");
+
+    let first = db.stale_anchors(1).await.expect("first");
+    let second = db.stale_anchors(1).await.expect("second");
+    assert_eq!(first[0].file_path, second[0].file_path);
+    assert_eq!(first[0].file_path, "app.rs");
+}

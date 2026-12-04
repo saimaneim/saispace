@@ -103,14 +103,15 @@ pub struct Policy {
 pub fn evaluate_staleness(
     anchor: &AnchorSnapshot,
     current: Option<&SymbolSnapshot>,
-    policy: &Policy,
+    _policy: &Policy,
 ) -> StalenessVerdict {
     let Some(current) = current else {
         return StalenessVerdict::Orphaned(StaleReason::SymbolRemoved);
     };
     // A file anchor describes the file, not a symbol: a tombstoned symbol
-    // says nothing about the file's content.
-    if policy.anchor_kind == AnchorKind::File {
+    // says nothing about the file's content. The anchor's own kind decides,
+    // whatever policy the caller attached to it.
+    if anchor.kind == AnchorKind::File {
         return if !current.file_exists {
             StalenessVerdict::Orphaned(StaleReason::FileRemoved)
         } else if current.content_hash != anchor.hash {
@@ -204,6 +205,31 @@ mod tests {
                 }
             ),
             StalenessVerdict::Orphaned(StaleReason::SymbolRemoved)
+        );
+    }
+
+    #[test]
+    fn a_file_anchor_is_stale_under_any_policy() {
+        let current = symbol("b", "s");
+        assert_eq!(
+            evaluate_staleness(
+                &anchor(AnchorKind::File, "old"),
+                Some(&current),
+                &Policy {
+                    anchor_kind: AnchorKind::Body
+                }
+            ),
+            StalenessVerdict::Stale(StaleReason::FileChanged)
+        );
+        assert_eq!(
+            evaluate_staleness(
+                &anchor(AnchorKind::File, "file"),
+                Some(&current),
+                &Policy {
+                    anchor_kind: AnchorKind::Signature
+                }
+            ),
+            StalenessVerdict::Fresh
         );
     }
 

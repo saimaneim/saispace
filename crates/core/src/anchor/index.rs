@@ -209,14 +209,14 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         }
         let bytes = match read_inside(root, &path) {
             Ok(bytes) => bytes,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
-                ) =>
-            {
-                // Disappeared after the walk, or grew past the index limit:
-                // retirement handles the former, indexing skips both.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Disappeared after the walk: retire its indexed symbols.
+                to_retire.push(relative.clone());
+                report.skipped += 1;
+                continue;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                // Grew past the index limit after the walk.
                 report.skipped += 1;
                 continue;
             }
@@ -265,9 +265,12 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     // A path that was read this run is not absent, however it appeared to the
     // earlier changed-path check or the parser (a broken file keeps its index).
     to_retire.retain(|path| !read_paths.contains(path));
-    let (removed, symbols, stored) = db
+    let (removed, symbols, stored, vanished) = db
         .index_files(&repo_root, &parsed_files, head.as_deref())
         .await?;
+    to_retire.extend(vanished);
+    to_retire.sort();
+    to_retire.dedup();
     // A file that vanished between the read and the write was not stored.
     report.skipped += report.parsed.saturating_sub(stored);
     report.parsed = stored;

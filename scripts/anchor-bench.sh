@@ -9,6 +9,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
 sai="${SAI:-sai}"
 runs="${1:-3}"
 work=$(mktemp -d)
+work=$(CDPATH= cd -- "$work" && pwd)
 trap 'rm -rf "$work"' EXIT
 repo="$work/repo"
 db="$work/index.db"

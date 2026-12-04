@@ -508,22 +508,26 @@ impl Db {
         repo_root: &str,
         files: &[ParsedFile],
         commit: Option<&str>,
-    ) -> CoreResult<(usize, usize, usize)> {
+    ) -> CoreResult<(usize, usize, usize, Vec<String>)> {
         if files.is_empty() {
-            return Ok((0, 0, 0));
+            return Ok((0, 0, 0, Vec::new()));
         }
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
         let mut removed = 0usize;
         let mut parsed_symbols = 0usize;
         let mut stored_files = 0usize;
+        let mut vanished = Vec::new();
         let mut existing = prefetch_symbols(&mut tx, repo_root, files).await?;
         for file in files {
             // A run that read the file before someone else changed it must
             // not store its hashes: only the bytes currently on disk count.
             let on_disk = match read_anchor_file(repo_root, &file.file_path) {
                 AnchorFile::Bytes(bytes) => blake3::hash(&bytes).to_hex().to_string(),
-                AnchorFile::Missing => continue,
+                AnchorFile::Missing => {
+                    vanished.push(file.file_path.clone());
+                    continue;
+                }
                 AnchorFile::Unreadable => {
                     return Err(CoreError::Validation(format!(
                         "cannot re-read {}; it may be too large or unreadable",
@@ -577,7 +581,7 @@ impl Db {
             parsed_symbols += file.symbols.len();
         }
         tx.commit().await?;
-        Ok((removed, parsed_symbols, stored_files))
+        Ok((removed, parsed_symbols, stored_files, vanished))
     }
 
     /// Replaces one file's symbols, marking missing ones as removed instead of
@@ -1515,8 +1519,12 @@ impl Db {
                  checked_at = ?4, observed_hash = ?1
              WHERE id = ?5 AND parser_version = ?6 AND file_blob = ?7
                AND EXISTS (SELECT 1 FROM symbols s
+                           JOIN symbol_parse_meta p
+                             ON p.repo_root = s.repo_root AND p.file_path = s.file_path
                            WHERE s.id = symbol_anchors.symbol_id
-                             AND s.body_hash = ?8 AND s.signature_hash = ?9)",
+                             AND s.body_hash = ?8 AND s.signature_hash = ?9
+                             AND s.removed_at IS NULL
+                             AND p.blob_sha = ?7 AND p.parser_version = ?2)",
         )
         .bind(&hash)
         .bind(crate::anchor::PARSER_VERSION)
