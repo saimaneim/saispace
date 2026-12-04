@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-19";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-20";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -125,9 +125,9 @@ pub fn decode_source_with_offsets(
     path: &str,
     bytes: &[u8],
 ) -> Option<(String, Option<Vec<usize>>)> {
-    let is_python = std::path::Path::new(path)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
+    let extension = std::path::Path::new(path).extension();
+    let is_python = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
+    let is_rust = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
     // A UTF-8 BOM makes Python require a UTF-8 cookie and skip the BOM itself.
     let (bytes, offset) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
         Some(rest) => {
@@ -174,7 +174,8 @@ pub fn decode_source_with_offsets(
             None => (offset..=offset + text.len()).collect(),
         })
     };
-    if is_python {
+    if is_python || is_rust {
+        // Both languages define CRLF and CR as line endings, not content.
         Some(normalize_newlines(text, map))
     } else {
         Some((text, map))
@@ -651,27 +652,31 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
             continue;
         }
         if let Some(after) = rest.strip_prefix("/*") {
-            // Rust block comments nest; stop at the matching delimiter.
-            let bytes = after.as_bytes();
-            let mut depth = 1usize;
-            let mut index = 0usize;
-            while index + 1 < bytes.len() {
-                match &bytes[index..index + 2] {
-                    b"/*" => {
-                        depth += 1;
-                        index += 2;
-                    }
-                    b"*/" => {
-                        depth -= 1;
-                        index += 2;
-                        if depth == 0 {
-                            break;
+            if lang == Lang::Rust {
+                // Rust block comments nest; stop at the matching delimiter.
+                let bytes = after.as_bytes();
+                let mut depth = 1usize;
+                let mut index = 0usize;
+                while index + 1 < bytes.len() {
+                    match &bytes[index..index + 2] {
+                        b"/*" => {
+                            depth += 1;
+                            index += 2;
                         }
+                        b"*/" => {
+                            depth -= 1;
+                            index += 2;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => index += 1,
                     }
-                    _ => index += 1,
                 }
+                rest = if depth == 0 { &after[index..] } else { "" };
+            } else {
+                rest = after.split_once("*/").map_or("", |(_, tail)| tail);
             }
-            rest = if depth == 0 { &after[index..] } else { "" };
             continue;
         }
         if let Some(after) = rest.strip_prefix('\\') {
@@ -1144,6 +1149,32 @@ fn collect_typescript_overloads(
     }
 }
 
+/// A class's type parameters constrain its methods: `T extends string` and
+/// `T extends number` accept different calls. Include only that header.
+fn typescript_container_header(node: Node<'_>, source: &str, lang: Lang) -> Option<Vec<Token>> {
+    let mut ancestor = node.parent();
+    while let Some(parent) = ancestor {
+        if matches!(
+            parent.kind(),
+            "class_declaration" | "abstract_class_declaration" | "class"
+        ) {
+            let parameters = parent.child_by_field_name("type_parameters")?;
+            let mut header = Vec::new();
+            collect_tokens(
+                parameters,
+                source,
+                parameters.end_byte(),
+                0,
+                &mut header,
+                lang,
+            );
+            return Some(header);
+        }
+        ancestor = parent.parent();
+    }
+    None
+}
+
 /// The header of the impl, trait or extern block that contains a method: its
 /// bounds, attributes and ABI decide whether and how the method exists.
 fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
@@ -1225,6 +1256,14 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     );
     if lang == Lang::Rust
         && let Some(header) = rust_container_header(node, source)
+    {
+        let mut combined = header;
+        combined.extend(signature_tokens);
+        signature_tokens = combined;
+    }
+    if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript)
+        && kind == "method"
+        && let Some(header) = typescript_container_header(node, source, lang)
     {
         let mut combined = header;
         combined.extend(signature_tokens);
@@ -1593,6 +1632,20 @@ mod tools {
                 run("class A { @first run() {} }"),
                 run("class A { @second run() {} }")
             );
+            let constrained = parse("class A<T extends string> { run(x: T) {} }\n");
+            let relaxed = parse("class A<T extends number> { run(x: T) {} }\n");
+            let signature = |symbols: Vec<ParsedSymbol>| {
+                symbols
+                    .into_iter()
+                    .find(|symbol| symbol.qualified_name == "A::run")
+                    .expect("method")
+                    .signature_hash
+            };
+            assert_ne!(
+                signature(constrained),
+                signature(relaxed),
+                "class type constraints belong to the method signature"
+            );
             let payload = "x".repeat(600);
             let other = "y".repeat(600);
             assert_ne!(
@@ -1839,6 +1892,21 @@ mod tools {
     }
 
     #[test]
+    fn rust_crlf_is_normalized_before_hashing() {
+        let body = |source: &[u8]| {
+            let text = decode_source("a.rs", source).expect("decode");
+            parse_file("a.rs", &text, Lang::Rust).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_eq!(
+            body(b"fn f() { let s = r\"a\nb\"; }\n"),
+            body(b"fn f() { let s = r\"a\r\nb\"; }\n"),
+            "Rust defines CRLF as a line ending, not raw string content"
+        );
+    }
+
+    #[test]
     fn a_tree_with_syntax_errors_is_reported() {
         let (_, broken) =
             parse_file_checked("a.rs", "fn ok() {}\nfn broken( {", Lang::Rust).unwrap();
@@ -1913,6 +1981,11 @@ mod tools {
             ),
             body("fn f() { g([1]); }", Lang::Rust),
             "nested block comments are trivia"
+        );
+        assert_eq!(
+            body("package p\nfunc f() { g([]int{1, /* /* */}) }\n", Lang::Go),
+            body("package p\nfunc f() { g([]int{1}) }\n", Lang::Go),
+            "Go comments do not nest"
         );
         assert_ne!(
             body("def f():\n    g((1))\n", Lang::Python),

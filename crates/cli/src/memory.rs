@@ -1238,18 +1238,15 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
         .map(|symbol| PathBuf::from(&symbol.repo_root))
         .filter(|root| root.is_dir())
         .collect();
-    if roots.is_empty() {
+    let file_roots: std::collections::BTreeSet<PathBuf> = db
+        .memory_anchors(id)
+        .await?
+        .iter()
+        .map(|anchor| PathBuf::from(&anchor.repo_root))
+        .filter(|root| root.is_dir())
+        .collect();
+    if roots.is_empty() && file_roots.is_empty() {
         if symbols.is_empty() {
-            return Ok(());
-        }
-        // A leftover symbol anchor in a missing checkout must not block a
-        // live file anchor in the current one.
-        let live_file = db
-            .memory_anchors(id)
-            .await?
-            .iter()
-            .any(|anchor| std::path::Path::new(&anchor.repo_root).is_dir());
-        if live_file {
             return Ok(());
         }
         return Err(CliError::Usage(
@@ -1258,9 +1255,10 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
         ));
     }
     // A workspace without Git still has symbol anchors; run from inside it.
+    // A file anchor alone may be the only reachable part of the memory.
     let cwd = std::env::current_dir()?.canonicalize();
     let inside = cwd.as_ref().is_ok_and(|cwd| {
-        roots.iter().any(|root| {
+        roots.iter().chain(file_roots.iter()).any(|root| {
             let root = root.canonicalize().unwrap_or_else(|_| root.clone());
             cwd.starts_with(root)
         })

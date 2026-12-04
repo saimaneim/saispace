@@ -111,22 +111,14 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
         root,
         &["diff", "--name-only", "--no-renames", "-z", commit, "--"],
     )?;
-    let mut paths: BTreeSet<String> = diff
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(str::to_string)
-        .collect();
-    // Uncommitted edits matter too: the memory saw that content.
-    if let Some(status) = git(root, &["status", "--porcelain", "--no-renames", "-z"]) {
-        for entry in status.split('\0').filter(|entry| !entry.is_empty()) {
-            // Two status columns, then a space: always ASCII and never the
-            // original half of a rename record.
-            if let Some(path) = entry.get(3..) {
-                paths.insert(path.to_string());
-            }
-        }
-    }
-    Some(paths)
+    // Compare against the commit the anchor saved, never HEAD: restoring the
+    // old content must read as unchanged even when HEAD moved on.
+    Some(
+        diff.split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// The blob of `file` at `commit`, only when that path names a file there.
@@ -211,6 +203,20 @@ pub fn relative_posix(root: &Path, file: &Path) -> Option<String> {
         parts.push(component.as_os_str().to_str()?.to_string());
     }
     Some(parts.join("/"))
+}
+
+/// A symlink's identity is its target path, not the bytes it resolves to.
+pub(crate) fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+pub(crate) fn symlink_hash(path: &Path) -> Option<String> {
+    let target = std::fs::read_link(path).ok()?;
+    Some(
+        blake3::hash(target.as_os_str().as_encoded_bytes())
+            .to_hex()
+            .to_string(),
+    )
 }
 
 /// Paths a memory names that exist in the repo: whole tokens with a slash and
@@ -606,6 +612,21 @@ fn file_anchor_state(
     changed: &HashMap<(String, String), Option<BTreeSet<String>>>,
     blobs: &mut HashMap<(String, String), DiskFile>,
 ) -> AnchorState {
+    if anchor.baseline_kind == "symlink" {
+        let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
+        return match std::fs::symlink_metadata(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorState::Orphaned,
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if symlink_hash(&path).as_ref() == anchor.blob_sha.as_ref() {
+                    AnchorState::Fresh
+                } else {
+                    AnchorState::Stale
+                }
+            }
+            // Unreadable or replaced by a regular file: not the tracked link.
+            _ => AnchorState::Stale,
+        };
+    }
     let need_filter = anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree";
     let current = &disk_file(
         &anchor.repo_root,
@@ -683,6 +704,28 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
             checks.push((anchor, AnchorCheck::Inconclusive));
             continue;
         }
+        if anchor.baseline_kind == "symlink" {
+            let path = root.join(&anchor.file_path);
+            checks.push((
+                anchor,
+                match std::fs::symlink_metadata(&path) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorCheck::Missing,
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        match (head_commit(root), symlink_hash(&path)) {
+                            (Some(commit), Some(hash)) => AnchorCheck::Refresh {
+                                commit,
+                                blob: Some(hash.clone()),
+                                baseline: "symlink",
+                                digest: Some(hash),
+                            },
+                            _ => AnchorCheck::Inconclusive,
+                        }
+                    }
+                    _ => AnchorCheck::Inconclusive,
+                },
+            ));
+            continue;
+        }
         let check = match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
             AnchorFile::Missing => AnchorCheck::Missing,
             AnchorFile::Unreadable => {
@@ -755,6 +798,18 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
     checks
 }
 
+/// The current digest a replacement would record for a file anchor.
+fn replacement_digest(anchor: &MemoryAnchor, baseline: &str) -> Option<String> {
+    let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
+    if baseline == "symlink" {
+        symlink_hash(&path)
+    } else {
+        read_anchor_file(&anchor.repo_root, &anchor.file_path)
+            .bytes()
+            .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
+    }
+}
+
 /// Demotes a worktree replacement whose file changed after the observation,
 /// so a refresh keeps the stored attachment instead of half-deleting it.
 fn validated_checks(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCheck)> {
@@ -765,13 +820,9 @@ fn validated_checks(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCheck
                 AnchorCheck::Refresh {
                     baseline, digest, ..
                 } => {
-                    *baseline != "worktree"
+                    !matches!(*baseline, "worktree" | "symlink")
                         || digest.as_deref().is_none_or(|expected| {
-                            read_anchor_file(&anchor.repo_root, &anchor.file_path)
-                                .bytes()
-                                .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
-                                .as_deref()
-                                == Some(expected)
+                            replacement_digest(anchor, baseline).as_deref() == Some(expected)
                         })
                 }
                 AnchorCheck::Missing | AnchorCheck::Inconclusive => true,
@@ -805,13 +856,9 @@ async fn insert_refreshed(
         // The worktree baseline and the symbol baseline come from the same
         // observation; if the file changed since, put the old attachment back
         // instead of leaving the deletion committed.
-        if *baseline == "worktree"
+        if matches!(*baseline, "worktree" | "symlink")
             && let Some(expected) = digest
-            && read_anchor_file(&anchor.repo_root, &anchor.file_path)
-                .bytes()
-                .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
-                .as_deref()
-                != Some(expected.as_str())
+            && replacement_digest(anchor, baseline).as_deref() != Some(expected.as_str())
         {
             sqlx::query(
                 "INSERT INTO memory_anchors
@@ -950,6 +997,18 @@ impl Db {
         files: &[String],
         commit: &str,
     ) -> CoreResult<()> {
+        self.set_memory_anchors_with_origin(memory_id, repo_root, files, commit, "explicit")
+            .await
+    }
+
+    async fn set_memory_anchors_with_origin(
+        &self,
+        memory_id: Uuid,
+        repo_root: &Path,
+        files: &[String],
+        commit: &str,
+        origin: &str,
+    ) -> CoreResult<()> {
         let now = Utc::now();
         let root = root_key(repo_root);
         let mut tx = self.pool.begin().await?;
@@ -960,7 +1019,12 @@ impl Db {
         for file in files {
             // A committed blob is enough; reading the file under the write
             // lock is only needed when HEAD has no blob for it.
-            let (blob, baseline) = if let Some(blob) = commit_blob(repo_root, commit, file) {
+            let joined = repo_root.join(file);
+            let (blob, baseline) = if is_symlink(&joined) {
+                // A symlink's content is its target path; retargeting must
+                // change the anchor even when the bytes are identical.
+                (symlink_hash(&joined), "symlink")
+            } else if let Some(blob) = commit_blob(repo_root, commit, file) {
                 (Some(blob), "commit")
             } else {
                 let root_text = root_key(repo_root);
@@ -976,7 +1040,7 @@ impl Db {
                 "INSERT INTO memory_anchors
                    (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
                     origin, staleness_state, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'explicit', 'fresh', ?7)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'fresh', ?8)
                  ON CONFLICT(memory_id, repo_root, file_path) DO UPDATE SET
                    anchor_commit = excluded.anchor_commit,
                    blob_sha = excluded.blob_sha,
@@ -991,6 +1055,7 @@ impl Db {
             .bind(commit)
             .bind(blob)
             .bind(baseline)
+            .bind(origin)
             .bind(now)
             .execute(&mut *tx)
             .await?;
@@ -1048,7 +1113,12 @@ impl Db {
             files
         };
         if !files.is_empty() {
-            self.set_memory_anchors(memory_id, &repo, &files, &commit)
+            let origin = if explicit.is_empty() {
+                "inferred"
+            } else {
+                "selected"
+            };
+            self.set_memory_anchors_with_origin(memory_id, &repo, &files, &commit, origin)
                 .await?;
             self.link_anchored_neighbors(memory_id).await?;
         }
@@ -1063,9 +1133,16 @@ impl Db {
     /// Returns an error if the links cannot be stored.
     async fn link_anchored_neighbors(&self, memory_id: Uuid) -> CoreResult<()> {
         let neighbors: Vec<(Uuid,)> = sqlx::query_as(
-            "SELECT DISTINCT a2.memory_id
-             FROM memory_anchors a1
-             JOIN memory_anchors a2
+            "WITH associations(memory_id, repo_root, file_path) AS (
+               SELECT memory_id, repo_root, file_path FROM memory_anchors
+               UNION
+               SELECT a.memory_id, s.repo_root, s.file_path
+               FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+               WHERE s.removed_at IS NULL
+             )
+             SELECT DISTINCT a2.memory_id
+             FROM associations a1
+             JOIN associations a2
                ON a2.repo_root = a1.repo_root AND a2.file_path = a1.file_path
               AND a2.memory_id <> a1.memory_id
              JOIN memories m ON m.id = a2.memory_id AND m.superseded_by IS NULL
@@ -1387,6 +1464,7 @@ impl Db {
             .collect();
         let digests: HashMap<(String, String), String> = refreshed
             .iter()
+            .filter(|(_, _, _, baseline, _)| *baseline != "symlink")
             .filter_map(|(anchor, _, _, _, digest)| {
                 digest.as_ref().map(|digest| {
                     (
