@@ -143,42 +143,6 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The old symbol may live on a path that is now a compatibility symlink: the
-/// historical lookup needs the name the memory used, not its target.
-fn normalized_historical_file(root: &std::path::Path, file: &str) -> CliResult<String> {
-    let root = root
-        .canonicalize()
-        .map_err(|_| CliError::Usage(format!("{} does not exist", root.display())))?;
-    let path = std::path::Path::new(file);
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    let name = absolute
-        .file_name()
-        .ok_or_else(|| CliError::Usage(format!("{file} is outside {}", root.display())))?;
-    let parent = absolute
-        .parent()
-        .ok_or_else(|| CliError::Usage(format!("{file} is outside {}", root.display())))?
-        .canonicalize()
-        .map_err(|_| CliError::Usage(format!("{file} does not exist in {}", root.display())))?;
-    let candidate = parent.join(name);
-    if !candidate.starts_with(&root) {
-        return Err(CliError::Usage(format!(
-            "{file} is outside {}",
-            root.display()
-        )));
-    }
-    Ok(candidate
-        .strip_prefix(&root)
-        .map_err(|_| CliError::Usage(format!("{file} is outside {}", root.display())))?
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/"))
-}
-
 /// An old path may already be gone from disk when its symbol moves. A
 /// relative path is resolved from where the command runs, like `--file`, so
 /// `--replace-file a.rs` from `src/` names `src/a.rs`.
@@ -261,8 +225,9 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
         };
         if let Some(old_symbol) = args.replace.as_deref() {
             let old_file = match args.replace_file.as_deref() {
-                Some(path) => normalized_historical_file(root, path)
-                    .or_else(|_| normalized_gone_file(root, path))?,
+                Some(path) => {
+                    normalized_file(root, path).or_else(|_| normalized_gone_file(root, path))?
+                }
                 None => file.clone(),
             };
             // The memory's own binding wins over a same-named symbol in a
@@ -388,30 +353,5 @@ fn print_rows(rows: &[AnchorStatus], explain: bool) {
                 row.commit.as_deref().unwrap_or("-")
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn historical_file_keeps_the_symlink_name() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir(dir.path().join("src")).expect("src");
-        std::fs::write(dir.path().join("src/current.rs"), "fn f() {}\n").expect("write");
-        std::os::unix::fs::symlink("current.rs", dir.path().join("src/old.rs")).expect("symlink");
-
-        let link = dir.path().join("src/old.rs");
-        let link = link.to_str().expect("utf8");
-        assert_eq!(
-            normalized_historical_file(dir.path(), link).expect("historical"),
-            "src/old.rs"
-        );
-        assert_eq!(
-            normalized_file(dir.path(), link).expect("current"),
-            "src/old.rs"
-        );
     }
 }
