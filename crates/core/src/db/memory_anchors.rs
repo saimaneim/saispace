@@ -133,7 +133,9 @@ pub fn root_key(path: &Path) -> String {
         .to_string();
     #[cfg(windows)]
     {
-        text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+        text.strip_prefix(r"\\?\")
+            .unwrap_or(&text)
+            .replace('\\', "/")
     }
     #[cfg(not(windows))]
     {
@@ -218,7 +220,11 @@ enum FileBlob {
 enum DiskFile {
     Missing,
     Unreadable,
-    Hash(String),
+    Loaded {
+        blake3: String,
+        raw: Option<String>,
+        filtered: Option<String>,
+    },
 }
 
 /// Reads an anchored file without leaving the checkout: the canonical path
@@ -331,13 +337,28 @@ fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
 /// The disk state of the file, read at most once per query. The path must
 /// resolve inside the checkout and stay a small regular file, so a moved
 /// symlink cannot make a search read an arbitrary file.
-fn disk_file(root: &str, file: &str, cache: &mut HashMap<(String, String), DiskFile>) -> DiskFile {
+fn disk_file(
+    root: &str,
+    file: &str,
+    cache: &mut HashMap<(String, String), DiskFile>,
+    need_filter: bool,
+) -> DiskFile {
     cache
         .entry((root.to_string(), file.to_string()))
         .or_insert_with(|| match read_anchor_file(root, file) {
             AnchorFile::Missing => DiskFile::Missing,
             AnchorFile::Unreadable => DiskFile::Unreadable,
-            AnchorFile::Bytes(bytes) => DiskFile::Hash(blake3::hash(&bytes).to_hex().to_string()),
+            AnchorFile::Bytes(bytes) => {
+                let root_path = Path::new(root);
+                DiskFile::Loaded {
+                    blake3: blake3::hash(&bytes).to_hex().to_string(),
+                    raw: git_blob_hash(root_path, &bytes),
+                    // A raw-only verdict never pays for a Git clean filter.
+                    filtered: need_filter
+                        .then(|| filtered_blob_hash(root_path, file, &bytes))
+                        .flatten(),
+                }
+            }
         })
         .clone()
 }
@@ -367,6 +388,7 @@ fn symbol_state(
     indexed: &HashMap<(String, String), (String, String)>,
     hashes: &mut FileHashes,
     parses: &mut SymbolParses,
+    need_filter: bool,
 ) -> AnchorState {
     let verdict = evaluate_staleness(
         &AnchorSnapshot {
@@ -393,12 +415,12 @@ fn symbol_state(
         // An unknown root belongs to no repository: never fresh.
         return AnchorState::Stale;
     }
-    match disk_file(check.root, check.file, hashes) {
+    match disk_file(check.root, check.file, hashes, need_filter) {
         // A deleted file is orphaned, not merely stale.
         DiskFile::Missing => AnchorState::Orphaned,
         // Unreadable is unverifiable: never fresh, never orphaned.
         DiskFile::Unreadable => AnchorState::Stale,
-        DiskFile::Hash(hash) => {
+        DiskFile::Loaded { blake3: hash, .. } => {
             let key = (check.root.to_string(), check.file.to_string());
             if indexed.get(&key).is_some_and(|(blob, version)| {
                 blob == &hash && version == crate::anchor::PARSER_VERSION
@@ -501,22 +523,19 @@ fn parse_symbols(root: &str, file: &str) -> Option<Vec<(String, String, String, 
 fn file_anchor_state(
     anchor: &Anchor,
     changed: &HashMap<(String, String), Option<BTreeSet<String>>>,
-    blobs: &mut HashMap<(String, String), FileBlob>,
+    blobs: &mut HashMap<(String, String), DiskFile>,
 ) -> AnchorState {
-    let key = (anchor.repo_root.clone(), anchor.file_path.clone());
-    let current = blobs.entry(key).or_insert_with(|| {
-        match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
-            AnchorFile::Missing => FileBlob::Missing,
-            AnchorFile::Unreadable => FileBlob::Unreadable,
-            AnchorFile::Bytes(bytes) => {
-                let root = Path::new(&anchor.repo_root);
-                FileBlob::Blob {
-                    raw: git_blob_hash(root, &bytes),
-                    filtered: filtered_blob_hash(root, &anchor.file_path, &bytes),
-                }
-            }
-        }
-    });
+    let need_filter = anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree";
+    let current = &disk_file(&anchor.repo_root, &anchor.file_path, blobs, need_filter);
+    let current = match current {
+        DiskFile::Missing => FileBlob::Missing,
+        DiskFile::Unreadable => FileBlob::Unreadable,
+        DiskFile::Loaded { raw, filtered, .. } => FileBlob::Blob {
+            raw: raw.clone(),
+            filtered: filtered.clone(),
+        },
+    };
+    let current = &current;
     if let Some(blob) = &anchor.blob_sha {
         return match current {
             FileBlob::Missing => AnchorState::Orphaned,
@@ -945,10 +964,16 @@ impl Db {
             }
         }
 
-        let (symbol_states, symbol_files) = Self::symbol_anchor_states(&mut tx, memory_ids).await?;
+        let need_filter: BTreeSet<(String, String)> = rows
+            .iter()
+            .filter(|anchor| anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree")
+            .map(|anchor| (anchor.repo_root.clone(), anchor.file_path.clone()))
+            .collect();
+        let mut hashes: FileHashes = HashMap::new();
+        let (symbol_states, symbol_files) =
+            Self::symbol_anchor_states(&mut tx, memory_ids, &mut hashes, &need_filter).await?;
         drop(tx);
 
-        let mut blobs: HashMap<(String, String), FileBlob> = HashMap::new();
         let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
         for anchor in rows {
             // The symbol verdict is the finer one for its own file: a comment
@@ -962,7 +987,7 @@ impl Db {
             {
                 continue;
             }
-            let state = file_anchor_state(&anchor, &changed, &mut blobs);
+            let state = file_anchor_state(&anchor, &changed, &mut hashes);
             states
                 .entry(anchor.memory_id)
                 .and_modify(|current| *current = current.worst(state))
@@ -984,6 +1009,8 @@ impl Db {
     async fn symbol_anchor_states(
         tx: &mut sqlx::SqliteConnection,
         memory_ids: &[Uuid],
+        hashes: &mut FileHashes,
+        need_filter: &BTreeSet<(String, String)>,
     ) -> CoreResult<(HashMap<Uuid, AnchorState>, SymbolFiles)> {
         let mut symbol_files = SymbolFiles::new();
         let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
@@ -1029,7 +1056,6 @@ impl Db {
         // The index is only trusted when the file on disk still has the hash
         // it was parsed at; a stale index must not report fresh. Hash each
         // file once per query.
-        let mut hashes: FileHashes = HashMap::new();
         let mut parses: SymbolParses = HashMap::new();
         for (
             memory_id,
@@ -1061,8 +1087,9 @@ impl Db {
                     symbol_kind: &symbol_kind,
                 },
                 &indexed,
-                &mut hashes,
+                hashes,
                 &mut parses,
+                need_filter.contains(&(root.clone(), file.clone())),
             );
             symbol_states
                 .entry(memory_id)
@@ -1304,21 +1331,15 @@ impl Db {
             }
         }
         let mut out = Vec::new();
-        let mut hashes: HashMap<(String, String), FileBlob> = HashMap::new();
+        let mut hashes: HashMap<(String, String), DiskFile> = HashMap::new();
         for (memory_id, title, root, file, commit, blob, baseline) in rows {
-            let current = hashes
-                .entry((root.clone(), file.clone()))
-                .or_insert_with(|| match read_anchor_file(&root, &file) {
-                    AnchorFile::Missing => FileBlob::Missing,
-                    AnchorFile::Unreadable => FileBlob::Unreadable,
-                    AnchorFile::Bytes(bytes) => {
-                        let root_path = Path::new(&root);
-                        FileBlob::Blob {
-                            raw: git_blob_hash(root_path, &bytes),
-                            filtered: filtered_blob_hash(root_path, &file, &bytes),
-                        }
-                    }
-                });
+            let need_filter = blob.is_some() && baseline != "worktree";
+            let current = match disk_file(&root, &file, &mut hashes, need_filter) {
+                DiskFile::Missing => FileBlob::Missing,
+                DiskFile::Unreadable => FileBlob::Unreadable,
+                DiskFile::Loaded { raw, filtered, .. } => FileBlob::Blob { raw, filtered },
+            };
+            let current = &current;
             let state = match (blob.as_deref(), current) {
                 (_, FileBlob::Missing) => AnchorState::Orphaned,
                 (Some(blob), FileBlob::Blob { raw, filtered }) => {

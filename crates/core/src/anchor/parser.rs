@@ -659,14 +659,56 @@ fn collect_parenthesized(
     }
 }
 
-fn push_depth_limit(node: Node<'_>, source: &str, end_byte: usize, out: &mut Vec<Token>) {
-    let range = node.byte_range();
-    let visible_end = range.end.min(end_byte);
-    if range.start < visible_end {
-        out.push(Token::new(
-            "depth_limit",
-            source[range.start..visible_end].to_string(),
-        ));
+/// The same token walk without recursion, for subtrees past the depth cap:
+/// comments are still dropped and structure still keeps its markers.
+fn collect_deep(node: Node<'_>, source: &str, end_byte: usize, depth: usize, out: &mut Vec<Token>) {
+    let mut stack = vec![(node, false, depth)];
+    while let Some((current, closing, level)) = stack.pop() {
+        if closing {
+            if current.is_named() && !current.kind().contains("comment") {
+                out.push(Token::new("node_end", current.kind()));
+            }
+            continue;
+        }
+        if current.start_byte() >= end_byte
+            || current.kind().contains("comment")
+            || is_optional_trailing_comma(current)
+            || is_optional_terminator(current)
+        {
+            continue;
+        }
+        if current.kind() == "string_content" {
+            let range = current.byte_range();
+            let visible_end = range.end.min(end_byte);
+            if range.start < visible_end {
+                out.push(Token::new(
+                    format!("{}@{level}", current.kind()),
+                    source[range.start..visible_end].to_string(),
+                ));
+            }
+            continue;
+        }
+        if current.child_count() == 0 {
+            let range = current.byte_range();
+            let visible_end = range.end.min(end_byte);
+            if range.start < visible_end {
+                out.push(Token::new(
+                    format!("{}@{level}", current.kind()),
+                    source[range.start..visible_end].to_string(),
+                ));
+            }
+            continue;
+        }
+        let structural = current.is_named();
+        if structural {
+            out.push(Token::new("node_start", current.kind()));
+            stack.push((current, true, level));
+        }
+        let mut cursor = current.walk();
+        let children: Vec<Node<'_>> = current.children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push((child, false, level + 1));
+        }
     }
 }
 
@@ -680,7 +722,7 @@ fn collect_tokens(
     // Generated syntax can nest deeply; hash the rest verbatim instead of
     // risking a stack overflow.
     if depth >= 256 {
-        push_depth_limit(node, source, end_byte, out);
+        collect_deep(node, source, end_byte, depth, out);
         return;
     }
     if node.start_byte() >= end_byte

@@ -66,6 +66,7 @@ async fn upgrade_from_v0_2_0() {
         vec![
             20_261_212_000_000,
             20_261_213_000_000,
+            20_261_214_000_000,
             migrations::SCHEMA_VERSION
         ]
     );
