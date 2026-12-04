@@ -345,7 +345,7 @@ pub(crate) fn git_blob_hash(root: &Path, bytes: &[u8]) -> Option<String> {
 
 /// The blob Git would store for this path, filters applied. Legacy anchors
 /// recorded this mode; a match proves the file is clean, not the bytes equal.
-fn filtered_blob_hash(root: &Path, file: &str, bytes: &[u8]) -> Option<String> {
+pub(crate) fn filtered_blob_hash(root: &Path, file: &str, bytes: &[u8]) -> Option<String> {
     let filtered = format!("--path={file}");
     hash_object(root, &["hash-object", &filtered, "--stdin"], bytes)
 }
@@ -614,6 +614,12 @@ fn commit_contains(root: &str, commit: &str, file: &str) -> bool {
     .is_some()
 }
 
+/// The Git blob of the link text an old writer saved.
+fn legacy_symlink_blob(root: &str, path: &Path) -> Option<String> {
+    let target = std::fs::read_link(path).ok()?;
+    git_blob_hash(Path::new(root), target.as_os_str().as_encoded_bytes())
+}
+
 /// The verdict for one explicit file anchor, from its recorded baseline.
 fn file_anchor_state(
     anchor: &Anchor,
@@ -636,6 +642,20 @@ fn file_anchor_state(
             }
             // Unreadable or replaced by a regular file: not the tracked link.
             _ => AnchorState::Stale,
+        };
+    }
+    let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
+    if anchor.baseline_kind == "commit"
+        && is_symlink(&path)
+        && let (Some(blob), Some(link_blob)) = (
+            &anchor.blob_sha,
+            legacy_symlink_blob(&anchor.repo_root, &path),
+        )
+    {
+        return if &link_blob == blob {
+            AnchorState::Fresh
+        } else {
+            AnchorState::Stale
         };
     }
     let need_filter = anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree";
@@ -734,6 +754,7 @@ fn symlink_check(anchor: &MemoryAnchor, head: Option<String>) -> Option<AnchorCh
         }
         // A committed regular file at the same path may replace the link.
         Ok(meta) if meta.is_file() => None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(AnchorCheck::Missing),
         _ => Some(AnchorCheck::Inconclusive),
     }
 }
@@ -757,7 +778,7 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
             continue;
         }
         let head = heads.get(&anchor.repo_root).cloned().flatten();
-        if anchor.baseline_kind == "symlink"
+        if (anchor.baseline_kind == "symlink" || is_symlink(&root.join(&anchor.file_path)))
             && let Some(check) = symlink_check(anchor, head.clone())
         {
             checks.push((anchor, check));
@@ -815,12 +836,14 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                     (raw, "worktree")
                 } else if let Some(committed) = committed {
                     (Some(committed), "commit")
-                } else if raw.is_some() {
+                } else if let Some(raw) = raw {
                     // A commit-backed anchor that lost its blob must not keep
                     // claiming a commit baseline for raw bytes.
-                    (raw, "worktree")
+                    (Some(raw), "worktree")
                 } else {
-                    (None, "commit")
+                    // Neither hash is available: keep the old baseline.
+                    checks.push((anchor, AnchorCheck::Inconclusive));
+                    continue;
                 };
                 AnchorCheck::Refresh {
                     commit,

@@ -12,6 +12,6 @@ pub use parser::{
 };
 pub use staleness::{
     AnchorKind, AnchorSnapshot, Policy, StaleReason, StalenessVerdict, SymbolSnapshot,
-    evaluate_staleness, transitive_impact,
+    evaluate_staleness,
 };
 pub use tokens::{Token, body_hash, content_hash, normalize, signature_hash};

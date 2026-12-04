@@ -4,7 +4,9 @@ use crate::anchor::{
     AnchorKind, AnchorSnapshot, Lang, ParsedSymbol, Policy, SymbolSnapshot, evaluate_staleness,
 };
 use crate::db::Db;
-use crate::db::memory_anchors::{AnchorFile, current_blob, git_blob_hash, read_anchor_file};
+use crate::db::memory_anchors::{
+    AnchorFile, current_blob, filtered_blob_hash, git_blob_hash, read_anchor_file,
+};
 use crate::error::{CoreError, CoreResult};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -451,26 +453,9 @@ fn unchanged_snapshot(
         return false;
     };
     let _ = (commit, file);
-    if git_blob_hash(root, bytes).is_some_and(|current| current == blob) {
-        return true;
-    }
-    // `text eol=crlf` stores LF while the checkout has CRLF; only that
-    // verified conversion may match the saved blob.
-    if bytes.contains(&b'\r') {
-        let mut normalized = Vec::with_capacity(bytes.len());
-        let mut index = 0usize;
-        while index < bytes.len() {
-            if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
-                normalized.push(b'\n');
-                index += 2;
-            } else {
-                normalized.push(bytes[index]);
-                index += 1;
-            }
-        }
-        return git_blob_hash(root, &normalized).is_some_and(|current| current == blob);
-    }
-    false
+    // The Git clean filter respects `text`/`-text` and line endings; raw
+    // bytes alone would accept a CRLF edit in a `-text` file.
+    filtered_blob_hash(root, file, bytes).is_some_and(|current| current == blob)
 }
 
 /// Stores one parsed symbol for a file in the index.
