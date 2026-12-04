@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-23";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-24";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -633,6 +633,8 @@ fn optional_comma_parent(parent: Node<'_>) -> bool {
             | "tuple_type"
             | "subscript"
             | "object_type"
+            | "slice_pattern"
+            | "struct_pattern"
     )
 }
 
@@ -1216,15 +1218,15 @@ fn typescript_container_header(node: Node<'_>, source: &str, lang: Lang) -> Opti
 /// The header of the impl, trait or extern block that contains a method: its
 /// bounds, attributes and ABI decide whether and how the method exists.
 fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
+    let mut header = Vec::new();
     let mut ancestor = node.parent();
     while let Some(parent) = ancestor {
         if matches!(
             parent.kind(),
-            "impl_item" | "trait_item" | "foreign_mod_item"
+            "impl_item" | "trait_item" | "foreign_mod_item" | "mod_item"
         ) {
             let body = parent.child_by_field_name("body");
             let end = body.map_or(parent.end_byte(), |body| body.start_byte());
-            let mut header = Vec::new();
             for attribute in attributes_before(parent) {
                 collect_tokens(
                     attribute,
@@ -1236,11 +1238,13 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
                 );
             }
             collect_tokens(parent, source, end, 0, &mut header, Lang::Rust);
-            return Some(header);
+            if parent.kind() != "mod_item" {
+                return Some(header);
+            }
         }
         ancestor = parent.parent();
     }
-    None
+    (!header.is_empty()).then_some(header)
 }
 
 fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Option<ParsedSymbol> {
@@ -1568,7 +1572,7 @@ mod tools {
 
     #[test]
     fn a_second_line_cookie_needs_a_free_first_line() {
-        let code_first = "x = 1\n# coding: latin-1\n";
+        let code_first = "x = 1\n# coding: latin-1\nx = 'é'\n";
         assert_eq!(
             decode_source("a.py", code_first.as_bytes()),
             Some(code_first.to_string()),
@@ -1692,6 +1696,20 @@ mod tools {
                 "a decorator argument must stay in the signature"
             );
         }
+    }
+
+    #[test]
+    fn rust_module_cfg_attributes_change_method_signatures() {
+        let run = |attribute: &str| {
+            let source = format!("{attribute} mod api {{ pub fn run() {{}} }}\n");
+            parse_file("a.rs", &source, Lang::Rust)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.qualified_name == "api::run")
+                .expect("run")
+                .signature_hash
+        };
+        assert_ne!(run("#[cfg(unix)]"), run("#[cfg(windows)]"));
     }
 
     #[test]
@@ -1984,12 +2002,9 @@ mod tools {
     #[test]
     fn python_format_expressions_normalize_past_the_depth_cap() {
         let body = |expression: &str| {
-            let source = format!(
-                "def f():\n    return {}f\"{{x:{{{} }}}}\"{}\n",
-                "(".repeat(300),
-                expression,
-                ")".repeat(300)
-            );
+            let deep = ["f\"{x:{", expression, " }}\""].concat();
+            let chain = (0..300).fold(deep, |inner, _| format!("1 + ({inner})"));
+            let source = format!("def f():\n    return {chain}\n");
             parse_file("a.py", &source, Lang::Python).unwrap()[0]
                 .body_hash
                 .clone()
@@ -2050,6 +2065,14 @@ mod tools {
         assert_eq!(
             body("fn f() { if let Foo(a, b,) = x {} }", Lang::Rust),
             body("fn f() { if let Foo(a, b) = x {} }", Lang::Rust)
+        );
+        assert_eq!(
+            body("fn f() { if let [x,] = y {} }", Lang::Rust),
+            body("fn f() { if let [x] = y {} }", Lang::Rust)
+        );
+        assert_eq!(
+            body("fn f() { if let S { x, } = y {} }", Lang::Rust),
+            body("fn f() { if let S { x } = y {} }", Lang::Rust)
         );
         assert_ne!(
             body("def f():\n    return (1)\n", Lang::Python),

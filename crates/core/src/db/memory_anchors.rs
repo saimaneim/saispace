@@ -218,6 +218,15 @@ pub(crate) fn symlink_hash(path: &Path) -> Option<String> {
     )
 }
 
+/// Link identity plus the bytes it currently resolves to, so both a retarget
+/// and an edit behind the link change the anchor.
+pub(crate) fn symlink_baseline(root: &str, file: &str) -> Option<String> {
+    let path = Path::new(root).join(file);
+    let link = symlink_hash(&path)?;
+    let target = current_blob(root, file)?;
+    Some(format!("{link}|{target}"))
+}
+
 /// Paths a memory names that exist in the repo: whole tokens with a slash and
 /// a file extension, capped so one paragraph cannot anchor everything.
 #[must_use]
@@ -294,10 +303,8 @@ impl AnchorFile {
 pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
     let joined = Path::new(root).join(file);
     let Ok(canonical_root) = Path::new(root).canonicalize() else {
-        return match std::fs::metadata(root) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorFile::Missing,
-            _ => AnchorFile::Unreadable,
-        };
+        // A missing or unmounted checkout is unverifiable, not a deleted file.
+        return AnchorFile::Unreadable;
     };
     let Ok(candidate) = joined.canonicalize() else {
         return match std::fs::metadata(&joined) {
@@ -634,7 +641,9 @@ fn file_anchor_state(
                 if !path.exists() {
                     // A dangling link no longer names a usable file.
                     AnchorState::Orphaned
-                } else if symlink_hash(&path).as_ref() == anchor.blob_sha.as_ref() {
+                } else if symlink_baseline(&anchor.repo_root, &anchor.file_path).as_ref()
+                    == anchor.blob_sha.as_ref()
+                {
                     AnchorState::Fresh
                 } else {
                     AnchorState::Stale
@@ -736,22 +745,17 @@ enum AnchorCheck {
 fn symlink_check(anchor: &MemoryAnchor, head: Option<String>) -> Option<AnchorCheck> {
     let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
     match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            let usable = path.exists()
-                && matches!(
-                    read_anchor_file(&anchor.repo_root, &anchor.file_path),
-                    AnchorFile::Bytes(_)
-                );
-            Some(match (head, symlink_hash(&path)) {
-                (Some(commit), Some(hash)) if usable => AnchorCheck::Refresh {
+        Ok(meta) if meta.file_type().is_symlink() => Some(
+            match (head, symlink_baseline(&anchor.repo_root, &anchor.file_path)) {
+                (Some(commit), Some(baseline)) => AnchorCheck::Refresh {
                     commit,
-                    blob: Some(hash.clone()),
+                    blob: Some(baseline.clone()),
                     baseline: "symlink",
-                    digest: Some(hash),
+                    digest: Some(baseline),
                 },
                 _ => AnchorCheck::Inconclusive,
-            })
-        }
+            },
+        ),
         // A committed regular file at the same path may replace the link.
         Ok(meta) if meta.is_file() => None,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(AnchorCheck::Missing),
@@ -860,9 +864,8 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
 
 /// The current digest a replacement would record for a file anchor.
 fn replacement_digest(anchor: &MemoryAnchor, baseline: &str) -> Option<String> {
-    let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
     if baseline == "symlink" {
-        path.exists().then(|| symlink_hash(&path)).flatten()
+        symlink_baseline(&anchor.repo_root, &anchor.file_path)
     } else {
         read_anchor_file(&anchor.repo_root, &anchor.file_path)
             .bytes()
@@ -1081,9 +1084,8 @@ impl Db {
             // lock is only needed when HEAD has no blob for it.
             let joined = repo_root.join(file);
             let (blob, baseline) = if is_symlink(&joined) {
-                // A symlink's content is its target path; retargeting must
-                // change the anchor even when the bytes are identical.
-                (symlink_hash(&joined), "symlink")
+                // Both the link target and the bytes behind it matter.
+                (symlink_baseline(&root, file), "symlink")
             } else if let Some(blob) = commit_blob(repo_root, commit, file) {
                 (Some(blob), "commit")
             } else {
@@ -1550,6 +1552,14 @@ impl Db {
         sqlx::query("UPDATE memories SET updated_at = updated_at WHERE 0")
             .execute(&mut *tx)
             .await?;
+        // A concurrent index may have revived a symbol since the first count.
+        let live_symbols: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             WHERE a.memory_id = ?1 AND s.removed_at IS NULL",
+        )
+        .bind(memory_id)
+        .fetch_one(&mut *tx)
+        .await?;
         let deleted = delete_refreshed_rows(&mut tx, memory_id, &checks).await?;
         let inserted = insert_refreshed(&mut tx, memory_id, &refreshed, &deleted, now).await?;
         if live_symbols > 0 {
@@ -1705,52 +1715,85 @@ pub struct StaleAnchor {
 impl Db {
     /// Evaluates promoted symbol anchors live, so the listing agrees with
     /// search after a body edit.
-    async fn add_symbol_stale(&self, merged: &mut StaleMap) -> CoreResult<()> {
-        let memories: HashMap<Uuid, (String, String)> =
-            sqlx::query_as::<_, (Uuid, String, String)>(
-                "SELECT id, title, updated_at FROM memories WHERE superseded_by IS NULL",
-            )
-            .fetch_all(self.pool())
-            .await?
-            .into_iter()
-            .map(|(id, title, updated_at)| (id, (title, updated_at)))
-            .collect();
-        for status in self.all_symbol_anchor_status().await? {
+    fn merge_symbol_stale(
+        merged: &mut StaleMap,
+        memories: &HashMap<Uuid, (String, String)>,
+        statuses: Vec<crate::db::symbol_anchors::AnchorStatus>,
+    ) {
+        for status in statuses {
             let memory_id = status.memory_id;
             let Some((title, updated_at)) = memories.get(&memory_id) else {
                 continue;
             };
-            {
-                if status.verdict == "fresh" {
-                    continue;
-                }
-                let state = AnchorState::parse(&status.verdict);
-                let key = (
-                    memory_id,
-                    status.repo_root.clone(),
-                    status.file_path.clone(),
-                );
-                merged
-                    .entry(key)
-                    .and_modify(|(seen, row)| {
-                        row.state = row.state.worst(state);
-                        if updated_at > seen {
-                            seen.clone_from(updated_at);
-                        }
-                    })
-                    .or_insert((
-                        updated_at.clone(),
-                        StaleAnchor {
-                            memory_id,
-                            title: title.clone(),
-                            repo_root: status.repo_root,
-                            file_path: status.file_path,
-                            state,
-                        },
-                    ));
+            if status.verdict == "fresh" {
+                continue;
             }
+            let state = AnchorState::parse(&status.verdict);
+            let key = (
+                memory_id,
+                status.repo_root.clone(),
+                status.file_path.clone(),
+            );
+            merged
+                .entry(key)
+                .and_modify(|(seen, row)| {
+                    row.state = row.state.worst(state);
+                    if updated_at > seen {
+                        seen.clone_from(updated_at);
+                    }
+                })
+                .or_insert((
+                    updated_at.clone(),
+                    StaleAnchor {
+                        memory_id,
+                        title: title.clone(),
+                        repo_root: status.repo_root,
+                        file_path: status.file_path,
+                        state,
+                    },
+                ));
         }
-        Ok(())
+    }
+
+    async fn stale_anchor_inputs(
+        &self,
+    ) -> CoreResult<(
+        Vec<StaleAnchorRow>,
+        BTreeSet<(Uuid, String, String)>,
+        Vec<crate::db::symbol_anchors::AnchorStatus>,
+        HashMap<Uuid, (String, String)>,
+    )> {
+        // One read snapshot: a concurrent re-anchor must not hide both the old
+        // symbol and the newly unsuppressed file row.
+        let mut tx = self.pool.begin().await?;
+        let rows: Vec<StaleAnchorRow> = sqlx::query_as(
+            "SELECT m.id, m.title, a.repo_root, a.file_path, a.anchor_commit,
+                        m.updated_at, a.blob_sha, a.baseline_kind, a.origin
+                 FROM memory_anchors a JOIN memories m ON m.id = a.memory_id
+                 WHERE m.superseded_by IS NULL",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let symbol_files: BTreeSet<(Uuid, String, String)> = sqlx::query_as(
+            "SELECT DISTINCT a.memory_id, s.repo_root, s.file_path
+             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             WHERE s.removed_at IS NULL",
+        )
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+        let statuses = self.all_symbol_anchor_status_in(&mut tx).await?;
+        let memories: HashMap<Uuid, (String, String)> =
+            sqlx::query_as::<_, (Uuid, String, String)>(
+                "SELECT id, title, updated_at FROM memories WHERE superseded_by IS NULL",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .map(|(id, title, updated_at)| (id, (title, updated_at)))
+            .collect();
+        Ok((rows, symbol_files, statuses, memories))
     }
 
     /// Memories whose anchored files changed since the commit, newest first.
@@ -1759,14 +1802,7 @@ impl Db {
     ///
     /// Returns an error if the memories or their anchors cannot be read.
     pub async fn stale_anchors(&self, limit: i64) -> CoreResult<Vec<StaleAnchor>> {
-        let rows: Vec<StaleAnchorRow> = sqlx::query_as(
-            "SELECT m.id, m.title, a.repo_root, a.file_path, a.anchor_commit,
-                        m.updated_at, a.blob_sha, a.baseline_kind, a.origin
-                 FROM memory_anchors a JOIN memories m ON m.id = a.memory_id
-                 WHERE m.superseded_by IS NULL",
-        )
-        .fetch_all(self.pool())
-        .await?;
+        let (rows, symbol_files, statuses, memories) = self.stale_anchor_inputs().await?;
         // One Git call per commit, only for anchors without a blob.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
         for (_, _, root, _, commit, _, _, _, _) in &rows {
@@ -1774,15 +1810,6 @@ impl Db {
                 .entry((root.clone(), commit.clone()))
                 .or_insert_with(|| changed_paths(Path::new(root), commit));
         }
-        let symbol_files: BTreeSet<(Uuid, String, String)> = sqlx::query_as(
-            "SELECT DISTINCT a.memory_id, s.repo_root, s.file_path
-             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
-             WHERE s.removed_at IS NULL",
-        )
-        .fetch_all(self.pool())
-        .await?
-        .into_iter()
-        .collect();
         let mut hashes: HashMap<(String, String), DiskFile> = HashMap::new();
         let mut merged: StaleMap = HashMap::new();
         let mut remember = |memory_id: Uuid,
@@ -1835,7 +1862,7 @@ impl Db {
                 remember(*memory_id, title, root, file, updated_at, state);
             }
         }
-        self.add_symbol_stale(&mut merged).await?;
+        Self::merge_symbol_stale(&mut merged, &memories, statuses);
         let mut sorted: Vec<(String, StaleAnchor)> = merged.into_values().collect();
         sorted.sort_by(|left, right| {
             right

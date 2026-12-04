@@ -400,6 +400,18 @@ async fn a_symlink_keeps_the_name_the_memory_used() {
     let anchors = db.memory_anchors(memory.id).await.expect("anchors");
     assert_eq!(anchors[0].file_path, "src/link.rs");
 
+    std::fs::write(repo.path().join("src/real.rs"), "fn real() { edited(); }\n").expect("edit");
+    let states = db.anchor_states(&[memory.id]).await.expect("states");
+    assert_eq!(
+        states.get(&memory.id),
+        Some(&AnchorState::Stale),
+        "editing the target behind a link changes the anchor"
+    );
+
+    std::fs::write(repo.path().join("src/copy.rs"), "fn real() { edited(); }\n").expect("copy");
+    db.anchor_memory(memory.id, repo.path(), &[])
+        .await
+        .expect("re-anchor");
     std::fs::remove_file(repo.path().join("src/link.rs")).expect("remove link");
     std::os::unix::fs::symlink("copy.rs", repo.path().join("src/link.rs")).expect("retarget");
     git(repo.path(), &["add", "."]);
