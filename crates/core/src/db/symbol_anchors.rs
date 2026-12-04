@@ -91,6 +91,7 @@ struct AnchorDbRow {
     removed_at: Option<String>,
     last_commit: Option<String>,
     indexed_blob: Option<String>,
+    indexed_version: Option<String>,
     checked_at: Option<String>,
 }
 
@@ -115,18 +116,28 @@ enum FileSnapshot {
     Loaded(LiveFile),
 }
 
-/// One disk check per file per request, tagged with the index blob it was
-/// read for so a retry that saw a newer index cannot answer for an older row.
+type IndexedKey = Option<(String, String)>;
+type FileCacheMap = HashMap<(String, String), (IndexedKey, FileSnapshot)>;
+
+/// One disk check per file per request, tagged with the index blob and parser
+/// version it was read for, so a retry cannot answer for an older row.
 #[derive(Default)]
-struct FileCache(HashMap<(String, String), (Option<String>, FileSnapshot)>);
+struct FileCache(FileCacheMap);
 
 impl FileCache {
-    fn snapshot(&mut self, root: &str, file: &str, indexed: Option<&str>) -> &FileSnapshot {
+    fn snapshot(
+        &mut self,
+        root: &str,
+        file: &str,
+        blob: Option<&str>,
+        version: Option<&str>,
+    ) -> &FileSnapshot {
         let key = (root.to_string(), file.to_string());
+        let indexed = blob.map(|blob| (blob.to_string(), version.unwrap_or("").to_string()));
         if self
             .0
             .get(&key)
-            .is_some_and(|(cached, _)| cached.as_deref() != indexed)
+            .is_some_and(|(cached, _)| cached != &indexed)
         {
             self.0.remove(&key);
         }
@@ -140,7 +151,9 @@ impl FileCache {
                     AnchorFile::Bytes(bytes) => {
                         let hash = blake3::hash(&bytes).to_hex().to_string();
                         // A clean file needs no parse: the index verdict stands.
-                        let symbols = if indexed == Some(hash.as_str()) {
+                        let symbols = if indexed.as_ref().is_some_and(|(blob, version)| {
+                            blob == &hash && version == crate::anchor::PARSER_VERSION
+                        }) {
                             LiveSymbols::NotNeeded
                         } else {
                             match Lang::from_path(Path::new(file)).and_then(|lang| {
@@ -168,7 +181,7 @@ impl FileCache {
                         FileSnapshot::Loaded(LiveFile { hash, symbols })
                     }
                 };
-                (indexed.map(str::to_string), snapshot)
+                (indexed, snapshot)
             })
             .1
     }
@@ -196,7 +209,9 @@ impl AnchorDbRow {
                 body_hash: self.body_hash.clone(),
                 signature_hash: self.signature_hash.clone(),
                 content_hash: String::new(),
-                file_exists: self.removed_at.is_none(),
+                // A symbol anchor lives in a file; missing files are handled
+                // by the disk check, so this flag only reports the symbol.
+                file_exists: true,
                 removed: self.removed_at.is_some(),
             }),
             &Policy {
@@ -230,6 +245,31 @@ impl AnchorDbRow {
 }
 
 /// How far the index behind a verdict can be trusted against the disk.
+/// The single symbol a memory text names, preferring a qualified name.
+fn backfill_match(text: &str, symbols: &[(i64, String, String)]) -> Option<(i64, String)> {
+    let mut rest = text.to_string();
+    for (_, qualified, _) in symbols {
+        for range in qualified_mentions(text, qualified) {
+            let blank = " ".repeat(range.len());
+            rest.replace_range(range, &blank);
+        }
+    }
+    let matches: Vec<&(i64, String, String)> = symbols
+        .iter()
+        .filter(|(_, qualified, _)| {
+            !qualified_mentions(text, qualified).is_empty()
+                || qualified
+                    .rsplit("::")
+                    .next()
+                    .is_some_and(|name| mentions_identifier(&rest, name))
+        })
+        .collect();
+    match matches.as_slice() {
+        [(symbol_id, _, body_hash)] => Some((*symbol_id, body_hash.clone())),
+        _ => None,
+    }
+}
+
 /// Whether the span sits inside a longer identifier or a `Type::name` path.
 /// A single prose colon (`stable: returns one`) is still a boundary.
 fn inside_identifier(text: &str, start: usize, end: usize) -> bool {
@@ -237,6 +277,7 @@ fn inside_identifier(text: &str, start: usize, end: usize) -> bool {
     let right = &text[end..];
     left.chars().next_back().is_some_and(identifier_continue)
         || left.ends_with("::")
+        || left.ends_with('.')
         || right.chars().next().is_some_and(identifier_continue)
         || right.starts_with("::")
 }
@@ -281,6 +322,50 @@ fn unchanged_snapshot(
     };
     let _ = (commit, file);
     git_blob_hash(root, bytes).is_some_and(|current| current == blob)
+}
+
+/// Stores one parsed symbol for a file in the index.
+async fn upsert_symbol(
+    tx: &mut sqlx::SqliteConnection,
+    repo_root: &str,
+    file: &ParsedFile,
+    symbol: &ParsedSymbol,
+    commit: Option<&str>,
+) -> CoreResult<()> {
+    sqlx::query(
+        "INSERT INTO symbols
+         (repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
+          start_line, end_line, content_hash, signature_hash, body_hash,
+          last_seen_commit, removed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL)
+         ON CONFLICT(repo_root, file_path, qualified_name, kind) DO UPDATE SET
+           lang = excluded.lang,
+           start_byte = excluded.start_byte,
+           end_byte = excluded.end_byte,
+           start_line = excluded.start_line,
+           end_line = excluded.end_line,
+           content_hash = excluded.content_hash,
+           signature_hash = excluded.signature_hash,
+           body_hash = excluded.body_hash,
+           last_seen_commit = excluded.last_seen_commit,
+           removed_at = NULL",
+    )
+    .bind(repo_root)
+    .bind(&file.file_path)
+    .bind(file.lang.as_str())
+    .bind(&symbol.kind)
+    .bind(&symbol.qualified_name)
+    .bind(symbol.start_byte)
+    .bind(symbol.end_byte)
+    .bind(symbol.start_line)
+    .bind(symbol.end_line)
+    .bind(&symbol.content_hash)
+    .bind(&symbol.signature_hash)
+    .bind(&symbol.body_hash)
+    .bind(commit)
+    .execute(tx)
+    .await?;
+    Ok(())
 }
 
 /// Reads the symbol rows only for the files being reindexed.
@@ -342,10 +427,18 @@ impl Db {
         for file in files {
             // A run that read the file before someone else changed it must
             // not store its hashes: only the bytes currently on disk count.
-            let on_disk = std::fs::read(std::path::Path::new(repo_root).join(&file.file_path))
-                .ok()
-                .map(|bytes| blake3::hash(&bytes).to_hex().to_string());
-            if on_disk.as_deref() != Some(file.blob_sha.as_str()) {
+            let on_disk = match std::fs::read(std::path::Path::new(repo_root).join(&file.file_path))
+            {
+                Ok(bytes) => blake3::hash(&bytes).to_hex().to_string(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(CoreError::Validation(format!(
+                        "cannot re-read {}: {err}",
+                        file.file_path
+                    )));
+                }
+            };
+            if on_disk != file.blob_sha {
                 continue;
             }
             stored_files += 1;
@@ -355,39 +448,7 @@ impl Db {
                 .map(|symbol| (symbol.qualified_name.as_str(), symbol.kind.as_str()))
                 .collect();
             for symbol in &file.symbols {
-                sqlx::query(
-                    "INSERT INTO symbols
-                     (repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
-                      start_line, end_line, content_hash, signature_hash, body_hash,
-                      last_seen_commit, removed_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL)
-                     ON CONFLICT(repo_root, file_path, qualified_name, kind) DO UPDATE SET
-                       lang = excluded.lang,
-                       start_byte = excluded.start_byte,
-                       end_byte = excluded.end_byte,
-                       start_line = excluded.start_line,
-                       end_line = excluded.end_line,
-                       content_hash = excluded.content_hash,
-                       signature_hash = excluded.signature_hash,
-                       body_hash = excluded.body_hash,
-                       last_seen_commit = excluded.last_seen_commit,
-                       removed_at = NULL",
-                )
-                .bind(repo_root)
-                .bind(&file.file_path)
-                .bind(file.lang.as_str())
-                .bind(&symbol.kind)
-                .bind(&symbol.qualified_name)
-                .bind(symbol.start_byte)
-                .bind(symbol.end_byte)
-                .bind(symbol.start_line)
-                .bind(symbol.end_line)
-                .bind(&symbol.content_hash)
-                .bind(&symbol.signature_hash)
-                .bind(&symbol.body_hash)
-                .bind(commit)
-                .execute(&mut *tx)
-                .await?;
+                upsert_symbol(&mut tx, repo_root, file, symbol, commit).await?;
             }
             for (id, qualified_name, kind) in existing.remove(&file.file_path).unwrap_or_default() {
                 if fresh.contains(&(qualified_name.as_str(), kind.as_str())) {
@@ -527,9 +588,22 @@ impl Db {
         repo_root: &str,
         file_path: &str,
         commit: Option<&str>,
+        expected_blob: Option<&str>,
     ) -> CoreResult<usize> {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
+        // A newer index may have restored and re-indexed the file since this
+        // run queued it for retirement; only retire the state it observed.
+        let current: Option<String> = sqlx::query_scalar(
+            "SELECT blob_sha FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ?2",
+        )
+        .bind(repo_root)
+        .bind(file_path)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if current.as_deref() != expected_blob {
+            return Ok(0);
+        }
         let updated = sqlx::query(
             "UPDATE symbols SET removed_at = COALESCE(removed_at, ?1), last_seen_commit = ?2
              WHERE repo_root = ?3 AND file_path = ?4 AND removed_at IS NULL",
@@ -756,14 +830,18 @@ impl Db {
         let blob = current_blob(&root, &file).ok_or_else(|| {
             CoreError::Validation(format!("cannot read {file} to verify the index"))
         })?;
-        let indexed: Option<String> = sqlx::query_scalar(
-            "SELECT blob_sha FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ?2",
+        let indexed: Option<(String, String)> = sqlx::query_as(
+            "SELECT blob_sha, parser_version FROM symbol_parse_meta
+             WHERE repo_root = ?1 AND file_path = ?2",
         )
         .bind(&root)
         .bind(&file)
         .fetch_optional(&mut *tx)
         .await?;
-        if indexed.as_deref() != Some(blob.as_str()) {
+        if indexed.as_ref().map(|(blob, _)| blob.as_str()) != Some(blob.as_str())
+            || indexed.as_ref().map(|(_, version)| version.as_str())
+                != Some(crate::anchor::PARSER_VERSION)
+        {
             return Err(CoreError::Validation(format!(
                 "the index for {file} is stale; run `sai anchor index` first"
             )));
@@ -946,7 +1024,7 @@ impl Db {
             "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
-                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob,
+                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
@@ -963,9 +1041,18 @@ impl Db {
     /// edited only in a comment is re-analyzed instead of called stale.
     fn checked_status(row: &AnchorDbRow, cache: &mut FileCache) -> AnchorStatus {
         let mut status = row.status();
+        if row.repo_root.is_empty() {
+            // An unknown checkout cannot be checked; row.status() already
+            // keeps it from reporting fresh.
+            return status;
+        }
         let policy = AnchorKind::parse(&row.anchor_kind).unwrap_or(AnchorKind::Body);
-        let file = match cache.snapshot(&row.repo_root, &row.file_path, row.indexed_blob.as_deref())
-        {
+        let file = match cache.snapshot(
+            &row.repo_root,
+            &row.file_path,
+            row.indexed_blob.as_deref(),
+            row.indexed_version.as_deref(),
+        ) {
             FileSnapshot::Missing => {
                 if row.removed_at.is_none() {
                     status.verdict = "orphaned".to_string();
@@ -974,10 +1061,9 @@ impl Db {
                 return status;
             }
             FileSnapshot::Unreadable => {
-                if status.verdict == "fresh" {
-                    status.verdict = "stale".to_string();
-                    status.reason = Some("file_changed".to_string());
-                }
+                // Unreadable is unverifiable, never the cached orphan.
+                status.verdict = "stale".to_string();
+                status.reason = Some("file_changed".to_string());
                 return status;
             }
             FileSnapshot::Loaded(file) => file,
@@ -989,10 +1075,8 @@ impl Db {
             LiveSymbols::Ready(symbols) => symbols,
             LiveSymbols::Failed | LiveSymbols::NotNeeded => {
                 // Unverifiable is not proof that the symbol is gone.
-                if status.verdict == "fresh" {
-                    status.verdict = "stale".to_string();
-                    status.reason = Some("file_changed".to_string());
-                }
+                status.verdict = "stale".to_string();
+                status.reason = Some("file_changed".to_string());
                 return status;
             }
         };
@@ -1075,7 +1159,7 @@ impl Db {
             "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
-                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob,
+                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
@@ -1101,7 +1185,7 @@ impl Db {
             "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
-                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob,
+                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
@@ -1193,24 +1277,7 @@ impl Db {
             .bind(&file_path)
             .fetch_all(&mut *tx)
             .await?;
-            let mut rest = text.clone();
-            for (_, qualified, _) in &symbols {
-                for range in qualified_mentions(&text, qualified) {
-                    let blank = " ".repeat(range.len());
-                    rest.replace_range(range, &blank);
-                }
-            }
-            let matches: Vec<_> = symbols
-                .into_iter()
-                .filter(|(_, qualified, _)| {
-                    !qualified_mentions(&text, qualified).is_empty()
-                        || qualified
-                            .rsplit("::")
-                            .next()
-                            .is_some_and(|name| mentions_identifier(&rest, name))
-                })
-                .collect();
-            let [(symbol_id, _, body_hash)] = matches.as_slice() else {
+            let Some((symbol_id, body_hash)) = backfill_match(&text, &symbols) else {
                 continue;
             };
             let inserted = sqlx::query(
@@ -1220,10 +1287,26 @@ impl Db {
             )
             .bind(memory_id)
             .bind(symbol_id)
-            .bind(body_hash)
+            .bind(&body_hash)
             .bind(Utc::now().to_rfc3339())
             .execute(&mut *tx)
             .await?;
+            if inserted.rows_affected() > 0 {
+                // The legacy row is now the symbol anchor; keeping it would
+                // keep naming the old file after the symbol moves again.
+                sqlx::query(
+                    "DELETE FROM memory_anchors
+                     WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3
+                       AND anchor_commit = ?4 AND blob_sha IS ?5",
+                )
+                .bind(memory_id)
+                .bind(&repo_root)
+                .bind(&file_path)
+                .bind(&anchor_commit)
+                .bind(&blob_sha)
+                .execute(&mut *tx)
+                .await?;
+            }
             tx.commit().await?;
             moved += usize::try_from(inserted.rows_affected()).unwrap_or(0);
         }
@@ -1240,7 +1323,7 @@ impl Db {
             "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
                     s.body_hash, s.signature_hash, s.removed_at,
-                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob,
+                    s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p

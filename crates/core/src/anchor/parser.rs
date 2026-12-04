@@ -226,12 +226,25 @@ fn normalized_text(node: Node<'_>, source: &str) -> String {
         .collect()
 }
 
+/// Tokens of a computed member name joined with a space: formatting is
+/// ignored, but `a + ++b` and `a++ + b` stay different names.
+fn computed_name(node: Node<'_>, source: &str) -> String {
+    let mut tokens = Vec::new();
+    collect_tokens(node, source, node.end_byte(), 0, &mut tokens);
+    tokens
+        .into_iter()
+        .filter(|token| !token.kind.starts_with("node_"))
+        .map(|token| token.text)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn name_of(node: Node<'_>, source: &str) -> Option<String> {
     if node.kind() == "type_declaration" {
         let spec = node.named_child(0)?;
         return spec.child_by_field_name("name").map(|name| {
             if name.kind() == "computed_property_name" {
-                normalized_text(name, source)
+                computed_name(name, source)
             } else {
                 text(name, source).to_string()
             }
@@ -240,7 +253,7 @@ fn name_of(node: Node<'_>, source: &str) -> Option<String> {
     node.child_by_field_name("name").map(|name| {
         // `[ "run" ]` and `["run"]` name the same method.
         if name.kind() == "computed_property_name" {
-            normalized_text(name, source)
+            computed_name(name, source)
         } else {
             text(name, source).to_string()
         }
@@ -405,6 +418,7 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
                 | "parameters"
                 | "arguments"
                 | "type_parameters"
+                | "type_parameter"
                 | "type_parameter_list"
                 | "type_arguments"
                 | "formal_parameters"
@@ -532,7 +546,7 @@ fn collect_tokens(
     }
     // A debug f-string returns the source it shows, spaces included:
     // `f"{x=}"` prints `x=` and `f"{ x = }"` prints ` x = `.
-    if node.kind() == "interpolation" {
+    if matches!(node.kind(), "interpolation" | "format_expression") {
         let mut cursor = node.walk();
         let equals = node
             .children(&mut cursor)
@@ -648,7 +662,7 @@ fn collect_format_specifier(
 fn collect_typescript_overloads(node: Node<'_>, source: &str, name: &str, out: &mut Vec<Token>) {
     let anchor = node
         .parent()
-        .filter(|parent| parent.kind() == "export_statement")
+        .filter(|parent| matches!(parent.kind(), "export_statement" | "class_body"))
         .unwrap_or(node);
     let mut previous = anchor.prev_sibling();
     while let Some(sibling) = previous {
@@ -722,6 +736,15 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     if lang == Lang::Rust {
         let mut ancestor = node.parent();
         while let Some(parent) = ancestor {
+            if parent.kind() == "foreign_mod_item" {
+                if let Some(body) = parent.child_by_field_name("body") {
+                    let mut header = Vec::new();
+                    collect_tokens(parent, source, body.start_byte(), 0, &mut header);
+                    header.extend(signature_tokens);
+                    signature_tokens = header;
+                }
+                break;
+            }
             if parent.kind() == "impl_item" {
                 if let Some(impl_body) = parent.child_by_field_name("body") {
                     let mut header = Vec::new();
