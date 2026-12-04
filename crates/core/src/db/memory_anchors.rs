@@ -915,7 +915,7 @@ async fn only_suppressed(
     let symbol_files: BTreeSet<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT s.repo_root, s.file_path
          FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
-         WHERE a.memory_id = ?1",
+         WHERE a.memory_id = ?1 AND s.removed_at IS NULL",
     )
     .bind(memory_id)
     .fetch_all(&mut *tx)
@@ -1311,7 +1311,9 @@ impl Db {
             let Some(kind) = AnchorKind::parse(&kind) else {
                 continue;
             };
-            symbol_files.insert((memory_id, root.clone(), file.clone()));
+            if removed_at.is_none() {
+                symbol_files.insert((memory_id, root.clone(), file.clone()));
+            }
             let state = symbol_state(
                 &SymbolCheck {
                     kind,
@@ -1451,8 +1453,9 @@ impl Db {
         if roots.is_empty() {
             return Ok(0);
         }
-        let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(
-            "SELECT a.id, s.repo_root, s.file_path, s.body_hash, s.signature_hash, a.anchor_kind
+        let rows: Vec<(i64, String, String, String, String, String, String)> = sqlx::query_as(
+            "SELECT a.id, s.repo_root, s.file_path, s.body_hash, s.signature_hash,
+                    a.anchor_kind, a.anchor_hash
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              WHERE a.memory_id = ?1 AND s.removed_at IS NULL",
         )
@@ -1462,7 +1465,7 @@ impl Db {
         let now = Utc::now().to_rfc3339();
         let mut updated = 0usize;
         let mut blobs: HashMap<(String, String), Option<String>> = HashMap::new();
-        for (anchor_id, root, file, body_hash, signature_hash, kind) in rows {
+        for (anchor_id, root, file, body_hash, signature_hash, kind, old_hash) in rows {
             if !roots.contains(&root) {
                 continue;
             }
@@ -1506,13 +1509,15 @@ impl Db {
                 "UPDATE symbol_anchors SET anchor_hash = ?1, staleness_state = 'fresh',
                    stale_reason = NULL, checked_at = ?2, observed_hash = ?1,
                    file_blob = ?4, parser_version = ?5
-                 WHERE id = ?3",
+                 WHERE id = ?3 AND anchor_kind = ?6 AND anchor_hash = ?7",
             )
             .bind(&hash)
             .bind(&now)
             .bind(anchor_id)
             .bind(&blob)
             .bind(crate::anchor::PARSER_VERSION)
+            .bind(&kind)
+            .bind(&old_hash)
             .execute(&mut *tx)
             .await?;
             updated += usize::try_from(written.rows_affected()).unwrap_or(0);
@@ -1628,7 +1633,8 @@ impl Db {
         }
         let symbol_files: BTreeSet<(Uuid, String, String)> = sqlx::query_as(
             "SELECT DISTINCT a.memory_id, s.repo_root, s.file_path
-             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id",
+             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+             WHERE s.removed_at IS NULL",
         )
         .fetch_all(self.pool())
         .await?
