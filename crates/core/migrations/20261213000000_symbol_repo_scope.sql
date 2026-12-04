@@ -24,18 +24,17 @@ CREATE TABLE symbols_v2 (
     UNIQUE (repo_root, file_path, qualified_name, kind)
 );
 
--- Derive the root only when every file anchor of that path agrees: an
--- ambiguous or missing match stays unknown ('') and is never reported fresh.
+-- A relative path does not prove which checkout a symbol came from: a legacy
+-- file anchor for `src/lib.rs` may belong to another repository that holds
+-- the same path. Keep every id, leave the root unknown ('') so no anchor is
+-- reported fresh, and let the first index of a checkout rebuild the rows.
 INSERT INTO symbols_v2
     (id, repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
      start_line, end_line, content_hash, signature_hash, body_hash,
      last_seen_commit, removed_at)
 SELECT
     s.id,
-    COALESCE(
-        (SELECT CASE WHEN COUNT(DISTINCT a.repo_root) = 1 THEN MIN(a.repo_root) END
-         FROM memory_anchors a WHERE a.file_path = s.file_path),
-        ''),
+    '',
     s.file_path, s.lang, s.kind, s.qualified_name, s.start_byte, s.end_byte,
     s.start_line, s.end_line, s.content_hash, s.signature_hash, s.body_hash,
     s.last_seen_commit, s.removed_at
@@ -80,13 +79,11 @@ CREATE TABLE symbol_parse_meta_v2 (
     PRIMARY KEY (repo_root, file_path)
 );
 
+-- An unknown root also drops the parse cache: the first index of each
+-- checkout reparses the file instead of trusting a snapshot of unknown
+-- ownership.
 INSERT INTO symbol_parse_meta_v2 (repo_root, file_path, blob_sha, parser_version, parsed_at)
-SELECT
-    COALESCE(
-        (SELECT CASE WHEN COUNT(DISTINCT a.repo_root) = 1 THEN MIN(a.repo_root) END
-         FROM memory_anchors a WHERE a.file_path = m.file_path AND m.file_path <> ''),
-        ''),
-    m.file_path, m.blob_sha, m.parser_version, m.parsed_at
+SELECT '', m.file_path, m.blob_sha, m.parser_version, m.parsed_at
 FROM symbol_parse_meta m;
 
 DROP TABLE symbol_parse_meta;
