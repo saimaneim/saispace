@@ -17,7 +17,7 @@ Checked at `v0.2.0` (`11f409a`).
 
 3. **No `tests/fixtures/db/v0_2_0.sqlite`.**
    Resolved: `v0_2_0.sqlite` was generated from tag `v0.2.0` (20 migrations)
-   before the new migrations; `upgrade_from_v0_2_0` covers 20 → 23.
+   before the new migrations; `upgrade_from_v0_2_0` covers 20 → 24.
 
 4. **No top-level `sai search` or `sai anchor`.**
    Resolved: the new top-level `sai anchor ...` command was added; `sai memory

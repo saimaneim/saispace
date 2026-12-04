@@ -1247,11 +1247,17 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
                 .to_string(),
         ));
     }
-    let current = saispace_core::db::memory_anchors::repo_root(&std::env::current_dir()?);
-    if !current.as_ref().is_some_and(|root| roots.contains(root)) {
+    // A workspace without Git still has symbol anchors; run from inside it.
+    let cwd = std::env::current_dir()?.canonicalize();
+    let inside = cwd.as_ref().is_ok_and(|cwd| {
+        roots.iter().any(|root| {
+            let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+            cwd.starts_with(root)
+        })
+    });
+    if !inside {
         return Err(CliError::Usage(
-            "the anchored files are not in this repository; run the refresh from theirs"
-                .to_string(),
+            "the anchored files are not in this workspace; run the refresh from theirs".to_string(),
         ));
     }
     for root in roots {
@@ -1266,7 +1272,7 @@ async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> Cl
         index_anchored_repo(db, id).await?;
         let files = db.reanchor_memory(id).await?;
         crate::out!(
-            "{} re-anchored at HEAD · {} file{}",
+            "{} re-anchored · {} file{}",
             short_id(id),
             files,
             if files == 1 { "" } else { "s" }
