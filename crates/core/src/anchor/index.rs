@@ -131,6 +131,11 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let mut all_blobs = HashMap::new();
     if !full {
         for (relative, path) in &files {
+            if std::fs::metadata(path)
+                .is_ok_and(|meta| meta.len() > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES)
+            {
+                continue;
+            }
             if let Ok(source) = read_inside(root, path) {
                 all_blobs.insert(relative.clone(), blake3::hash(&source).to_hex().to_string());
             }
@@ -194,6 +199,12 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let mut read_paths = BTreeSet::new();
     let mut parsers = ParserCache::default();
     for (relative, path) in targets {
+        if std::fs::metadata(&path)
+            .is_ok_and(|meta| meta.len() > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES)
+        {
+            report.skipped += 1;
+            continue;
+        }
         let bytes = read_inside(root, &path)
             .map_err(|err| CoreError::Validation(format!("cannot read {relative}: {err}")))?;
         if bytes.len() as u64 > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES {
