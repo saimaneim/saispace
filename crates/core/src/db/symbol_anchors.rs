@@ -103,6 +103,7 @@ struct AnchorDbRow {
     indexed_version: Option<String>,
     checked_at: Option<String>,
     anchor_parser_version: String,
+    anchor_file_blob: String,
 }
 
 /// What a parse of the checkout produced, if it was needed.
@@ -1072,12 +1073,18 @@ impl Db {
         sqlx::query(
             "INSERT INTO symbol_anchors
              (memory_id, symbol_id, anchor_kind, anchor_hash, parser_version,
-              staleness_state, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'fresh', ?6)
+              file_blob, staleness_state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5,
+                     COALESCE((SELECT p.blob_sha FROM symbols s
+                               JOIN symbol_parse_meta p
+                                 ON p.repo_root = s.repo_root AND p.file_path = s.file_path
+                               WHERE s.id = ?2), ''),
+                     'fresh', ?6)
              ON CONFLICT(memory_id, symbol_id) DO UPDATE SET
                anchor_kind = excluded.anchor_kind,
                anchor_hash = excluded.anchor_hash,
                parser_version = excluded.parser_version,
+               file_blob = excluded.file_blob,
                staleness_state = 'fresh',
                stale_reason = NULL,
                checked_at = NULL,
@@ -1137,12 +1144,18 @@ impl Db {
         sqlx::query(
             "INSERT INTO symbol_anchors
              (memory_id, symbol_id, anchor_kind, anchor_hash, parser_version,
-              staleness_state, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'fresh', ?6)
+              file_blob, staleness_state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5,
+                     COALESCE((SELECT p.blob_sha FROM symbols s
+                               JOIN symbol_parse_meta p
+                                 ON p.repo_root = s.repo_root AND p.file_path = s.file_path
+                               WHERE s.id = ?2), ''),
+                     'fresh', ?6)
              ON CONFLICT(memory_id, symbol_id) DO UPDATE SET
                anchor_kind = excluded.anchor_kind,
                anchor_hash = excluded.anchor_hash,
                parser_version = excluded.parser_version,
+               file_blob = excluded.file_blob,
                staleness_state = 'fresh',
                stale_reason = NULL,
                checked_at = NULL,
@@ -1168,6 +1181,7 @@ impl Db {
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
                     a.parser_version AS anchor_parser_version,
+                    a.file_blob AS anchor_file_blob,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
@@ -1310,6 +1324,7 @@ impl Db {
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
                     a.parser_version AS anchor_parser_version,
+                    a.file_blob AS anchor_file_blob,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
@@ -1337,6 +1352,7 @@ impl Db {
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
                     a.parser_version AS anchor_parser_version,
+                    a.file_blob AS anchor_file_blob,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p
@@ -1428,13 +1444,15 @@ impl Db {
             };
             let inserted = sqlx::query(
                 "INSERT OR IGNORE INTO symbol_anchors
-                 (memory_id, symbol_id, anchor_kind, anchor_hash, parser_version, created_at)
-                 VALUES (?1, ?2, 'body', ?3, ?4, ?5)",
+                 (memory_id, symbol_id, anchor_kind, anchor_hash, parser_version,
+                  file_blob, created_at)
+                 VALUES (?1, ?2, 'body', ?3, ?4, ?5, ?6)",
             )
             .bind(memory_id)
             .bind(symbol_id)
             .bind(&body_hash)
             .bind(crate::anchor::PARSER_VERSION)
+            .bind(&disk)
             .bind(Utc::now().to_rfc3339())
             .execute(&mut *tx)
             .await?;
@@ -1467,21 +1485,18 @@ impl Db {
         if row.removed_at.is_some() {
             return Ok(None);
         }
+        // The anchor may only move when its source is still the blob it was
+        // captured against; a parser upgrade must never accept an edit.
+        let Some(indexed) = row.indexed_blob.as_deref() else {
+            return Ok(None);
+        };
+        if row.anchor_file_blob.is_empty() || row.anchor_file_blob != indexed {
+            return Ok(None);
+        }
         let Some(blob) = current_blob(&row.repo_root, &row.file_path) else {
             return Ok(None);
         };
-        let meta: Option<(String, String)> = sqlx::query_as(
-            "SELECT blob_sha, parser_version FROM symbol_parse_meta
-             WHERE repo_root = ?1 AND file_path = ?2",
-        )
-        .bind(&row.repo_root)
-        .bind(&row.file_path)
-        .fetch_optional(self.pool())
-        .await?;
-        if meta
-            .as_ref()
-            .map(|(blob, version)| (blob.as_str(), version.as_str()))
-            != Some((blob.as_str(), crate::anchor::PARSER_VERSION))
+        if blob != indexed || row.indexed_version.as_deref() != Some(crate::anchor::PARSER_VERSION)
         {
             return Ok(None);
         }
@@ -1492,17 +1507,26 @@ impl Db {
             row.body_hash.clone()
         };
         let now = Utc::now().to_rfc3339();
+        // A concurrent reindex must not pair this hash with older symbol rows.
         let updated = sqlx::query(
             "UPDATE symbol_anchors
-             SET anchor_hash = ?1, parser_version = ?2, staleness_state = 'fresh',
-                 stale_reason = NULL, checked_at = ?3, observed_hash = ?1
-             WHERE id = ?4 AND parser_version = ?5",
+             SET anchor_hash = ?1, parser_version = ?2, file_blob = ?3,
+                 staleness_state = 'fresh', stale_reason = NULL,
+                 checked_at = ?4, observed_hash = ?1
+             WHERE id = ?5 AND parser_version = ?6 AND file_blob = ?7
+               AND EXISTS (SELECT 1 FROM symbols s
+                           WHERE s.id = symbol_anchors.symbol_id
+                             AND s.body_hash = ?8 AND s.signature_hash = ?9)",
         )
         .bind(&hash)
         .bind(crate::anchor::PARSER_VERSION)
+        .bind(indexed)
         .bind(&now)
         .bind(row.anchor_id)
         .bind(&row.anchor_parser_version)
+        .bind(&row.anchor_file_blob)
+        .bind(&row.body_hash)
+        .bind(&row.signature_hash)
         .execute(self.pool())
         .await?;
         Ok((updated.rows_affected() > 0).then_some(hash))
@@ -1520,6 +1544,7 @@ impl Db {
                     s.body_hash, s.signature_hash, s.removed_at,
                     s.last_seen_commit AS last_commit, p.blob_sha AS indexed_blob, p.parser_version AS indexed_version,
                     a.parser_version AS anchor_parser_version,
+                    a.file_blob AS anchor_file_blob,
                     a.checked_at
              FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
              LEFT JOIN symbol_parse_meta p

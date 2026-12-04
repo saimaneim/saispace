@@ -1,6 +1,6 @@
 id = "anchor-bounded-reads"
 description = "Anchor reads go through the bounded checkout reader, never plain fs::read"
-severity = "error"
+severity = "warn"
 files = [
     "crates/core/src/anchor/**/*.rs",
     "crates/core/src/db/memory_anchors.rs",

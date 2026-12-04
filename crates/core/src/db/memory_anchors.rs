@@ -744,6 +744,39 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
     checks
 }
 
+/// Demotes a worktree replacement whose file changed after the observation,
+/// so a refresh keeps the stored attachment instead of half-deleting it.
+fn validated_checks(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCheck)> {
+    refreshable_anchors(anchors)
+        .into_iter()
+        .map(|(anchor, check)| {
+            let keep = match &check {
+                AnchorCheck::Refresh {
+                    baseline, digest, ..
+                } => {
+                    *baseline != "worktree"
+                        || digest.as_deref().is_none_or(|expected| {
+                            read_anchor_file(&anchor.repo_root, &anchor.file_path)
+                                .bytes()
+                                .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
+                                .as_deref()
+                                == Some(expected)
+                        })
+                }
+                AnchorCheck::Missing | AnchorCheck::Inconclusive => true,
+            };
+            (
+                anchor,
+                if keep {
+                    check
+                } else {
+                    AnchorCheck::Inconclusive
+                },
+            )
+        })
+        .collect()
+}
+
 /// Inserts the refreshed file rows that `deleted` still covered. Returns how
 /// many rows were stored.
 async fn insert_refreshed(
@@ -759,7 +792,8 @@ async fn insert_refreshed(
             continue;
         }
         // The worktree baseline and the symbol baseline come from the same
-        // observation; if the file changed since, keep the old row.
+        // observation; if the file changed since, put the old attachment back
+        // instead of leaving the deletion committed.
         if *baseline == "worktree"
             && let Some(expected) = digest
             && read_anchor_file(&anchor.repo_root, &anchor.file_path)
@@ -768,6 +802,24 @@ async fn insert_refreshed(
                 .as_deref()
                 != Some(expected.as_str())
         {
+            sqlx::query(
+                "INSERT INTO memory_anchors
+                   (memory_id, repo_root, file_path, anchor_commit, blob_sha,
+                    baseline_kind, origin, staleness_state, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(memory_id, repo_root, file_path) DO NOTHING",
+            )
+            .bind(memory_id)
+            .bind(&anchor.repo_root)
+            .bind(&anchor.file_path)
+            .bind(&anchor.anchor_commit)
+            .bind(&anchor.blob_sha)
+            .bind(&anchor.baseline_kind)
+            .bind(&anchor.origin)
+            .bind(anchor.state.as_str())
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
             continue;
         }
         let blob = (*blob).clone();
@@ -1315,7 +1367,7 @@ impl Db {
                 "none of the anchored symbols exist any more".to_string(),
             ));
         }
-        let checks = refreshable_anchors(&anchors);
+        let checks = validated_checks(&anchors);
         let refreshed: Vec<RefreshedRow<'_>> = checks
             .iter()
             .filter_map(|(anchor, check)| match check {
