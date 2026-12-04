@@ -115,7 +115,36 @@ pub struct ParsedSymbol {
 /// decode returns `None`: unverifiable, not fresh.
 #[must_use]
 pub fn decode_source(path: &str, bytes: &[u8]) -> Option<String> {
-    decode_source_with_offsets(path, bytes).map(|(text, _)| text)
+    // Text-only callers skip the offset map that stored spans need.
+    let (bytes, _) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
+        Some(rest) => {
+            if python_encoding(rest).is_some_and(|encoding| {
+                !matches!(encoding.to_ascii_lowercase().as_str(), "utf-8" | "utf8")
+            }) {
+                return None;
+            }
+            (rest, true)
+        }
+        None => (bytes, false),
+    };
+    let is_python = std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
+    if is_python {
+        if let Some(encoding) = python_encoding(bytes) {
+            return match encoding.to_ascii_lowercase().as_str() {
+                "latin-1" | "latin1" | "iso-8859-1" => Some(bytes_iter(bytes)),
+                "ascii" | "us-ascii" => bytes.is_ascii().then(|| bytes_iter(bytes)),
+                "utf-8" | "utf8" => std::str::from_utf8(bytes).ok().map(str::to_string),
+                _ => None,
+            };
+        }
+        return std::str::from_utf8(bytes).ok().map(str::to_string);
+    }
+    Some(match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => bytes_iter(bytes),
+    })
 }
 
 /// Like [`decode_source`], and an offset map when decoding expanded bytes:
@@ -526,6 +555,7 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
                 | "array_pattern"
                 | "where_clause"
                 | "match_arm"
+                | "use_list"
                 | "object"
                 | "list"
                 | "dictionary"
@@ -604,6 +634,17 @@ fn leading_attributes(node: Node<'_>) -> Vec<Node<'_>> {
     attributes
 }
 
+fn push_depth_limit(node: Node<'_>, source: &str, end_byte: usize, out: &mut Vec<Token>) {
+    let range = node.byte_range();
+    let visible_end = range.end.min(end_byte);
+    if range.start < visible_end {
+        out.push(Token::new(
+            "depth_limit",
+            source[range.start..visible_end].to_string(),
+        ));
+    }
+}
+
 fn collect_tokens(
     node: Node<'_>,
     source: &str,
@@ -611,6 +652,12 @@ fn collect_tokens(
     depth: usize,
     out: &mut Vec<Token>,
 ) {
+    // Generated syntax can nest deeply; hash the rest verbatim instead of
+    // risking a stack overflow.
+    if depth >= 256 {
+        push_depth_limit(node, source, end_byte, out);
+        return;
+    }
     if node.start_byte() >= end_byte
         || is_optional_trailing_comma(node)
         || is_optional_terminator(node)
