@@ -21,6 +21,20 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// Reads a walked file only when the canonical path stays inside the checkout:
+/// a writer could otherwise swap a symlink between the walk and the read.
+fn read_inside(root: &Path, path: &Path) -> std::io::Result<Vec<u8>> {
+    let canonical_root = root.canonicalize()?;
+    let canonical = path.canonicalize()?;
+    if !canonical.starts_with(&canonical_root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "path is outside the checkout",
+        ));
+    }
+    std::fs::read(canonical)
+}
+
 fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
     let mut files = Vec::new();
     let mut errors = false;
@@ -93,10 +107,13 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         ));
     }
     let mut to_retire = Vec::new();
+    // A full index parses every file, so the pre-pass would only waste reads.
     let mut all_blobs = HashMap::new();
-    for (relative, path) in &files {
-        if let Ok(source) = std::fs::read(path) {
-            all_blobs.insert(relative.clone(), blake3::hash(&source).to_hex().to_string());
+    if !full {
+        for (relative, path) in &files {
+            if let Ok(source) = read_inside(root, path) {
+                all_blobs.insert(relative.clone(), blake3::hash(&source).to_hex().to_string());
+            }
         }
     }
     let mut targets = Vec::new();
@@ -157,7 +174,7 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let mut read_paths = BTreeSet::new();
     let mut parsers = ParserCache::default();
     for (relative, path) in targets {
-        let bytes = std::fs::read(&path)
+        let bytes = read_inside(root, &path)
             .map_err(|err| CoreError::Validation(format!("cannot read {relative}: {err}")))?;
         if bytes.len() as u64 > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES {
             // Anchoring cannot read it either: do not advertise its symbols.

@@ -179,8 +179,9 @@ fn encoding_in_line(line: &str) -> Option<String> {
     for marker in ["coding:", "coding=", "fileencoding="] {
         if let Some(position) = rest.find(marker) {
             let name: String = rest[position + marker.len()..]
-                .trim()
+                .trim_start_matches([' ', '\t'])
                 .trim_end_matches("-*-")
+                .trim_end_matches([' ', '\t'])
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
                 .collect();
@@ -224,6 +225,22 @@ fn normalized_text(node: Node<'_>, source: &str) -> String {
         .filter(|token| !token.kind.starts_with("node_"))
         .map(|token| token.text)
         .collect()
+}
+
+/// Python treats `'ok'` and `"ok"` as the same value; keep prefixes such as
+/// `b` or `f` and normalize only the delimiter quote.
+fn normalize_python_quotes(tokens: &mut [Token]) {
+    for token in tokens {
+        let quote_token =
+            token.kind.starts_with("string_start") || token.kind.starts_with("string_end");
+        if quote_token && let Some(quote) = token.text.pop() {
+            token.text.push(if quote == '\'' || quote == '"' {
+                '"'
+            } else {
+                quote
+            });
+        }
+    }
 }
 
 /// Tokens of a computed member name joined with a space: formatting is
@@ -358,7 +375,11 @@ fn qualified_name(node: Node<'_>, source: &str, lang: Lang, name: &str) -> Strin
 fn unwrap_parenthesized(node: Node<'_>) -> Node<'_> {
     let mut node = node;
     while node.kind() == "parenthesized_type" {
-        let Some(inner) = node.named_child(0) else {
+        let mut cursor = node.walk();
+        let Some(inner) = node
+            .named_children(&mut cursor)
+            .find(|child| !child.kind().contains("comment"))
+        else {
             break;
         };
         node = inner;
@@ -694,7 +715,13 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     let kind = symbol_kind(node, lang)?;
     let name = name_of(node, source)?;
     let body = body_node(node, lang);
-    let signature_end = body.map_or(node.end_byte(), |b| b.start_byte());
+    // A parenthesized Go type keeps its `(` out of the signature.
+    let signature_end = if lang == Lang::Go && node.kind() == "type_spec" {
+        node.child_by_field_name("type")
+            .map_or(node.end_byte(), |ty| ty.start_byte())
+    } else {
+        body.map_or(node.end_byte(), |b| b.start_byte())
+    };
     // Declarations keep syntax on wrappers: `export`, `declare`, decorators.
     let mut signature_root = node;
     while let Some(parent) = signature_root.parent() {
@@ -765,6 +792,10 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     let mut body_tokens = Vec::new();
     if let Some(body) = body {
         collect_tokens(body, source, body.end_byte(), 0, &mut body_tokens);
+    }
+    if lang == Lang::Python {
+        normalize_python_quotes(&mut signature_tokens);
+        normalize_python_quotes(&mut body_tokens);
     }
     let signature_hash = signature_hash(&signature_tokens);
     let body_hash = body_hash(&body_tokens);
@@ -968,6 +999,47 @@ mod tools {
             decode_source("a.py", b"# coding: latin-1\nx = '\xe9'\n"),
             Some("# coding: latin-1\nx = '\u{e9}'\n".to_string())
         );
+    }
+
+    #[test]
+    fn python_quote_style_does_not_change_the_body() {
+        let body = |source: &str| {
+            parse_file("a.py", source, Lang::Python).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_eq!(
+            body("def f():\n    return 'ok'\n"),
+            body("def f():\n    return \"ok\"\n")
+        );
+        assert_ne!(
+            body("def f():\n    return 'ok'\n"),
+            body("def f():\n    return b'ok'\n")
+        );
+    }
+
+    #[test]
+    fn a_go_parenthesized_type_keeps_its_signature() {
+        let signature = |source: &str| {
+            parse_file("a.go", source, Lang::Go)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.qualified_name == "T")
+                .expect("struct")
+                .signature_hash
+        };
+        assert_eq!(
+            signature("package p\ntype T struct{ X int }\n"),
+            signature("package p\ntype T (struct{ X int })\n")
+        );
+    }
+
+    #[test]
+    fn a_non_breaking_space_does_not_start_a_cookie() {
+        let mut source = "# coding:\u{a0}latin-1\nx = '".as_bytes().to_vec();
+        source.push(0xe9);
+        source.extend_from_slice(b"'\n");
+        assert_eq!(decode_source("a.py", &source), None);
     }
 
     #[test]
