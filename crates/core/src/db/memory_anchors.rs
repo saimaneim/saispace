@@ -135,11 +135,15 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
 
 /// The blob of `file` at `commit`, only when that path names a file there.
 fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
-    let sha = git(root, &["rev-parse", &format!("{commit}:{file}")])?
-        .trim()
-        .to_string();
-    let kind = git(root, &["cat-file", "-t", &sha])?;
-    (kind.trim() == "blob" && !sha.is_empty()).then_some(sha)
+    let entry = git(root, &["ls-tree", commit, "--", file])?;
+    let mut parts = entry.split_whitespace();
+    let mode = parts.next()?;
+    let kind = parts.next()?;
+    let sha = parts.next()?;
+    // A symlink's tree entry hashes the link text, not the target the reader
+    // hashes: fall back to a worktree baseline for it.
+    (kind == "blob" && matches!(mode, "100644" | "100755") && !sha.is_empty())
+        .then(|| sha.to_string())
 }
 
 /// `HEAD` of the repo that holds `path`, when there is one.
@@ -926,7 +930,6 @@ async fn only_suppressed(
 }
 
 impl Db {
-    /// Records the files a memory is anchored toimpl Db {
     /// Records the files a memory is anchored to, and the commit it saw.
     /// Replaces the previous anchors of that memory.
     ///
@@ -1268,25 +1271,22 @@ impl Db {
             symbol_query.build_query_as().fetch_all(&mut *tx).await?;
 
         let mut indexed: HashMap<(String, String), (String, String)> = HashMap::new();
-        let paths: BTreeSet<&String> = symbol_rows
+        let paths: BTreeSet<(&String, &String)> = symbol_rows
             .iter()
-            .map(|(_, _, _, _, _, _, _, file_path, _, _)| file_path)
+            .map(|(_, _, _, _, _, _, root, file_path, _, _)| (root, file_path))
             .collect();
         for chunk in paths.into_iter().collect::<Vec<_>>().chunks(500) {
-            let mut meta_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            let placeholders = vec!["(?, ?)"; chunk.len()].join(", ");
+            let sql = format!(
                 "SELECT repo_root, file_path, blob_sha, parser_version
-                 FROM symbol_parse_meta WHERE file_path IN (",
+                 FROM symbol_parse_meta WHERE (repo_root, file_path) IN ({placeholders})"
             );
-            let mut meta_separated = meta_query.separated(", ");
-            for file_path in chunk {
-                meta_separated.push_bind(*file_path);
+            let mut query =
+                sqlx::query_as::<_, (String, String, String, String)>(sqlx::AssertSqlSafe(sql));
+            for (root, file_path) in chunk {
+                query = query.bind(*root).bind(*file_path);
             }
-            meta_separated.push_unseparated(")");
-            for (root, file, blob, version) in meta_query
-                .build_query_as::<(String, String, String, String)>()
-                .fetch_all(&mut *tx)
-                .await?
-            {
+            for (root, file, blob, version) in query.fetch_all(&mut *tx).await? {
                 indexed.insert((root, file), (blob, version));
             }
         }
@@ -1504,11 +1504,15 @@ impl Db {
             };
             let written = sqlx::query(
                 "UPDATE symbol_anchors SET anchor_hash = ?1, staleness_state = 'fresh',
-                   stale_reason = NULL, checked_at = ?2, observed_hash = ?1 WHERE id = ?3",
+                   stale_reason = NULL, checked_at = ?2, observed_hash = ?1,
+                   file_blob = ?4, parser_version = ?5
+                 WHERE id = ?3",
             )
             .bind(&hash)
             .bind(&now)
             .bind(anchor_id)
+            .bind(&blob)
+            .bind(crate::anchor::PARSER_VERSION)
             .execute(&mut *tx)
             .await?;
             updated += usize::try_from(written.rows_affected()).unwrap_or(0);
@@ -1684,7 +1688,14 @@ impl Db {
         }
         self.add_symbol_stale(&mut merged).await?;
         let mut sorted: Vec<(String, StaleAnchor)> = merged.into_values().collect();
-        sorted.sort_by(|left, right| right.0.cmp(&left.0));
+        sorted.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.memory_id.cmp(&right.1.memory_id))
+                .then_with(|| left.1.repo_root.cmp(&right.1.repo_root))
+                .then_with(|| left.1.file_path.cmp(&right.1.file_path))
+        });
         let mut out: Vec<StaleAnchor> = sorted.into_iter().map(|(_, row)| row).collect();
         out.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(out)
