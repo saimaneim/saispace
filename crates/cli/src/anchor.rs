@@ -217,7 +217,7 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
             // A migrated anchor may have no known checkout root.
             let old_id = match db.symbol_id_any(&repo_root, &old_file, old_symbol).await? {
                 Some(id) => Some(id),
-                None => db.symbol_id_anywhere(&old_file, old_symbol).await?,
+                None => db.symbol_id_anywhere(memory_id, &old_file, old_symbol).await?,
             };
             let Some(old_id) = old_id else {
                 return Err(CliError::Usage(format!(
@@ -263,7 +263,7 @@ fn causing_commit(root: &std::path::Path, file: &str) -> Option<String> {
     command
         .arg("-C")
         .arg(root)
-        .args(["log", "-1", "--format=%H", "--", file])
+        .args(["--literal-pathspecs", "log", "-1", "--format=%H", "--", file])
         .env("GIT_TERMINAL_PROMPT", "0");
     for var in saispace_core::git_history::REPO_ENV_VARS {
         command.env_remove(var);

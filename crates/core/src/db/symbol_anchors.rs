@@ -329,14 +329,15 @@ impl Db {
         repo_root: &str,
         files: &[ParsedFile],
         commit: Option<&str>,
-    ) -> CoreResult<(usize, usize)> {
+    ) -> CoreResult<(usize, usize, usize)> {
         if files.is_empty() {
-            return Ok((0, 0));
+            return Ok((0, 0, 0));
         }
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
         let mut removed = 0usize;
         let mut parsed_symbols = 0usize;
+        let mut stored_files = 0usize;
         let mut existing = prefetch_symbols(&mut tx, repo_root, files).await?;
         for file in files {
             // A run that read the file before someone else changed it must
@@ -347,6 +348,7 @@ impl Db {
             if on_disk.as_deref() != Some(file.blob_sha.as_str()) {
                 continue;
             }
+            stored_files += 1;
             let fresh: BTreeSet<(&str, &str)> = file
                 .symbols
                 .iter()
@@ -421,7 +423,7 @@ impl Db {
             parsed_symbols += file.symbols.len();
         }
         tx.commit().await?;
-        Ok((removed, parsed_symbols))
+        Ok((removed, parsed_symbols, stored_files))
     }
 
     /// Replaces one file's symbols, marking missing ones as removed instead of
@@ -777,13 +779,19 @@ impl Db {
     /// Returns an error if more than one symbol matches.
     pub async fn symbol_id_anywhere(
         &self,
+        memory_id: Uuid,
         file_path: &str,
         qualified_name: &str,
     ) -> CoreResult<Option<i64>> {
+        // Prefer a symbol the memory already anchors in any checkout.
         let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM symbols WHERE file_path = ?1 AND qualified_name = ?2
-             ORDER BY id LIMIT 2",
+            "SELECT s.id FROM symbols s
+             WHERE s.file_path = ?2 AND s.qualified_name = ?3
+               AND (s.id IN (SELECT symbol_id FROM symbol_anchors WHERE memory_id = ?1)
+                    OR NOT EXISTS (SELECT 1 FROM symbol_anchors WHERE memory_id = ?1))
+             ORDER BY s.id LIMIT 2",
         )
+        .bind(memory_id)
         .bind(file_path)
         .bind(qualified_name)
         .fetch_all(self.pool())

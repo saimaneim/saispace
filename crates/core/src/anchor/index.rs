@@ -193,9 +193,12 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     // A path that was read this run is not absent, however it appeared to the
     // earlier changed-path check or the parser (a broken file keeps its index).
     to_retire.retain(|path| !read_paths.contains(path));
-    let (removed, symbols) = db
+    let (removed, symbols, stored) = db
         .index_files(&repo_root, &parsed_files, head.as_deref())
         .await?;
+    // A file that vanished between the read and the write was not stored.
+    report.skipped += report.parsed.saturating_sub(stored);
+    report.parsed = stored;
     report.removed += removed;
     report.symbols = symbols;
     for path in to_retire {

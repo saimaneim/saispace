@@ -173,8 +173,7 @@ fn bytes_iter(bytes: &[u8]) -> String {
 
 /// The cookie in one comment line: PEP 263 `coding:` and Vim's
 /// `fileencoding=`. The earliest marker wins, as in Python.
-fn encoding_in_line(line: &[u8]) -> Option<String> {
-    let line = bytes_iter(&line[..line.len().min(1024)]);
+fn encoding_in_line(line: &str) -> Option<String> {
     let rest = line.trim_start().strip_prefix('#')?;
     let mut best: Option<(usize, String)> = None;
     for marker in ["coding:", "coding=", "fileencoding="] {
@@ -196,12 +195,14 @@ fn encoding_in_line(line: &[u8]) -> Option<String> {
 /// Python honors the cookie on line one, or on line two when line one is
 /// blank or a comment. Both lines are read whole, however long they are.
 fn python_encoding(bytes: &[u8]) -> Option<String> {
-    let mut lines = bytes.split(|&byte| byte == b'\n');
+    let head = bytes_iter(&bytes[..bytes.len().min(1024)]);
+    // CR, CRLF and LF all end a physical line.
+    let text = head.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = text.lines();
     let first = lines.next().unwrap_or_default();
     if let Some(encoding) = encoding_in_line(first) {
         return Some(encoding);
     }
-    let first = bytes_iter(&first[..first.len().min(1024)]);
     let first = first.trim();
     if !(first.is_empty() || first.starts_with('#')) {
         return None;
@@ -340,6 +341,18 @@ fn qualified_name(node: Node<'_>, source: &str, lang: Lang, name: &str) -> Strin
         .map_or_else(|| name.to_string(), |prefix| format!("{prefix}::{name}"))
 }
 
+/// `type T (struct { ... })` names the same type as `type T struct { ... }`.
+fn unwrap_parenthesized(node: Node<'_>) -> Node<'_> {
+    let mut node = node;
+    while node.kind() == "parenthesized_type" {
+        let Some(inner) = node.named_child(0) else {
+            break;
+        };
+        node = inner;
+    }
+    node
+}
+
 fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
     match (lang, node.kind()) {
         (Lang::Rust, "function_item" | "function_signature_item")
@@ -364,7 +377,7 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
         )
         | (Lang::TypeScript | Lang::Tsx, "abstract_method_signature") => Some("method"),
         (Lang::Go, "type_spec") => {
-            let ty = node.child_by_field_name("type")?;
+            let ty = unwrap_parenthesized(node.child_by_field_name("type")?);
             (ty.kind() == "struct_type").then_some("struct")
         }
         _ => None,
@@ -373,7 +386,7 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
 
 fn body_node(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
     if lang == Lang::Go && node.kind() == "type_spec" {
-        return node.child_by_field_name("type");
+        return node.child_by_field_name("type").map(unwrap_parenthesized);
     }
     node.child_by_field_name("body")
 }
@@ -400,6 +413,7 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
                 | "literal_value"
                 | "array"
                 | "array_expression"
+                | "array_pattern"
                 | "where_clause"
                 | "object"
                 | "list"
@@ -1062,6 +1076,32 @@ mod tools {
         assert_eq!(
             name("class A { [\"run\"]() {} }\n"),
             name("class A { [ \"run\" ]() {} }\n")
+        );
+    }
+
+    #[test]
+    fn a_parenthesized_go_type_is_the_same_struct() {
+        let body = |source: &str| {
+            parse_file("a.go", source, Lang::Go)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.qualified_name == "T")
+                .expect("struct")
+                .body_hash
+        };
+        assert_eq!(
+            body("package p\ntype T struct{ X int }\n"),
+            body("package p\ntype T (struct{ X int })\n")
+        );
+    }
+
+    #[test]
+    fn a_python_cookie_ignores_lone_cr_line_breaks() {
+        // Three physical lines: the cookie on the third does not apply.
+        let source = b"# first\r# second\r# coding: latin-1\nx = '\xc3\xa9'\n";
+        assert_eq!(
+            decode_source("a.py", source),
+            Some("# first\r# second\r# coding: latin-1\nx = '\u{e9}'\n".to_string())
         );
     }
 
