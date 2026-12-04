@@ -113,7 +113,7 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
                     row.commit = Some(commit);
                 }
             }
-            let file_anchors = runtime.block_on(db.memory_anchors(memory_id))?;
+            let file_anchors = runtime.block_on(db.memory_anchors_live(memory_id))?;
             if rows.is_empty() && file_anchors.is_empty() {
                 out!("no anchors for {}", short_id(memory_id));
             }
@@ -127,7 +127,7 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
                 runtime.block_on(db.get_memory(memory_id))?;
                 let rows = runtime.block_on(db.symbol_anchor_status(memory_id))?;
                 print_rows(&rows, false);
-                let file_anchors = runtime.block_on(db.memory_anchors(memory_id))?;
+                let file_anchors = runtime.block_on(db.memory_anchors_live(memory_id))?;
                 print_file_anchors(&file_anchors, memory_id);
             } else {
                 let rows = runtime.block_on(db.all_symbol_anchor_status())?;

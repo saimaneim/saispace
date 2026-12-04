@@ -423,8 +423,9 @@ struct SymbolCheck<'a> {
 
 type FileHashes = HashMap<(String, String), DiskFile>;
 
-/// Symbols parsed from a changed file, once per search.
-type SymbolParses = HashMap<(String, String), Option<Vec<(String, String, String, String)>>>;
+/// Symbols parsed from a changed file, once per search and file revision.
+type SymbolParses =
+    HashMap<(String, String, String), Option<Vec<(String, String, String, String)>>>;
 
 /// The verdict for one anchored symbol: the recorded hashes first, then the
 /// file on disk when the index no longer describes it.
@@ -473,12 +474,15 @@ fn symbol_state(
                 cached
             } else {
                 live_symbol_state(
-                    check.root,
-                    check.file,
-                    check.qualified_name,
-                    check.symbol_kind,
-                    check.kind,
-                    check.anchor_hash,
+                    &LiveRef {
+                        root: check.root,
+                        file: check.file,
+                        qualified_name: check.qualified_name,
+                        symbol_kind: check.symbol_kind,
+                        policy: check.kind,
+                        anchor_hash: check.anchor_hash,
+                        expected_hash: &hash,
+                    },
                     parses,
                 )
             }
@@ -489,18 +493,33 @@ fn symbol_state(
 /// The verdict for a symbol whose file changed after the last index: parse the
 /// file on disk and compare the symbol's own hashes, so a comment or a
 /// reformat elsewhere in the file does not stale it. Never writes the index.
-fn live_symbol_state(
-    root: &str,
-    file: &str,
-    qualified_name: &str,
-    symbol_kind: &str,
+struct LiveRef<'a> {
+    root: &'a str,
+    file: &'a str,
+    qualified_name: &'a str,
+    symbol_kind: &'a str,
     policy: AnchorKind,
-    anchor_hash: &str,
-    parses: &mut SymbolParses,
-) -> AnchorState {
+    anchor_hash: &'a str,
+    expected_hash: &'a str,
+}
+
+fn live_symbol_state(live: &LiveRef<'_>, parses: &mut SymbolParses) -> AnchorState {
+    let LiveRef {
+        root,
+        file,
+        qualified_name,
+        symbol_kind,
+        policy,
+        anchor_hash,
+        expected_hash,
+    } = live;
     let cached = parses
-        .entry((root.to_string(), file.to_string()))
-        .or_insert_with(|| parse_symbols(root, file));
+        .entry((
+            root.to_string(),
+            file.to_string(),
+            expected_hash.to_string(),
+        ))
+        .or_insert_with(|| parse_symbols(root, file, expected_hash));
     let Some(symbols) = cached else {
         return AnchorState::Stale;
     };
@@ -515,8 +534,8 @@ fn live_symbol_state(
     };
     let verdict = evaluate_staleness(
         &AnchorSnapshot {
-            kind: policy,
-            hash: anchor_hash.to_string(),
+            kind: *policy,
+            hash: (*anchor_hash).to_string(),
         },
         Some(&SymbolSnapshot {
             body_hash: symbol.2.clone(),
@@ -526,7 +545,7 @@ fn live_symbol_state(
             removed: false,
         }),
         &Policy {
-            anchor_kind: policy,
+            anchor_kind: *policy,
         },
     );
     match verdict {
@@ -538,11 +557,20 @@ fn live_symbol_state(
 
 /// Parses one anchored file from a single bounded read; `None` when it cannot
 /// be read, decoded or parsed.
-fn parse_symbols(root: &str, file: &str) -> Option<Vec<(String, String, String, String)>> {
+fn parse_symbols(
+    root: &str,
+    file: &str,
+    expected_hash: &str,
+) -> Option<Vec<(String, String, String, String)>> {
     let lang = Lang::from_path(Path::new(file))?;
     let AnchorFile::Bytes(bytes) = read_anchor_file(root, file) else {
         return None;
     };
+    // Hash and parse the same bytes: a file restored between the two verdicts
+    // must not mix revisions.
+    if blake3::hash(&bytes).to_hex().to_string() != expected_hash {
+        return None;
+    }
     let source = crate::anchor::decode_source(file, &bytes)?;
     let (symbols, broken) = crate::anchor::parse_file_checked(file, &source, lang).ok()?;
     if broken {
@@ -1034,6 +1062,49 @@ impl Db {
                     }
                 },
             )
+            .collect())
+    }
+
+    /// File anchors for one memory, evaluated against the working tree instead
+    /// of their stored verdict, so a read-only status never prints a stale
+    /// `fresh`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the anchors cannot be read.
+    pub async fn memory_anchors_live(&self, memory_id: Uuid) -> CoreResult<Vec<MemoryAnchor>> {
+        let anchors: Vec<Anchor> = sqlx::query_as(
+            "SELECT memory_id, repo_root, file_path, anchor_commit AS head, blob_sha,
+                    baseline_kind, origin
+             FROM memory_anchors WHERE memory_id = ?1 ORDER BY file_path",
+        )
+        .bind(memory_id)
+        .fetch_all(&self.pool)
+        .await?;
+        // One diff per commit, only for anchors with no blob to compare.
+        let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
+        for anchor in &anchors {
+            if anchor.blob_sha.is_none() {
+                changed
+                    .entry((anchor.repo_root.clone(), anchor.head.clone()))
+                    .or_insert_with(|| changed_paths(Path::new(&anchor.repo_root), &anchor.head));
+            }
+        }
+        let mut blobs = HashMap::new();
+        Ok(anchors
+            .into_iter()
+            .map(|anchor| {
+                let state = file_anchor_state(&anchor, &changed, &mut blobs);
+                MemoryAnchor {
+                    repo_root: anchor.repo_root,
+                    file_path: anchor.file_path,
+                    anchor_commit: anchor.head,
+                    blob_sha: anchor.blob_sha,
+                    baseline_kind: anchor.baseline_kind,
+                    origin: anchor.origin,
+                    state,
+                }
+            })
             .collect())
     }
 

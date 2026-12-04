@@ -412,3 +412,58 @@ fn anchor_add_replace_resolves_a_gone_file_from_the_current_directory() {
         stdout(&replaced)
     );
 }
+
+#[test]
+fn anchor_status_and_explain_evaluate_file_anchors_on_disk() {
+    let sb = Sandbox::new("file-live");
+    fs::write(sb.repo().join("notes.txt"), "original\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "notes",
+        "--content",
+        "about notes",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor",
+        "add",
+        &memory,
+        "--symbol",
+        "notes",
+        "--file",
+        "notes.txt",
+        "--kind",
+        "file",
+    ]));
+
+    let fresh = sb.sai(&["anchor", "status", &memory]);
+    assert_ok(&fresh);
+    assert!(
+        stdout(&fresh).contains("notes.txt | fresh"),
+        "{}",
+        stdout(&fresh)
+    );
+
+    fs::write(sb.repo().join("notes.txt"), "edited\n").expect("write");
+    let stale = sb.sai(&["anchor", "status", &memory]);
+    assert_ok(&stale);
+    assert!(
+        stdout(&stale).contains("notes.txt | stale"),
+        "status must read the file, not the stored state:\n{}",
+        stdout(&stale)
+    );
+    let explain = sb.sai(&["anchor", "explain", &memory]);
+    assert_ok(&explain);
+    assert!(
+        stdout(&explain).contains("notes.txt | stale"),
+        "{}",
+        stdout(&explain)
+    );
+}
