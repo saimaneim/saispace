@@ -14,8 +14,9 @@ and to catch a real body or signature change.
   return type, generics). A body-only change is fresh.
 - `file`: keeps the old v0.2.0 file-level behavior for legacy anchors.
 
-A parameter rename changes both hashes: the identifier appears in the
-signature and in the body. This is intentional under the current policy.
+Renaming a parameter changes both hashes only when the name also appears in
+the body; a rename in an unused parameter changes `signature_hash` alone, so a
+`body` anchor stays fresh. Use `--kind signature` for signature-only changes.
 
 `content_hash` is `blake3(signature_hash_hex || body_hash_hex)`.
 
