@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-18";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-19";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -362,19 +362,24 @@ fn normalize_python_quotes(tokens: &mut [Token]) {
     }
 }
 
-/// Tokens of a computed member name joined with a space: formatting is
-/// ignored, but `a + ++b` and `a++ + b` stay different names.
-/// Tokens joined with a space: formatting is ignored but `dyn A` and `dynA`
-/// stay different names.
+/// Tokens joined without padding around delimiters, so `Foo < T >` becomes
+/// `Foo<T>` while `dyn A` keeps its word boundary.
 fn token_name(node: Node<'_>, source: &str, lang: Lang) -> String {
     let mut tokens = Vec::new();
     collect_tokens(node, source, node.end_byte(), 0, &mut tokens, lang);
-    tokens
+    let mut name = String::new();
+    for token in tokens
         .into_iter()
         .filter(|token| !token.kind.starts_with("node_"))
-        .map(|token| token.text)
-        .collect::<Vec<_>>()
-        .join(" ")
+    {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        if name.chars().next_back().is_some_and(word) && token.text.chars().next().is_some_and(word)
+        {
+            name.push(' ');
+        }
+        name.push_str(&token.text);
+    }
+    name
 }
 
 fn computed_name(node: Node<'_>, source: &str, lang: Lang) -> String {
@@ -728,6 +733,9 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
             "statement_list"
                 | "field_declaration_list"
                 | "var_spec_list"
+                | "const_declaration"
+                | "var_declaration"
+                | "type_declaration"
                 | "interface_type"
                 | "class_body"
                 | "module"
@@ -893,26 +901,13 @@ fn collect_deep(
     }
 }
 
-/// Rust macro punctuation carries its spacing: a procedural macro sees `++`
-/// (joint) differently from `+ +` (alone). Ordinary Rust spacing stays free.
-fn is_joint_macro_punct(node: Node<'_>, end: usize, lang: Lang) -> bool {
-    lang == Lang::Rust
-        && is_macro_punct(node)
-        && node
-            .parent()
-            .is_some_and(|parent| parent.kind() == "token_tree")
-        && node.next_sibling().is_some_and(|next| {
-            next.start_byte() == end && !next.is_named() && is_macro_punct(next)
-        })
-}
-
-/// Delimiters form groups, not punctuation; everything else that is one ASCII
-/// symbol can carry `Punct::spacing`.
+/// One token of Rust punctuation (`+`, `+=`) can carry joint spacing.
 fn is_macro_punct(node: Node<'_>) -> bool {
     let kind = node.kind();
-    kind.len() == 1
-        && !kind.starts_with(|c: char| c.is_alphanumeric() || c == '_')
-        && !matches!(kind, "(" | ")" | "[" | "]" | "{" | "}")
+    !kind.is_empty()
+        && kind.chars().all(|c| {
+            !c.is_alphanumeric() && c != '_' && !matches!(c, '(' | ')' | '[' | ']' | '{' | '}')
+        })
 }
 
 fn collect_tokens(
@@ -1007,9 +1002,6 @@ fn collect_tokens(
         let range = node.byte_range();
         if range.start < end_byte {
             let visible_end = range.end.min(end_byte);
-            if is_joint_macro_punct(node, range.end, lang) {
-                out.push(Token::new("punct_joint", node.kind()));
-            }
             out.push(Token::new(
                 format!("{}@{depth}", node.kind()),
                 source[range.start..visible_end].to_string(),
@@ -1017,34 +1009,63 @@ fn collect_tokens(
         }
         return;
     }
+    collect_children(node, source, end_byte, depth, out, lang);
+}
+
+/// Walks one node's children, keeping block structure and macro punctuation.
+fn collect_children(
+    node: Node<'_>,
+    source: &str,
+    end_byte: usize,
+    depth: usize,
+    out: &mut Vec<Token>,
+    lang: Lang,
+) {
     let mut cursor = node.walk();
-    if cursor.goto_first_child() {
-        // Named non-leaf nodes carry block structure that Python indentation
-        // changes without touching any leaf: two statements of sibling suites
-        // can swap and keep the same leaves. Enter/exit markers keep it.
-        let structural = node.is_named() && !node.kind().contains("comment");
-        if structural {
-            out.push(Token::new("node_start", node.kind()));
+    if !cursor.goto_first_child() {
+        return;
+    }
+    // Named non-leaf nodes carry block structure that Python indentation
+    // changes without touching any leaf: two statements of sibling suites can
+    // swap and keep the same leaves. Enter/exit markers keep it.
+    let structural = node.is_named() && !node.kind().contains("comment");
+    if structural {
+        out.push(Token::new("node_start", node.kind()));
+    }
+    if node.kind() == "raw_string_literal"
+        && let Some(quote) = text(node, source).find('"')
+    {
+        // The `r`, `br` or `r#` prefix is a hidden grammar token, so it never
+        // reaches a leaf: changing `r"x"` to `br"x"` is semantic.
+        let prefix = &text(node, source)[..quote];
+        if !prefix.is_empty() {
+            out.push(Token::new("raw_string_prefix", prefix));
         }
-        if node.kind() == "raw_string_literal"
-            && let Some(quote) = text(node, source).find('"')
+    }
+    let mut children = Vec::new();
+    loop {
+        children.push(cursor.node());
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+    for (index, child) in children.iter().enumerate() {
+        // Rust macro punctuation carries its spacing: `++` (joint) differs from
+        // `+ +` (alone) for a procedural macro. Compare neighbouring children
+        // once instead of rescanning siblings per token.
+        if lang == Lang::Rust
+            && node.kind() == "token_tree"
+            && is_macro_punct(*child)
+            && children
+                .get(index + 1)
+                .is_some_and(|next| next.start_byte() == child.end_byte() && is_macro_punct(*next))
         {
-            // The `r`, `br` or `r#` prefix is a hidden grammar token, so it
-            // never reaches a leaf: changing `r"x"` to `br"x"` is semantic.
-            let prefix = &text(node, source)[..quote];
-            if !prefix.is_empty() {
-                out.push(Token::new("raw_string_prefix", prefix));
-            }
+            out.push(Token::new("punct_joint", child.kind()));
         }
-        loop {
-            collect_tokens(cursor.node(), source, end_byte, depth + 1, out, lang);
-            if !cursor.goto_next_sibling() {
-                break;
-            }
-        }
-        if structural {
-            out.push(Token::new("node_end", node.kind()));
-        }
+        collect_tokens(*child, source, end_byte, depth + 1, out, lang);
+    }
+    if structural {
+        out.push(Token::new("node_end", node.kind()));
     }
 }
 
@@ -1583,6 +1604,21 @@ mod tools {
     }
 
     #[test]
+    fn rust_generic_method_names_are_canonical() {
+        let name = |source: &str| {
+            let symbols = parse_file("a.rs", source, Lang::Rust).unwrap();
+            symbols
+                .iter()
+                .find(|symbol| symbol.qualified_name.contains("::"))
+                .expect("method")
+                .qualified_name
+                .clone()
+        };
+        assert_eq!(name("impl<T> Foo<T> { fn run(&self) {} }"), "Foo<T>::run");
+        assert_eq!(name("impl dyn A { fn go(&self) {} }"), "dyn A::go");
+    }
+
+    #[test]
     fn computed_method_names_ignore_formatting() {
         let name = |source| {
             parse_file("a.js", source, Lang::JavaScript)
@@ -1790,6 +1826,11 @@ mod tools {
             body("fn f() { joint!(+ +); }"),
             "joint punctuation is visible to the macro"
         );
+        assert_ne!(
+            body("fn f() { probe!(+=+); }"),
+            body("fn f() { probe!(+= +); }"),
+            "a compound token keeps its spacing boundary"
+        );
         assert_eq!(
             body("fn f() { joint!(++); }"),
             body("fn f() { joint!( ++ ); }"),
@@ -1804,6 +1845,37 @@ mod tools {
         assert!(broken);
         let (_, clean) = parse_file_checked("a.rs", "fn ok() {}\n", Lang::Rust).unwrap();
         assert!(!clean);
+    }
+
+    #[test]
+    fn tuple_trailing_commas_are_optional_once_a_tuple_exists() {
+        let body = |source: &str, lang| parse_file("a", source, lang).unwrap()[0].body_hash.clone();
+        assert_eq!(
+            body("fn f() { let t = (1, 2); }", Lang::Rust),
+            body("fn f() { let t = (1, 2,); }", Lang::Rust),
+            "a multi-element tuple may drop its final comma"
+        );
+        assert_ne!(
+            body("fn f() { let t = (1); }", Lang::Rust),
+            body("fn f() { let t = (1,); }", Lang::Rust),
+            "one element needs its comma to stay a tuple"
+        );
+        assert_eq!(
+            body("def f():\n    return (1, 2)\n", Lang::Python),
+            body("def f():\n    return (1, 2,)\n", Lang::Python)
+        );
+        assert_eq!(
+            body("fn f() { match x { (a, b,) => {} } }", Lang::Rust),
+            body("fn f() { match x { (a, b) => {} } }", Lang::Rust)
+        );
+        assert_eq!(
+            body("fn f() { if let Foo(a, b,) = x {} }", Lang::Rust),
+            body("fn f() { if let Foo(a, b) = x {} }", Lang::Rust)
+        );
+        assert_ne!(
+            body("def f():\n    return (1)\n", Lang::Python),
+            body("def f():\n    return (1,)\n", Lang::Python)
+        );
     }
 
     #[test]
@@ -1833,32 +1905,6 @@ mod tools {
             body("def f():\n    return [1]\n", Lang::Python),
             body("def f():\n    return [1, # note\n        ]\n", Lang::Python),
             "a Python comment is trivia, not an element"
-        );
-        assert_eq!(
-            body("fn f() { let t = (1, 2); }", Lang::Rust),
-            body("fn f() { let t = (1, 2,); }", Lang::Rust),
-            "a multi-element tuple may drop its final comma"
-        );
-        assert_ne!(
-            body("fn f() { let t = (1); }", Lang::Rust),
-            body("fn f() { let t = (1,); }", Lang::Rust),
-            "one element needs its comma to stay a tuple"
-        );
-        assert_eq!(
-            body("def f():\n    return (1, 2)\n", Lang::Python),
-            body("def f():\n    return (1, 2,)\n", Lang::Python)
-        );
-        assert_eq!(
-            body("fn f() { match x { (a, b,) => {} } }", Lang::Rust),
-            body("fn f() { match x { (a, b) => {} } }", Lang::Rust)
-        );
-        assert_eq!(
-            body("fn f() { if let Foo(a, b,) = x {} }", Lang::Rust),
-            body("fn f() { if let Foo(a, b) = x {} }", Lang::Rust)
-        );
-        assert_ne!(
-            body("def f():\n    return (1)\n", Lang::Python),
-            body("def f():\n    return (1,)\n", Lang::Python)
         );
         assert_eq!(
             body(
@@ -1897,6 +1943,14 @@ mod tools {
                 "package p\ntype T struct {\n\tX int\n\tY int\n}\n",
                 Lang::Go
             )
+        );
+        assert_eq!(
+            body("package p\nfunc f() { const (x = 1; y = 2;) }\n", Lang::Go),
+            body(
+                "package p\nfunc f() {\n\tconst (\n\t\tx = 1\n\t\ty = 2\n\t)\n}\n",
+                Lang::Go
+            ),
+            "grouped constants use separators only for formatting"
         );
         assert_ne!(
             body("package p\nfunc f() { g() }\n", Lang::Go),

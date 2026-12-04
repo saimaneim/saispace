@@ -251,3 +251,21 @@ async fn backfill_ignores_a_filename_mention_and_accepts_a_dotted_qualified_name
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
     assert_eq!(status(&db, dotted).await[0].qualified_name, "A::run");
 }
+
+#[tokio::test]
+async fn backfill_matches_a_generic_impl_by_its_plain_type() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "impl<T> Foo<T> { fn run(&self) {} }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "runner", "Foo::run starts the job.").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    let moved = db.backfill_file_anchors().await.expect("backfill");
+    assert_eq!(moved, 1);
+    assert_eq!(
+        support::status(&db, id).await[0].qualified_name,
+        "Foo<T>::run"
+    );
+}

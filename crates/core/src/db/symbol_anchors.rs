@@ -315,34 +315,64 @@ async fn index_matches(
 fn backfill_match(text: &str, symbols: &[(i64, String, String)]) -> Option<(i64, String)> {
     let mut rest = text.to_string();
     for (_, qualified, _) in symbols {
-        for range in qualified_mentions(text, qualified) {
-            let blank = " ".repeat(range.len());
-            rest.replace_range(range, &blank);
-        }
-        if qualified.contains("::") {
-            // Python and JS spell the same path with a dot.
-            for range in exact_mentions(text, &qualified.replace("::", ".")) {
+        for name in backfill_aliases(qualified) {
+            for range in qualified_mentions(text, &name) {
                 let blank = " ".repeat(range.len());
                 rest.replace_range(range, &blank);
+            }
+            if name.contains("::") {
+                // Python and JS spell the same path with a dot.
+                for range in exact_mentions(text, &name.replace("::", ".")) {
+                    let blank = " ".repeat(range.len());
+                    rest.replace_range(range, &blank);
+                }
             }
         }
     }
     let matches: Vec<&(i64, String, String)> = symbols
         .iter()
         .filter(|(_, qualified, _)| {
-            !qualified_mentions(text, qualified).is_empty()
-                || (qualified.contains("::")
-                    && !exact_mentions(text, &qualified.replace("::", ".")).is_empty())
-                || qualified
-                    .rsplit("::")
-                    .next()
-                    .is_some_and(|name| mentions_identifier(&rest, name))
+            let aliases = backfill_aliases(qualified);
+            aliases.iter().any(|name| {
+                !qualified_mentions(text, name).is_empty()
+                    || (name.contains("::")
+                        && !exact_mentions(text, &name.replace("::", ".")).is_empty())
+            }) || qualified
+                .rsplit("::")
+                .next()
+                .is_some_and(|name| mentions_identifier(&rest, name))
         })
         .collect();
     match matches.as_slice() {
         [(symbol_id, _, body_hash)] => Some((*symbol_id, body_hash.clone())),
         _ => None,
     }
+}
+
+/// `Foo<T>::run` is mentioned in prose as `Foo::run`; a leading
+/// `<X as Trait>` stays because it names the impl.
+fn backfill_aliases(qualified: &str) -> Vec<String> {
+    let mut names = vec![qualified.to_string()];
+    let Some((prefix, suffix)) = qualified.rsplit_once("::") else {
+        return names;
+    };
+    if prefix.starts_with('<') || !prefix.contains('<') {
+        return names;
+    }
+    let mut plain = String::new();
+    let mut depth = 0usize;
+    for character in prefix.chars() {
+        match character {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            _ if depth == 0 => plain.push(character),
+            _ => {}
+        }
+    }
+    if depth == 0 && !plain.is_empty() {
+        names.push(format!("{plain}::{suffix}"));
+    }
+    names
 }
 
 /// Whether the span sits inside a longer identifier or a `Type::name` path.
@@ -1249,6 +1279,7 @@ impl Db {
         };
         let live = parsed
             .iter()
+            .rev()
             .find(|(qualified, kind, _, _)| qualified == &row.qualified_name && kind == &row.kind);
         let (body_hash, signature_hash, removed) = live.map_or_else(
             || (String::new(), String::new(), true),
@@ -1587,8 +1618,15 @@ impl Db {
                     break;
                 }
                 match self.anchor_row(row.anchor_id).await? {
-                    Some(next) => {
+                    Some(mut next) => {
                         cache.forget(&next.repo_root, &next.file_path);
+                        if next.anchor_parser_version != crate::anchor::PARSER_VERSION
+                            && let Some(hash) = self.rebaseline_hash(&next).await?
+                        {
+                            next.anchor_hash = hash;
+                            next.anchor_parser_version = crate::anchor::PARSER_VERSION.to_string();
+                            cache.forget(&next.repo_root, &next.file_path);
+                        }
                         row = next;
                         status = Self::checked_status(&row, &mut cache);
                     }
