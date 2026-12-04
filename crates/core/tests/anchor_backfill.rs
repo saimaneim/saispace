@@ -1,6 +1,23 @@
 mod support;
 
+use saispace_core::Db;
 use support::{Repo, db, index, memory, status};
+
+async fn legacy_anchor(db: &Db, id: uuid::Uuid, repo: &Repo, file: &str) {
+    let mut command = std::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo.path())
+        .args(["rev-parse", "HEAD"]);
+    for var in saispace_core::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    let out = command.output().expect("git");
+    let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    db.set_memory_anchors(id, repo.path(), &[file.to_string()], &head)
+        .await
+        .expect("legacy anchor");
+}
 
 #[tokio::test]
 async fn backfill_keeps_file_anchor_when_symbol_moved() {
@@ -45,9 +62,7 @@ async fn backfill_prefers_the_qualified_name() {
     let db = db().await;
     index(&db, &repo, true).await;
     let id = memory(&db, "runner", "Alpha::run starts the job").await;
-    db.add_file_anchor(id, repo.path(), "src/lib.rs")
-        .await
-        .expect("anchor");
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
     assert_eq!(status(&db, id).await[0].qualified_name, "Alpha::run");
@@ -64,9 +79,7 @@ async fn backfill_skips_a_memory_that_names_two_symbols() {
     let db = db().await;
     index(&db, &repo, true).await;
     let id = memory(&db, "runner", "Alpha::run and stop").await;
-    db.add_file_anchor(id, repo.path(), "src/lib.rs")
-        .await
-        .expect("anchor");
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
 }
@@ -80,16 +93,12 @@ async fn backfill_seeds_a_body_anchor_only_when_the_file_is_unchanged() {
     index(&db, &repo, true).await;
 
     let unchanged = memory(&db, "stable", "stable returns one.").await;
-    db.add_file_anchor(unchanged, repo.path(), "src/lib.rs")
-        .await
-        .expect("anchor");
+    legacy_anchor(&db, unchanged, &repo, "src/lib.rs").await;
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
 
     repo.write("src/lib.rs", "pub fn stable() -> u8 { 2 }\n");
     let changed = memory(&db, "changed", "stable returns two.").await;
-    db.add_file_anchor(changed, repo.path(), "src/lib.rs")
-        .await
-        .expect("anchor");
+    legacy_anchor(&db, changed, &repo, "src/lib.rs").await;
     repo.write("src/lib.rs", "pub fn stable() -> u8 { 3 }\n");
     index(&db, &repo, false).await;
 
@@ -122,16 +131,18 @@ async fn backfill_skips_an_index_that_does_not_match_the_file() {
     let db = db().await;
     index(&db, &repo, true).await;
 
-    repo.write("src/lib.rs", "pub fn stable() -> u8 { 2 }\n");
-    let id = memory(&db, "stable", "stable returns two.").await;
-    db.add_file_anchor(id, repo.path(), "src/lib.rs")
-        .await
-        .expect("anchor");
+    let id = memory(&db, "stable", "stable returns one.").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
 
+    // A digest that does not describe the file must not be promoted.
+    sqlx::query("UPDATE symbol_parse_meta SET blob_sha = 'not-the-file'")
+        .execute(db.pool())
+        .await
+        .expect("corrupt meta");
     assert_eq!(
         db.backfill_file_anchors().await.expect("backfill"),
         0,
-        "the index still holds body one"
+        "the index does not describe the file"
     );
 
     index(&db, &repo, false).await;
@@ -146,9 +157,7 @@ async fn backfill_reports_only_new_anchors() {
     let db = db().await;
     index(&db, &repo, true).await;
     let id = memory(&db, "stable", "stable returns one.").await;
-    db.add_file_anchor(id, repo.path(), "src/lib.rs")
-        .await
-        .expect("anchor");
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
     assert_eq!(
@@ -167,9 +176,7 @@ async fn backfill_ignores_another_symbols_qualified_name() {
     index(&db, &repo, true).await;
     for text in ["Beta::run starts it", "Alpha::run::inner starts it"] {
         let id = memory(&db, "runner", text).await;
-        db.add_file_anchor(id, repo.path(), "src/lib.rs")
-            .await
-            .expect("anchor");
+        legacy_anchor(&db, id, &repo, "src/lib.rs").await;
         assert_eq!(
             db.backfill_file_anchors().await.expect("backfill"),
             0,
@@ -186,9 +193,7 @@ async fn backfill_does_not_match_inside_a_dollar_identifier() {
     let db = db().await;
     index(&db, &repo, true).await;
     let id = memory(&db, "cart", "reuse $foo for the cart").await;
-    db.add_file_anchor(id, repo.path(), "src/a.js")
-        .await
-        .expect("anchor");
+    legacy_anchor(&db, id, &repo, "src/a.js").await;
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
 }
@@ -201,9 +206,7 @@ async fn backfill_accepts_a_prose_colon_after_the_name() {
     let db = db().await;
     index(&db, &repo, true).await;
     let id = memory(&db, "Return value", "stable: returns one").await;
-    db.add_file_anchor(id, repo.path(), "src/lib.rs")
-        .await
-        .expect("anchor");
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
 }
@@ -216,9 +219,7 @@ async fn backfill_ignores_a_name_inside_a_unicode_identifier() {
     let db = db().await;
     index(&db, &repo, true).await;
     let id = memory(&db, "Return value", "foo\u{203f}bar is unrelated").await;
-    db.add_file_anchor(id, repo.path(), "src/lib.rs")
-        .await
-        .expect("anchor");
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
 }
@@ -235,9 +236,7 @@ async fn backfill_ignores_a_filename_mention_and_accepts_a_dotted_qualified_name
     index(&db, &repo, true).await;
 
     let path_only = memory(&db, "See src/run.py", "See src/run.py for details").await;
-    db.add_file_anchor(path_only, repo.path(), "src/run.py")
-        .await
-        .expect("anchor");
+    legacy_anchor(&db, path_only, &repo, "src/run.py").await;
     assert_eq!(
         db.backfill_file_anchors().await.expect("backfill"),
         0,
@@ -245,9 +244,7 @@ async fn backfill_ignores_a_filename_mention_and_accepts_a_dotted_qualified_name
     );
 
     let dotted = memory(&db, "Call A.run", "Call A.run() at startup").await;
-    db.add_file_anchor(dotted, repo.path(), "src/run.py")
-        .await
-        .expect("anchor");
+    legacy_anchor(&db, dotted, &repo, "src/run.py").await;
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
     assert_eq!(status(&db, dotted).await[0].qualified_name, "A::run");
 }

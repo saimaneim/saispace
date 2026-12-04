@@ -16,7 +16,16 @@ fn identifier_continue(c: char) -> bool {
 }
 use uuid::Uuid;
 
-type LegacyAnchorRow = (Uuid, String, String, String, Option<String>, String, String);
+type LegacyAnchorRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolRow {
@@ -1287,13 +1296,19 @@ impl Db {
     pub async fn backfill_file_anchors(&self) -> CoreResult<usize> {
         let rows: Vec<LegacyAnchorRow> = sqlx::query_as(
             "SELECT a.memory_id, a.repo_root, a.file_path, a.anchor_commit, a.blob_sha,
-                        m.title, m.content
+                        a.baseline_kind, m.title, m.content
                  FROM memory_anchors a JOIN memories m ON m.id = a.memory_id",
         )
         .fetch_all(self.pool())
         .await?;
         let mut moved = 0;
-        for (memory_id, repo_root, file_path, anchor_commit, blob_sha, title, content) in rows {
+        for (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline, title, content) in
+            rows
+        {
+            if baseline == "worktree" {
+                // An explicit working-tree attachment is not a legacy row.
+                continue;
+            }
             let AnchorFile::Bytes(bytes) = read_anchor_file(&repo_root, &file_path) else {
                 continue;
             };

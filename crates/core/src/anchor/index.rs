@@ -255,9 +255,16 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     report.removed += removed;
     report.symbols = symbols;
     for path in to_retire {
-        // A file restored after the walk stays live; a later index parses it.
+        // A file restored after the walk stays live, but an ignored one still
+        // retires: walk again and use the same eligibility rules.
         if root.join(&path).is_file() && Lang::from_path(Path::new(&path)).is_some() {
-            continue;
+            let restored = WalkBuilder::new(root)
+                .build()
+                .filter_map(Result::ok)
+                .any(|entry| entry.path() == root.join(&path));
+            if restored {
+                continue;
+            }
         }
         let expected = meta.get(&path).map(|(blob, _)| blob.clone());
         report.removed += db

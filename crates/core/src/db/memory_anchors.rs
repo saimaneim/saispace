@@ -61,6 +61,7 @@ struct Anchor {
     head: String,
     blob_sha: Option<String>,
     baseline_kind: String,
+    origin: String,
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Option<String> {
@@ -208,6 +209,15 @@ pub(crate) enum AnchorFile {
     Missing,
     Unreadable,
     Bytes(Vec<u8>),
+}
+
+impl AnchorFile {
+    fn bytes(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Missing | Self::Unreadable => None,
+        }
+    }
 }
 
 pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
@@ -544,6 +554,11 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
         let check = match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
             AnchorFile::Missing => AnchorCheck::Missing,
             AnchorFile::Unreadable => {
+                // A worktree baseline needs the bytes; never swap it for HEAD.
+                if anchor.baseline_kind == "worktree" {
+                    checks.push((anchor, AnchorCheck::Inconclusive));
+                    continue;
+                }
                 // A large tracked file is still refreshable from Git without
                 // reading it; an unknown or missing checkout is not.
                 let root = Path::new(&anchor.repo_root);
@@ -586,10 +601,16 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                 } else {
                     "commit"
                 };
-                let blob = if baseline == "worktree" {
-                    raw
+                let (blob, baseline) = if baseline == "worktree" {
+                    (raw, "worktree")
+                } else if let Some(committed) = committed {
+                    (Some(committed), "commit")
+                } else if raw.is_some() {
+                    // A commit-backed anchor that lost its blob must not keep
+                    // claiming a commit baseline for raw bytes.
+                    (raw, "worktree")
                 } else {
-                    committed.or(raw)
+                    (None, "commit")
                 };
                 AnchorCheck::Refresh {
                     commit,
@@ -660,7 +681,8 @@ async fn only_suppressed(
     .into_iter()
     .collect();
     Ok(refreshed.iter().all(|(anchor, _, _, _)| {
-        symbol_files.contains(&(anchor.repo_root.clone(), anchor.file_path.clone()))
+        anchor.origin == "backfill"
+            && symbol_files.contains(&(anchor.repo_root.clone(), anchor.file_path.clone()))
     }))
 }
 
@@ -690,13 +712,10 @@ impl Db {
             let committed = git(repo_root, &["rev-parse", &format!("{commit}:{file}")])
                 .map(|sha| sha.trim().to_string())
                 .filter(|sha| !sha.is_empty());
-            let worktree = std::fs::metadata(repo_root.join(file))
-                .ok()
-                .filter(|meta| meta.is_file() && meta.len() <= MAX_ANCHOR_FILE_BYTES)
-                .and_then(|_| {
-                    git(repo_root, &["hash-object", "--", file]).map(|sha| sha.trim().to_string())
-                })
-                .filter(|sha| !sha.is_empty());
+            let root_text = repo_root.to_string_lossy().to_string();
+            let worktree = read_anchor_file(&root_text, file)
+                .bytes()
+                .and_then(|bytes| git_blob_hash(repo_root, &bytes));
             let (blob, baseline) = match (&committed, &worktree) {
                 (Some(blob), _) => (Some(blob.clone()), "commit"),
                 (None, Some(blob)) => (Some(blob.clone()), "worktree"),
@@ -875,7 +894,7 @@ impl Db {
         let mut tx = self.pool.begin().await?;
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT memory_id, repo_root, file_path, anchor_commit AS head, blob_sha,
-                    baseline_kind
+                    baseline_kind, origin
              FROM memory_anchors WHERE memory_id IN (",
         );
         let mut separated = query.separated(", ");
@@ -913,11 +932,13 @@ impl Db {
         for anchor in rows {
             // The symbol verdict is the finer one for its own file: a comment
             // elsewhere in it must not make the memory stale.
-            if symbol_files.contains(&(
-                anchor.memory_id,
-                anchor.repo_root.clone(),
-                anchor.file_path.clone(),
-            )) {
+            if anchor.origin == "backfill"
+                && symbol_files.contains(&(
+                    anchor.memory_id,
+                    anchor.repo_root.clone(),
+                    anchor.file_path.clone(),
+                ))
+            {
                 continue;
             }
             let state = file_anchor_state(&anchor, &changed, &mut blobs);
@@ -1086,6 +1107,7 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         let deleted = delete_refreshed_rows(&mut tx, memory_id, &checks).await?;
+        let mut inserted = 0usize;
         for (anchor, commit, blob, baseline) in &refreshed {
             if !deleted.contains(&(anchor.repo_root.clone(), anchor.file_path.clone())) {
                 continue;
@@ -1106,6 +1128,7 @@ impl Db {
             .bind(now)
             .execute(&mut *tx)
             .await?;
+            inserted += 1;
         }
         if live_symbols > 0 {
             let roots: BTreeSet<String> = sqlx::query_scalar(
@@ -1129,7 +1152,7 @@ impl Db {
             }
         }
         tx.commit().await?;
-        Ok(refreshed.len())
+        Ok(inserted)
     }
 
     /// Refreshes only repositories this refresh actually reached: an

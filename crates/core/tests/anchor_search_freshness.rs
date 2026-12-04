@@ -106,7 +106,7 @@ async fn an_anchor_with_an_unknown_root_is_never_fresh() {
 }
 
 #[tokio::test]
-async fn a_comment_does_not_make_a_symbol_stale_through_its_own_file_anchor() {
+async fn an_explicit_file_anchor_still_tracks_the_file() {
     let repo = Repo::new();
     repo.write("src/a.rs", "pub fn a() -> u8 { 1 }\n");
     repo.commit("first");
@@ -124,7 +124,11 @@ async fn a_comment_does_not_make_a_symbol_stale_through_its_own_file_anchor() {
     index(&db, &repo, false).await;
 
     let states = db.anchor_states(&[id]).await.expect("states");
-    assert_eq!(states.get(&id), Some(&AnchorState::Fresh));
+    assert_eq!(
+        states.get(&id),
+        Some(&AnchorState::Stale),
+        "an explicit file anchor still follows its file"
+    );
 }
 
 #[tokio::test]
