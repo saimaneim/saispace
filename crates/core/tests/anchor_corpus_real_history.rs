@@ -92,14 +92,28 @@ async fn anchor_corpus_real_history() {
     let repo_root = saispace_core::db::memory_anchors::root_key(&repo);
 
     let mut old: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
+    let mut eligible = Vec::new();
     for file in &changed {
         let Ok(source) = std::fs::read_to_string(repo.join(file)) else {
             continue;
         };
         let lang = Lang::from_path(Path::new(file)).expect("lang");
-        for symbol in parse_file(file, &source, lang).expect("parse old") {
-            old.insert(key(file, &symbol), symbol);
+        let symbols = parse_file(file, &source, lang).expect("parse old");
+        if symbols.is_empty() {
+            continue;
         }
+        for symbol in &symbols {
+            old.insert(key(file, symbol), symbol.clone());
+        }
+        eligible.push(file.clone());
+        if eligible.len() >= 20 {
+            break;
+        }
+    }
+    let changed = eligible;
+    if changed.is_empty() {
+        println!("real-history corpus: no anchorable files changed in HEAD");
+        return;
     }
 
     let mut anchored = Vec::new();

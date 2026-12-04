@@ -277,7 +277,7 @@ async fn a_reanchor_keeps_each_file_in_its_own_repository() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_symlink_anchor_is_refreshed_as_a_worktree_baseline() {
+async fn a_legacy_symlink_anchor_refreshes_to_link_identity() {
     let repo = tempfile::tempdir().expect("tempdir");
     init_repo(repo.path());
     std::os::unix::fs::symlink("app.rs", repo.path().join("link.rs")).expect("symlink");
@@ -315,9 +315,16 @@ async fn a_symlink_anchor_is_refreshed_as_a_worktree_baseline() {
     .await
     .expect("legacy anchor");
 
+    let states = db.anchor_states(&[memory.id]).await.expect("states");
+    assert_eq!(
+        states.get(&memory.id),
+        Some(&AnchorState::Fresh),
+        "an unchanged legacy link is still fresh"
+    );
+
     db.reanchor_memory(memory.id).await.expect("reanchor");
     let anchors = db.memory_anchors(memory.id).await.expect("anchors");
-    assert_eq!(anchors[0].baseline_kind, "worktree");
+    assert_eq!(anchors[0].baseline_kind, "symlink");
     let states = db.anchor_states(&[memory.id]).await.expect("states");
     assert_eq!(states.get(&memory.id), Some(&AnchorState::Fresh));
 }

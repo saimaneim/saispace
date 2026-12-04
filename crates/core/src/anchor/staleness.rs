@@ -139,13 +139,6 @@ pub fn evaluate_staleness(
     }
 }
 
-/// Phase 2 will resolve callers through tree-sitter queries.
-#[must_use]
-pub fn transitive_impact(_symbol_id: i64) -> Vec<i64> {
-    // TODO(fase-2): callers via tree-sitter query
-    Vec::new()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

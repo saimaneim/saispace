@@ -277,16 +277,26 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     report.removed += removed;
     report.symbols = symbols;
     for path in to_retire {
-        // A file restored after the walk stays live, but an ignored one still
-        // retires: walk again and use the same eligibility rules.
-        if root.join(&path).is_file() && Lang::from_path(Path::new(&path)).is_some() {
-            let restored = WalkBuilder::new(root)
-                .build()
-                .filter_map(Result::ok)
-                .any(|entry| entry.path() == root.join(&path));
-            if restored {
-                continue;
+        let target = root.join(&path);
+        match std::fs::metadata(&target) {
+            // Only confirmed absence may retire; an unreadable parent keeps
+            // the old index rather than guessing.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => continue,
+            Ok(metadata) if metadata.is_file() => {
+                // A file restored after the walk stays live, but an ignored
+                // one still retires: walk again with the same rules.
+                if Lang::from_path(Path::new(&path)).is_some() {
+                    let restored = WalkBuilder::new(root)
+                        .build()
+                        .filter_map(Result::ok)
+                        .any(|entry| entry.path() == target);
+                    if restored {
+                        continue;
+                    }
+                }
             }
+            Ok(_) => {}
         }
         let expected = meta.get(&path).map(|(blob, _)| blob.clone());
         report.removed += db

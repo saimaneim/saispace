@@ -88,12 +88,6 @@ The original `memory_anchors` table stays as the legacy file-level model. New
 old file anchor to a body anchor when exactly one symbol name appears in the
 memory text.
 
-## Phase 2 hook
-
-`transitive_impact(symbol_id)` exists and returns an empty vector. Its
-`TODO(fase-2): callers via tree-sitter query` is the only planned change for
-caller impact; no refactor is needed.
-
 ## Evaluation
 
 The 20-commit corpus in `crates/core/tests/anchor_corpus.rs` is **synthetic**:

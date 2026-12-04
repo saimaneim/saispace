@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-22";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-23";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -598,14 +598,9 @@ fn body_node(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
     node.child_by_field_name("body")
 }
 
-fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool {
-    if node.kind() != "," {
-        return false;
-    }
-    let Some(parent) = node.parent() else {
-        return false;
-    };
-    let in_list = matches!(
+/// Parents whose trailing comma only separates members.
+fn optional_comma_parent(parent: Node<'_>) -> bool {
+    matches!(
         parent.kind(),
         "field_declaration_list"
             | "ordered_field_declaration_list"
@@ -637,9 +632,24 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
             | "tuple_struct_pattern"
             | "tuple_type"
             | "subscript"
-    );
+            | "object_type"
+    )
+}
+
+fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool {
+    if node.kind() != "," {
+        return false;
+    }
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let in_list = optional_comma_parent(parent);
     if !in_list {
         return false;
+    }
+    if parent.kind() == "object_type" {
+        // Commas and semicolons are interchangeable member separators.
+        return true;
     }
     // A `where_clause` or `match_arm` ends with its optional comma.
     if matches!(parent.kind(), "where_clause" | "match_arm") {
@@ -874,14 +884,7 @@ fn collect_deep(
             continue;
         }
         if current.kind() == "format_specifier" {
-            let range = current.byte_range();
-            let visible_end = range.end.min(end_byte);
-            if range.start < visible_end {
-                out.push(Token::new(
-                    format!("{}@{level}", current.kind()),
-                    source[range.start..visible_end].to_string(),
-                ));
-            }
+            collect_format_specifier(current, source, end_byte, level, out, lang);
             continue;
         }
         if current.kind() == "string_content" {
@@ -909,6 +912,11 @@ fn collect_deep(
         let structural = current.is_named();
         if structural {
             out.push(Token::new("node_start", current.kind()));
+            if current.kind() == "raw_string_literal"
+                && let Some(prefix) = raw_string_prefix(current, source)
+            {
+                out.push(Token::new("raw_string_prefix", prefix));
+            }
             stack.push((current, true, level));
         }
         let mut cursor = current.walk();
@@ -934,6 +942,16 @@ fn jsx_expression_is_empty(node: Node<'_>) -> bool {
     !node
         .named_children(&mut cursor)
         .any(|child| !child.kind().contains("comment"))
+}
+
+/// The type marker of a Rust raw string, without its delimiter padding.
+fn raw_string_prefix(node: Node<'_>, source: &str) -> Option<String> {
+    let quote = text(node, source).find('"')?;
+    let prefix: String = text(node, source)[..quote]
+        .chars()
+        .filter(|character| *character != '#')
+        .collect();
+    (!prefix.is_empty()).then_some(prefix)
 }
 
 fn collect_tokens(
@@ -1063,14 +1081,9 @@ fn collect_children(
         out.push(Token::new("node_start", node.kind()));
     }
     if node.kind() == "raw_string_literal"
-        && let Some(quote) = text(node, source).find('"')
+        && let Some(prefix) = raw_string_prefix(node, source)
     {
-        // The `r`, `br` or `r#` prefix is a hidden grammar token, so it never
-        // reaches a leaf: changing `r"x"` to `br"x"` is semantic.
-        let prefix = &text(node, source)[..quote];
-        if !prefix.is_empty() {
-            out.push(Token::new("raw_string_prefix", prefix));
-        }
+        out.push(Token::new("raw_string_prefix", prefix));
     }
     let mut children = Vec::new();
     loop {
@@ -1947,6 +1960,44 @@ mod tools {
     }
 
     #[test]
+    fn rust_raw_strings_ignore_delimiter_padding() {
+        let body = |source: &str| {
+            parse_file("a.rs", source, Lang::Rust).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_eq!(
+            body("fn f() { let s = r\"x\"; }"),
+            body("fn f() { let s = r#\"x\"#; }")
+        );
+        let nested = |prefix: &str| {
+            let source = format!(
+                "fn f() {{ let s = {}r\"x\"{}; }}",
+                "(".repeat(300),
+                ")".repeat(300)
+            );
+            body(&source.replace("r\"x\"", &format!("{prefix}\"x\"")))
+        };
+        assert_ne!(nested("r"), nested("br"));
+    }
+
+    #[test]
+    fn python_format_expressions_normalize_past_the_depth_cap() {
+        let body = |expression: &str| {
+            let source = format!(
+                "def f():\n    return {}f\"{{x:{{{} }}}}\"{}\n",
+                "(".repeat(300),
+                expression,
+                ")".repeat(300)
+            );
+            parse_file("a.py", &source, Lang::Python).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_eq!(body("w+1"), body("w + 1"));
+    }
+
+    #[test]
     fn rust_crlf_is_normalized_before_hashing() {
         let body = |source: &[u8]| {
             let text = decode_source("a.rs", source).expect("decode");
@@ -2042,6 +2093,10 @@ mod tools {
         assert_eq!(
             signature("function f(x: { a: number }) {}\n"),
             signature("function f(x: { a: number; }) {}\n")
+        );
+        assert_eq!(
+            signature("function f(x: { a: number; b: string }) {}\n"),
+            signature("function f(x: { a: number, b: string }) {}\n")
         );
     }
 
