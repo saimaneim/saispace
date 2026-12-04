@@ -451,7 +451,26 @@ fn unchanged_snapshot(
         return false;
     };
     let _ = (commit, file);
-    git_blob_hash(root, bytes).is_some_and(|current| current == blob)
+    if git_blob_hash(root, bytes).is_some_and(|current| current == blob) {
+        return true;
+    }
+    // `text eol=crlf` stores LF while the checkout has CRLF; only that
+    // verified conversion may match the saved blob.
+    if bytes.contains(&b'\r') {
+        let mut normalized = Vec::with_capacity(bytes.len());
+        let mut index = 0usize;
+        while index < bytes.len() {
+            if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                normalized.push(b'\n');
+                index += 2;
+            } else {
+                normalized.push(bytes[index]);
+                index += 1;
+            }
+        }
+        return git_blob_hash(root, &normalized).is_some_and(|current| current == blob);
+    }
+    false
 }
 
 /// Stores one parsed symbol for a file in the index.
@@ -1576,7 +1595,7 @@ impl Db {
     /// A parser bump can change a symbol's hashes without a source edit.
     /// When the index already runs the current parser and matches the file,
     /// move the anchor to the new baseline instead of reporting a body edit.
-    async fn rebaseline_hash(&self, row: &AnchorDbRow) -> CoreResult<Option<String>> {
+    async fn rebaseline_hash(&self, row: &AnchorDbRow) -> CoreResult<Option<(String, String)>> {
         if row.removed_at.is_some() {
             return Ok(None);
         }
@@ -1630,7 +1649,7 @@ impl Db {
         .bind(&row.checked_at)
         .execute(self.pool())
         .await?;
-        Ok((updated.rows_affected() > 0).then_some(hash))
+        Ok((updated.rows_affected() > 0).then_some((hash, now)))
     }
 
     /// Re-evaluates every symbol anchor and stores its verdict.
@@ -1661,10 +1680,11 @@ impl Db {
         for row in rows {
             let mut row = row;
             if row.anchor_parser_version != crate::anchor::PARSER_VERSION
-                && let Some(hash) = self.rebaseline_hash(&row).await?
+                && let Some((hash, checked_at)) = self.rebaseline_hash(&row).await?
             {
                 row.anchor_hash = hash;
                 row.anchor_parser_version = crate::anchor::PARSER_VERSION.to_string();
+                row.checked_at = Some(checked_at);
                 cache.forget(&row.repo_root, &row.file_path);
             }
             let mut status = Self::checked_status(&row, &mut cache);
@@ -1683,10 +1703,11 @@ impl Db {
                     Some(mut next) => {
                         cache.forget(&next.repo_root, &next.file_path);
                         if next.anchor_parser_version != crate::anchor::PARSER_VERSION
-                            && let Some(hash) = self.rebaseline_hash(&next).await?
+                            && let Some((hash, checked_at)) = self.rebaseline_hash(&next).await?
                         {
                             next.anchor_hash = hash;
                             next.anchor_parser_version = crate::anchor::PARSER_VERSION.to_string();
+                            next.checked_at = Some(checked_at);
                             cache.forget(&next.repo_root, &next.file_path);
                         }
                         row = next;

@@ -411,6 +411,39 @@ async fn a_symlink_keeps_the_name_the_memory_used() {
         Some(&AnchorState::Orphaned),
         "a dangling link is orphaned"
     );
+    assert!(db.reanchor_memory(memory.id).await.is_err());
+    assert_eq!(
+        db.memory_anchors(memory.id).await.expect("anchors").len(),
+        1
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_regular_file_can_replace_a_tracked_symlink() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::fs::write(repo.path().join("src_target.rs"), "fn target() {}\n").expect("write");
+    std::os::unix::fs::symlink("src_target.rs", repo.path().join("src_link.rs")).expect("symlink");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "link"]);
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, "src_link.rs", "Link").await;
+    std::fs::remove_file(repo.path().join("src_link.rs")).expect("remove link");
+    std::fs::write(repo.path().join("src_link.rs"), "fn regular() {}\n").expect("regular");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "regular"]);
+
+    assert_eq!(db.reanchor_memory(id).await.expect("reanchor"), 1);
+    let anchors = db.memory_anchors(id).await.expect("anchors");
+    assert_eq!(anchors[0].baseline_kind, "commit");
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states")[&id],
+        AnchorState::Fresh
+    );
 }
 
 #[cfg(unix)]

@@ -319,3 +319,18 @@ async fn a_promoted_symbol_still_links_same_file_memories() {
     .expect("links");
     assert_eq!(linked, 1);
 }
+
+#[tokio::test]
+async fn backfill_accepts_a_clean_crlf_checkout() {
+    let repo = Repo::new();
+    repo.write(".gitattributes", "*.rs text eol=crlf\n");
+    repo.write("src/lib.rs", "pub fn run() {}\r\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "runner", "run starts the job.").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+    assert_eq!(support::status(&db, id).await[0].qualified_name, "run");
+}

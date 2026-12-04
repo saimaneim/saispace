@@ -9,4 +9,5 @@ files = [
 
 [check]
 kind = "forbid"
-pattern = '(to_string_lossy\(\)|display\(\)\.to_string\(\))'
+multiline = true
+pattern = '(to_string_lossy\(\)|display\(\)[^;{}]*?\.\s*to_string\(\))'

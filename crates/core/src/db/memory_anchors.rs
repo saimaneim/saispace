@@ -711,36 +711,56 @@ enum AnchorCheck {
     Inconclusive,
 }
 
+/// The refresh check for a tracked symlink, or `None` when a regular file has
+/// replaced it and the regular-file path should decide.
+fn symlink_check(anchor: &MemoryAnchor, head: Option<String>) -> Option<AnchorCheck> {
+    let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let usable = path.exists()
+                && matches!(
+                    read_anchor_file(&anchor.repo_root, &anchor.file_path),
+                    AnchorFile::Bytes(_)
+                );
+            Some(match (head, symlink_hash(&path)) {
+                (Some(commit), Some(hash)) if usable => AnchorCheck::Refresh {
+                    commit,
+                    blob: Some(hash.clone()),
+                    baseline: "symlink",
+                    digest: Some(hash),
+                },
+                _ => AnchorCheck::Inconclusive,
+            })
+        }
+        // A committed regular file at the same path may replace the link.
+        Ok(meta) if meta.is_file() => None,
+        _ => Some(AnchorCheck::Inconclusive),
+    }
+}
+
 /// Checks every file anchor against the checkout, keeping the commit and blob
 /// of the ones that can be refreshed.
 fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCheck)> {
     let mut checks = Vec::new();
+    // Read each checkout's HEAD once: a commit landing mid-loop must not give
+    // rows from one checkout different baselines.
+    let mut heads: HashMap<String, Option<String>> = HashMap::new();
+    for anchor in anchors {
+        heads
+            .entry(anchor.repo_root.clone())
+            .or_insert_with(|| head_commit(Path::new(&anchor.repo_root)));
+    }
     for anchor in anchors {
         let root = Path::new(&anchor.repo_root);
         if !root.is_dir() {
             checks.push((anchor, AnchorCheck::Inconclusive));
             continue;
         }
-        if anchor.baseline_kind == "symlink" {
-            let path = root.join(&anchor.file_path);
-            checks.push((
-                anchor,
-                match std::fs::symlink_metadata(&path) {
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorCheck::Missing,
-                    Ok(meta) if meta.file_type().is_symlink() => {
-                        match (head_commit(root), symlink_hash(&path)) {
-                            (Some(commit), Some(hash)) => AnchorCheck::Refresh {
-                                commit,
-                                blob: Some(hash.clone()),
-                                baseline: "symlink",
-                                digest: Some(hash),
-                            },
-                            _ => AnchorCheck::Inconclusive,
-                        }
-                    }
-                    _ => AnchorCheck::Inconclusive,
-                },
-            ));
+        let head = heads.get(&anchor.repo_root).cloned().flatten();
+        if anchor.baseline_kind == "symlink"
+            && let Some(check) = symlink_check(anchor, head.clone())
+        {
+            checks.push((anchor, check));
             continue;
         }
         let check = match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
@@ -756,7 +776,7 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                 let root = Path::new(&anchor.repo_root);
                 let tracked = std::fs::metadata(root.join(&anchor.file_path))
                     .is_ok_and(|meta| meta.is_file());
-                match (tracked, head_commit(root)) {
+                match (tracked, head.clone()) {
                     (true, Some(commit)) => {
                         let blob = commit_blob(root, &commit, &anchor.file_path);
                         match blob {
@@ -773,7 +793,7 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                 }
             }
             AnchorFile::Bytes(bytes) => {
-                let Some(commit) = head_commit(root) else {
+                let Some(commit) = head.clone() else {
                     // A checkout without HEAD cannot prove a baseline.
                     checks.push((anchor, AnchorCheck::Inconclusive));
                     continue;
@@ -819,7 +839,7 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
 fn replacement_digest(anchor: &MemoryAnchor, baseline: &str) -> Option<String> {
     let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
     if baseline == "symlink" {
-        symlink_hash(&path)
+        path.exists().then(|| symlink_hash(&path)).flatten()
     } else {
         read_anchor_file(&anchor.repo_root, &anchor.file_path)
             .bytes()
@@ -1150,21 +1170,31 @@ impl Db {
     /// Returns an error if the links cannot be stored.
     async fn link_anchored_neighbors(&self, memory_id: Uuid) -> CoreResult<()> {
         let neighbors: Vec<(Uuid,)> = sqlx::query_as(
-            "WITH associations(memory_id, repo_root, file_path) AS (
-               SELECT memory_id, repo_root, file_path FROM memory_anchors
+            "WITH source(repo_root, file_path) AS (
+               SELECT repo_root, file_path FROM memory_anchors WHERE memory_id = ?1
                UNION
-               SELECT a.memory_id, s.repo_root, s.file_path
+               SELECT s.repo_root, s.file_path
                FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
-               WHERE s.removed_at IS NULL
+               WHERE a.memory_id = ?1 AND s.removed_at IS NULL
              )
-             SELECT DISTINCT a2.memory_id
-             FROM associations a1
-             JOIN associations a2
-               ON a2.repo_root = a1.repo_root AND a2.file_path = a1.file_path
-              AND a2.memory_id <> a1.memory_id
-             JOIN memories m ON m.id = a2.memory_id AND m.superseded_by IS NULL
-             WHERE a1.memory_id = ?1
-             ORDER BY a2.memory_id
+             SELECT memory_id FROM (
+               SELECT a2.memory_id
+               FROM source s
+               JOIN memory_anchors a2
+                 ON a2.repo_root = s.repo_root AND a2.file_path = s.file_path
+               JOIN memories m ON m.id = a2.memory_id AND m.superseded_by IS NULL
+               WHERE a2.memory_id <> ?1
+               UNION
+               SELECT a2.memory_id
+               FROM source s
+               JOIN symbols sym
+                 ON sym.repo_root = s.repo_root AND sym.file_path = s.file_path
+                AND sym.removed_at IS NULL
+               JOIN symbol_anchors a2 ON a2.symbol_id = sym.id
+               JOIN memories m ON m.id = a2.memory_id AND m.superseded_by IS NULL
+               WHERE a2.memory_id <> ?1
+             )
+             ORDER BY memory_id
              LIMIT 3",
         )
         .bind(memory_id)
