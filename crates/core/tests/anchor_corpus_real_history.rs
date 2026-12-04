@@ -53,7 +53,14 @@ async fn anchor_corpus_real_history() {
     let repo: PathBuf = temp.path().join("repo");
     let mut clone_command = Command::new("git");
     clone_command
-        .args(["clone", "--quiet", "--no-hardlinks", "--depth", "5"])
+        .args([
+            "clone",
+            "--quiet",
+            "--no-hardlinks",
+            "--no-local",
+            "--depth",
+            "5",
+        ])
         .arg(&source)
         .arg(&repo);
     for var in saispace_core::git_history::REPO_ENV_VARS {

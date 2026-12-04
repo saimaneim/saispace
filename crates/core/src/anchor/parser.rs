@@ -612,10 +612,22 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str) -> bool {
     // Read the source after the comma instead of walking siblings: Tree-sitter
     // scans from the parent's start for `next_sibling`, which is quadratic on
     // a large generated list.
-    let rest = &source[node.end_byte()..parent.end_byte()];
+    let mut rest = &source[node.end_byte()..parent.end_byte()];
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("//") {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, tail)| tail);
+            continue;
+        }
+        break;
+    }
     let closing = rest
         .chars()
-        .find(|c| !c.is_whitespace())
+        .next()
         .is_some_and(|c| matches!(c, ')' | '}' | ']' | '>'));
     closing && previous_is_item(node)
 }
@@ -669,9 +681,10 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
 /// decorator call: avoids a sibling walk for every plain function.
 fn attributes_before<'tree>(node: Node<'tree>, source: &str) -> Vec<Node<'tree>> {
     let start = node.start_byte();
-    let from = source[..start]
-        .rfind("\n\n")
-        .map_or_else(|| start.saturating_sub(512), |index| index + 1);
+    let mut from = start.saturating_sub(512);
+    while !source.is_char_boundary(from) {
+        from -= 1;
+    }
     let window = &source[from..start];
     let decorated = window.contains(']') || window.contains('@');
     if !decorated {
