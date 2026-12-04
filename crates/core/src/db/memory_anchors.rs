@@ -135,7 +135,8 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
 
 /// The blob of `file` at `commit`, only when that path names a file there.
 fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
-    let entry = git(root, &["ls-tree", commit, "--", file])?;
+    let literal = format!(":(literal){file}");
+    let entry = git(root, &["ls-tree", commit, "--", &literal])?;
     let mut parts = entry.split_whitespace();
     let mode = parts.next()?;
     let kind = parts.next()?;
