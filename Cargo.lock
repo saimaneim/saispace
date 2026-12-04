@@ -3822,6 +3822,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "ignore",
+ "libc",
  "proptest",
  "regex",
  "serde",
