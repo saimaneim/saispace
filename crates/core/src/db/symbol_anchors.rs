@@ -25,6 +25,7 @@ type LegacyAnchorRow = (
     String,
     String,
     String,
+    String,
 );
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -559,6 +560,17 @@ impl Db {
                     continue;
                 }
                 AnchorFile::Unreadable => {
+                    // Grown past the limit after the parse: skip it like the
+                    // parse phase does; a genuine read error stays fatal.
+                    let too_large =
+                        std::fs::metadata(std::path::Path::new(repo_root).join(&file.file_path))
+                            .is_ok_and(|meta| {
+                                meta.is_file()
+                                    && meta.len() > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES
+                            });
+                    if too_large {
+                        continue;
+                    }
                     return Err(CoreError::Validation(format!(
                         "cannot re-read {}; it may be too large or unreadable",
                         file.file_path
@@ -781,6 +793,34 @@ impl Db {
                 "{file} is larger than the anchor file limit"
             )));
         }
+        let joined = repo.join(&relative);
+        if crate::db::memory_anchors::is_symlink(&joined) {
+            let blob = crate::db::memory_anchors::symlink_hash(&joined)
+                .ok_or_else(|| CoreError::Validation(format!("cannot read {file}")))?;
+            sqlx::query(
+                "INSERT INTO memory_anchors
+                 (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind, origin,
+                  staleness_state, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'symlink', 'selected', 'fresh', ?6)
+                 ON CONFLICT(memory_id, repo_root, file_path) DO UPDATE SET
+                   anchor_commit = excluded.anchor_commit,
+                   blob_sha = excluded.blob_sha,
+                   baseline_kind = excluded.baseline_kind,
+                   origin = excluded.origin,
+                   staleness_state = 'fresh',
+                   stale_reason = NULL,
+                   created_at = excluded.created_at",
+            )
+            .bind(memory_id)
+            .bind(crate::db::memory_anchors::root_key(&repo))
+            .bind(&relative)
+            .bind(&commit)
+            .bind(&blob)
+            .bind(Utc::now().to_rfc3339())
+            .execute(self.pool())
+            .await?;
+            return Ok(());
+        }
         let bytes = match read_anchor_file(&crate::db::memory_anchors::root_key(&repo), &relative) {
             AnchorFile::Bytes(bytes) => bytes,
             AnchorFile::Missing => {
@@ -798,7 +838,7 @@ impl Db {
             "INSERT INTO memory_anchors
              (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind, origin,
               staleness_state, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'worktree', 'explicit', 'fresh', ?6)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'worktree', 'selected', 'fresh', ?6)
              ON CONFLICT(memory_id, repo_root, file_path) DO UPDATE SET
                anchor_commit = excluded.anchor_commit,
                blob_sha = excluded.blob_sha,
@@ -1404,26 +1444,40 @@ impl Db {
         Ok(statuses)
     }
 
+    /// Explicit selections and worktree/symlink attachments are not legacy rows.
+    fn legacy_anchor_convertible(origin: &str, baseline: &str) -> bool {
+        origin != "selected" && !matches!(baseline, "worktree" | "symlink")
+    }
+
     /// Backfills legacy file anchors by matching a unique symbol name in the
     /// memory text. Rows that cannot be resolved stay as file anchors.
     ///
     /// # Errors
     ///
     /// Returns an error if the data cannot be read or written.
+    #[allow(clippy::too_many_lines)] // one row at a time: verify, match, convert.
     pub async fn backfill_file_anchors(&self) -> CoreResult<usize> {
         let rows: Vec<LegacyAnchorRow> = sqlx::query_as(
             "SELECT a.memory_id, a.repo_root, a.file_path, a.anchor_commit, a.blob_sha,
-                        a.baseline_kind, m.title, m.content
+                        a.baseline_kind, a.origin, m.title, m.content
                  FROM memory_anchors a JOIN memories m ON m.id = a.memory_id",
         )
         .fetch_all(self.pool())
         .await?;
         let mut moved = 0;
-        for (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline, title, content) in
-            rows
+        for (
+            memory_id,
+            repo_root,
+            file_path,
+            anchor_commit,
+            blob_sha,
+            baseline,
+            origin,
+            title,
+            content,
+        ) in rows
         {
-            if baseline == "worktree" {
-                // An explicit working-tree attachment is not a legacy row.
+            if !Self::legacy_anchor_convertible(&origin, &baseline) {
                 continue;
             }
             let AnchorFile::Bytes(bytes) = read_anchor_file(&repo_root, &file_path) else {
@@ -1549,6 +1603,7 @@ impl Db {
                  staleness_state = 'fresh', stale_reason = NULL,
                  checked_at = ?4, observed_hash = ?1
              WHERE id = ?5 AND parser_version = ?6 AND file_blob = ?7
+               AND checked_at IS ?10
                AND EXISTS (SELECT 1 FROM symbols s
                            JOIN symbol_parse_meta p
                              ON p.repo_root = s.repo_root AND p.file_path = s.file_path
@@ -1566,6 +1621,7 @@ impl Db {
         .bind(&row.anchor_file_blob)
         .bind(&row.body_hash)
         .bind(&row.signature_hash)
+        .bind(&row.checked_at)
         .execute(self.pool())
         .await?;
         Ok((updated.rows_affected() > 0).then_some(hash))

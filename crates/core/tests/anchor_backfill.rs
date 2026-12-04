@@ -13,7 +13,13 @@ async fn legacy_anchor(db: &Db, id: uuid::Uuid, repo: &Repo, file: &str) {
         command.env_remove(var);
     }
     let out = command.output().expect("git");
+    assert!(
+        out.status.success(),
+        "rev-parse HEAD failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(!head.is_empty(), "rev-parse HEAD returned no revision");
     let root = repo.path().canonicalize().expect("root");
     db.set_memory_anchors(id, &root, &[file.to_string()], &head)
         .await
@@ -29,9 +35,7 @@ async fn backfill_keeps_file_anchor_when_symbol_moved() {
     let db = db().await;
     index(&db, &repo, true).await;
     let memory_id = memory(&db, "foo moved", "foo moves between files.").await;
-    db.anchor_memory(memory_id, repo.path(), &["src/a.rs".to_string()])
-        .await
-        .expect("legacy file anchor");
+    legacy_anchor(&db, memory_id, &repo, "src/a.rs").await;
 
     repo.remove("src/a.rs");
     repo.write("src/b.rs", "pub fn foo() -> u8 { 1 }\n");
@@ -268,4 +272,50 @@ async fn backfill_matches_a_generic_impl_by_its_plain_type() {
         support::status(&db, id).await[0].qualified_name,
         "Foo<T>::run"
     );
+}
+
+#[tokio::test]
+async fn backfill_keeps_an_explicit_save_attachment() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn foo() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "foo", "foo returns one.").await;
+    db.anchor_memory(id, repo.path(), &["src/a.rs".to_string()])
+        .await
+        .expect("explicit anchor");
+    let moved = db.backfill_file_anchors().await.expect("backfill");
+    assert_eq!(moved, 0);
+    let anchors = db.memory_anchors(id).await.expect("anchors");
+    assert_eq!(anchors[0].origin, "selected");
+}
+
+#[tokio::test]
+async fn a_promoted_symbol_still_links_same_file_memories() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn run() {}\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let promoted = memory(&db, "runner", "run starts the job.").await;
+    legacy_anchor(&db, promoted, &repo, "src/lib.rs").await;
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+
+    let neighbor = memory(&db, "neighbor", "another note about the same file.").await;
+    db.anchor_memory(neighbor, repo.path(), &["src/lib.rs".to_string()])
+        .await
+        .expect("neighbor anchor");
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM memory_links
+         WHERE from_id = ?1 AND to_id = ?2 AND relation = 'related'",
+    )
+    .bind(neighbor)
+    .bind(promoted)
+    .fetch_one(db.pool())
+    .await
+    .expect("links");
+    assert_eq!(linked, 1);
 }

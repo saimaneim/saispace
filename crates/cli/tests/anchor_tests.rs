@@ -26,6 +26,17 @@ impl Sandbox {
             init.env_remove(var);
         }
         assert!(init.status().expect("git init").success());
+        let excludes = root.join("no-excludes");
+        fs::write(&excludes, "").expect("excludes");
+        let mut config = Command::new("git");
+        config
+            .args(["config", "core.excludesFile"])
+            .arg(&excludes)
+            .current_dir(root.join("repo"));
+        for var in saispace_core::git_history::REPO_ENV_VARS {
+            config.env_remove(var);
+        }
+        assert!(config.status().expect("git config").success());
         Self { root }
     }
 

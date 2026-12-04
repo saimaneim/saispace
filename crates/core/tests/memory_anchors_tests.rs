@@ -368,7 +368,7 @@ async fn a_symlink_keeps_the_name_the_memory_used() {
     init_repo(repo.path());
     std::fs::create_dir_all(repo.path().join("src")).expect("src");
     std::fs::write(repo.path().join("src/real.rs"), "fn real() {}\n").expect("write");
-    std::fs::write(repo.path().join("src/other.rs"), "fn other() {}\n").expect("write");
+    std::fs::write(repo.path().join("src/copy.rs"), "fn real() {}\n").expect("write");
     std::os::unix::fs::symlink("real.rs", repo.path().join("src/link.rs")).expect("symlink");
     git(repo.path(), &["add", "."]);
     git(repo.path(), &["commit", "-qm", "link"]);
@@ -394,11 +394,15 @@ async fn a_symlink_keeps_the_name_the_memory_used() {
     assert_eq!(anchors[0].file_path, "src/link.rs");
 
     std::fs::remove_file(repo.path().join("src/link.rs")).expect("remove link");
-    std::os::unix::fs::symlink("other.rs", repo.path().join("src/link.rs")).expect("retarget");
+    std::os::unix::fs::symlink("copy.rs", repo.path().join("src/link.rs")).expect("retarget");
     git(repo.path(), &["add", "."]);
     git(repo.path(), &["commit", "-qm", "retarget"]);
     let states = db.anchor_states(&[memory.id]).await.expect("states");
-    assert_eq!(states.get(&memory.id), Some(&AnchorState::Stale));
+    assert_eq!(
+        states.get(&memory.id),
+        Some(&AnchorState::Stale),
+        "identical bytes behind a different link are a different file"
+    );
 }
 
 #[cfg(unix)]
@@ -455,4 +459,22 @@ async fn file_verdicts_do_not_depend_on_batch_membership() {
         .expect("together");
     assert_eq!(alone_state, Some(AnchorState::Stale));
     assert_eq!(together.get(&alone), Some(&AnchorState::Stale));
+}
+
+#[tokio::test]
+async fn restoring_the_saved_content_after_head_advances_stays_fresh() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, "app.rs", "Entry point").await;
+
+    std::fs::write(repo.path().join("app.rs"), "fn main() { later(); }\n").expect("edit");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "later"]);
+    std::fs::write(repo.path().join("app.rs"), "fn main() {}\n").expect("restore");
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Fresh));
 }

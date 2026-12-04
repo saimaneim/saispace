@@ -31,6 +31,14 @@ impl Repo {
             assert!(command.status().expect("git").success());
         };
         run(&["init", "-q"]);
+        // A developer's global excludes must not hide fixture sources.
+        let excludes = dir.path().join("no-excludes");
+        std::fs::write(&excludes, "").expect("excludes");
+        run(&[
+            "config",
+            "core.excludesFile",
+            excludes.to_str().expect("utf8"),
+        ]);
         Self { dir }
     }
 
