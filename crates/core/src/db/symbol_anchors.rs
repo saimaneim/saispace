@@ -957,11 +957,11 @@ impl Db {
         qualified_name: &str,
     ) -> CoreResult<Option<i64>> {
         // Prefer the memory's binding in this checkout, then any checkout.
-        let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT s.id FROM symbols s
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT s.id, s.repo_root FROM symbols s
              WHERE s.file_path = ?3 AND s.qualified_name = ?4
                AND s.id IN (SELECT symbol_id FROM symbol_anchors WHERE memory_id = ?1)
-             ORDER BY CASE WHEN s.repo_root = ?2 THEN 0 ELSE 1 END, s.id LIMIT 2",
+             ORDER BY CASE WHEN s.repo_root = ?2 THEN 0 ELSE 1 END, s.id LIMIT 8",
         )
         .bind(memory_id)
         .bind(repo_root)
@@ -969,10 +969,21 @@ impl Db {
         .bind(qualified_name)
         .fetch_all(self.pool())
         .await?;
-        match ids.as_slice() {
-            [] => Ok(None),
+        let local: Vec<i64> = rows
+            .iter()
+            .filter(|(_, root)| root == repo_root)
+            .map(|(id, _)| *id)
+            .collect();
+        match local.as_slice() {
             [id] => Ok(Some(*id)),
-            // Two matches in the preferred set can still be ambiguous.
+            [] => match rows.as_slice() {
+                [] => Ok(None),
+                [(id, _)] => Ok(Some(*id)),
+                _ => Err(CoreError::Validation(format!(
+                    "symbol '{qualified_name}' in {file_path} exists in several checkouts; \
+                     run the command from the right one"
+                ))),
+            },
             _ => Err(CoreError::Validation(format!(
                 "symbol '{qualified_name}' in {file_path} exists in several checkouts; \
                  run the command from the right one"
@@ -995,6 +1006,10 @@ impl Db {
         kind: AnchorKind,
     ) -> CoreResult<()> {
         let mut tx = self.pool().begin().await?;
+        // Take the write lock before reading the destination.
+        sqlx::query("UPDATE symbol_anchors SET staleness_state = staleness_state WHERE 0")
+            .execute(&mut *tx)
+            .await?;
         let row: Option<(String, String, Option<String>)> = sqlx::query_as(
             "SELECT body_hash, signature_hash, removed_at FROM symbols WHERE id = ?1",
         )
@@ -1065,6 +1080,9 @@ impl Db {
         kind: AnchorKind,
     ) -> CoreResult<()> {
         let mut tx = self.pool().begin().await?;
+        sqlx::query("UPDATE symbol_anchors SET staleness_state = staleness_state WHERE 0")
+            .execute(&mut *tx)
+            .await?;
         let row: Option<(String, String, Option<String>)> = sqlx::query_as(
             "SELECT body_hash, signature_hash, removed_at FROM symbols WHERE id = ?1",
         )
@@ -1154,17 +1172,21 @@ impl Db {
                     status.verdict = "orphaned".to_string();
                     status.reason = Some("file_removed".to_string());
                 }
+                status.observed_hash = "unavailable".to_string();
                 return status;
             }
             FileSnapshot::Unreadable => {
                 // Unreadable is unverifiable, never the cached orphan.
                 status.verdict = "stale".to_string();
                 status.reason = Some("file_changed".to_string());
+                status.observed_hash = "unavailable".to_string();
                 return status;
             }
             FileSnapshot::Loaded(file) => file,
         };
-        if row.indexed_blob.as_deref() == Some(file.hash.as_str()) {
+        if row.indexed_blob.as_deref() == Some(file.hash.as_str())
+            && row.indexed_version.as_deref() == Some(crate::anchor::PARSER_VERSION)
+        {
             return status;
         }
         let parsed = match &file.symbols {
@@ -1173,6 +1195,7 @@ impl Db {
                 // Unverifiable is not proof that the symbol is gone.
                 status.verdict = "stale".to_string();
                 status.reason = Some("file_changed".to_string());
+                status.observed_hash = "unavailable".to_string();
                 return status;
             }
         };

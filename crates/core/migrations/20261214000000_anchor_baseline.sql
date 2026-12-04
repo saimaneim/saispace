@@ -14,4 +14,13 @@ WHERE EXISTS (
     WHERE a.memory_id = memory_anchors.memory_id
       AND s.repo_root = memory_anchors.repo_root
       AND s.file_path = memory_anchors.file_path
+      -- A later explicit attach must stay explicit.
+      AND memory_anchors.created_at <= (
+          SELECT MIN(a2.created_at)
+          FROM symbol_anchors a2
+          JOIN symbols s2 ON s2.id = a2.symbol_id
+          WHERE a2.memory_id = memory_anchors.memory_id
+            AND s2.repo_root = memory_anchors.repo_root
+            AND s2.file_path = memory_anchors.file_path
+      )
 );

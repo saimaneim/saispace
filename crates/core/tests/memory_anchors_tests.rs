@@ -266,13 +266,11 @@ async fn a_reanchor_keeps_each_file_in_its_own_repository() {
 
     assert_eq!(db.reanchor_memory(id).await.expect("reanchor"), 2);
     let anchors = db.memory_anchors(id).await.expect("anchors");
-    let roots: std::collections::BTreeSet<_> = anchors
-        .into_iter()
-        .map(|a| std::path::PathBuf::from(a.repo_root))
-        .collect();
+    let roots: std::collections::BTreeSet<_> =
+        anchors.into_iter().map(|anchor| anchor.repo_root).collect();
     let expected: std::collections::BTreeSet<_> = [first.path(), second.path()]
         .into_iter()
-        .map(|path| saispace_core::db::memory_anchors::repo_root(path).expect("root"))
+        .map(saispace_core::db::memory_anchors::root_key)
         .collect();
     assert_eq!(roots, expected);
 }
