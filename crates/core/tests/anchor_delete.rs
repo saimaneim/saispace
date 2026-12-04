@@ -5,11 +5,7 @@ use saispace_core::anchor::AnchorKind;
 use support::{Repo, anchor, db, index, memory, status};
 
 fn repo_root(repo: &Repo) -> String {
-    repo.path()
-        .canonicalize()
-        .expect("canonical")
-        .to_string_lossy()
-        .to_string()
+    saispace_core::db::memory_anchors::root_key(repo.path())
 }
 
 #[tokio::test]

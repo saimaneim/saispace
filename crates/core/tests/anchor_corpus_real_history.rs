@@ -82,11 +82,7 @@ async fn anchor_corpus_real_history() {
     let db = Db::connect_in_memory().await.expect("db");
     db.migrate().await.expect("migrate");
     index_repo(&db, &repo, true).await.expect("index old");
-    let repo_root = repo
-        .canonicalize()
-        .unwrap_or_else(|_| repo.clone())
-        .to_string_lossy()
-        .to_string();
+    let repo_root = saispace_core::db::memory_anchors::root_key(&repo);
 
     let mut old: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
     for file in &changed {

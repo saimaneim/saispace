@@ -4,11 +4,7 @@ use saispace_core::anchor::AnchorKind;
 use support::{Repo, anchor, db, index, memory, status};
 
 fn root(repo: &Repo) -> String {
-    repo.path()
-        .canonicalize()
-        .expect("canonical")
-        .to_string_lossy()
-        .to_string()
+    saispace_core::db::memory_anchors::root_key(repo.path())
 }
 
 #[tokio::test]
@@ -269,9 +265,9 @@ async fn an_anchor_is_rejected_when_the_index_no_longer_matches_the_file() {
     let db = db().await;
     index(&db, &repo, true).await;
     let id = memory(&db, "stale index", "shared returns one").await;
-    let root = repo.path().canonicalize().expect("root");
+    let root = saispace_core::db::memory_anchors::root_key(repo.path());
     let symbol = db
-        .symbol_id(&root.to_string_lossy(), "src/lib.rs", "shared")
+        .symbol_id(&root, "src/lib.rs", "shared")
         .await
         .expect("symbol")
         .expect("indexed");
