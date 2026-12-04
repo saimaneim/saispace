@@ -618,6 +618,9 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
             | "set"
             | "tuple"
             | "tuple_expression"
+            | "tuple_pattern"
+            | "tuple_struct_pattern"
+            | "tuple_type"
     );
     if !in_list {
         return false;
@@ -679,7 +682,10 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
         .chars()
         .next()
         .is_some_and(|c| matches!(c, ')' | '}' | ']' | '>'));
-    if matches!(parent.kind(), "tuple" | "tuple_expression") {
+    if matches!(
+        parent.kind(),
+        "tuple" | "tuple_expression" | "tuple_pattern"
+    ) {
         // A trailing comma is optional only once a separator already makes a
         // tuple; `(1,)` must keep its comma to stay a tuple.
         let mut previous = node.prev_sibling();
@@ -1838,6 +1844,14 @@ mod tools {
         assert_eq!(
             body("def f():\n    return (1, 2)\n", Lang::Python),
             body("def f():\n    return (1, 2,)\n", Lang::Python)
+        );
+        assert_eq!(
+            body("fn f() { match x { (a, b,) => {} } }", Lang::Rust),
+            body("fn f() { match x { (a, b) => {} } }", Lang::Rust)
+        );
+        assert_eq!(
+            body("fn f() { if let Foo(a, b,) = x {} }", Lang::Rust),
+            body("fn f() { if let Foo(a, b) = x {} }", Lang::Rust)
         );
         assert_ne!(
             body("def f():\n    return (1)\n", Lang::Python),
