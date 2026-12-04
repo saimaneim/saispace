@@ -634,6 +634,10 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
     let mut checks = Vec::new();
     for anchor in anchors {
         let root = Path::new(&anchor.repo_root);
+        if !root.is_dir() {
+            checks.push((anchor, AnchorCheck::Inconclusive));
+            continue;
+        }
         let check = match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
             AnchorFile::Missing => AnchorCheck::Missing,
             AnchorFile::Unreadable => {
@@ -781,13 +785,16 @@ async fn delete_refreshed_rows(
         let removed = sqlx::query(
             "DELETE FROM memory_anchors
              WHERE memory_id = ?1 AND repo_root = ?2 AND file_path = ?3
-               AND anchor_commit = ?4 AND blob_sha IS ?5",
+               AND anchor_commit = ?4 AND blob_sha IS ?5
+               AND baseline_kind = ?6 AND origin = ?7",
         )
         .bind(memory_id)
         .bind(&anchor.repo_root)
         .bind(&anchor.file_path)
         .bind(&anchor.anchor_commit)
         .bind(&anchor.blob_sha)
+        .bind(&anchor.baseline_kind)
+        .bind(&anchor.origin)
         .execute(&mut *tx)
         .await?;
         if removed.rows_affected() > 0 {
@@ -1289,6 +1296,11 @@ impl Db {
                 ));
             }
         }
+        if inserted == 0 && live_symbols == 0 {
+            return Err(crate::error::CoreError::Validation(
+                "none of the anchored files could be refreshed".to_string(),
+            ));
+        }
         tx.commit().await?;
         Ok(inserted)
     }
@@ -1323,7 +1335,14 @@ impl Db {
                 continue;
             }
             let key = (root.clone(), file.clone());
-            let Some(blob) = digests.get(&key).cloned().or_else(|| {
+            let observed = digests.get(&key).cloned();
+            if let Some(digest) = &observed
+                && current_blob(&root, &file).as_deref() != Some(digest)
+            {
+                // The observation is stale; do not refresh from it.
+                continue;
+            }
+            let Some(blob) = observed.or_else(|| {
                 blobs
                     .entry(key)
                     .or_insert_with(|| current_blob(&root, &file))
@@ -1410,17 +1429,12 @@ impl Db {
             .into_iter()
             .map(|(id, title, updated_at)| (id, (title, updated_at)))
             .collect();
-        let memory_ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT DISTINCT a.memory_id FROM symbol_anchors a
-             JOIN memories m ON m.id = a.memory_id WHERE m.superseded_by IS NULL",
-        )
-        .fetch_all(self.pool())
-        .await?;
-        for memory_id in memory_ids {
+        for status in self.all_symbol_anchor_status().await? {
+            let memory_id = status.memory_id;
             let Some((title, updated_at)) = memories.get(&memory_id) else {
                 continue;
             };
-            for status in self.symbol_anchor_status(memory_id).await? {
+            {
                 if status.verdict == "fresh" {
                     continue;
                 }

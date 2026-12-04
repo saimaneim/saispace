@@ -104,7 +104,9 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 A complete flow on a throwaway repo. IDs and hashes vary; the verdicts do not.
 
 ```sh
-mkdir anchor-demo && cd anchor-demo && git init
+set -e
+cd "$(mktemp -d)"
+git init
 printf 'fn add(a: i32, b: i32) -> i32 { a + b }\n' > lib.rs
 git add . && git commit -qm initial
 sai init demo

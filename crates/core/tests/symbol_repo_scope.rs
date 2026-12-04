@@ -230,7 +230,12 @@ async fn replacing_a_symbol_keeps_an_explicit_file_anchor() {
     repo.write("src/b.rs", "pub fn shared() -> u8 { 1 }\n");
     repo.commit("move");
     index(&db, &repo, false).await;
-    let new = anchor(&db, &repo, id, "src/b.rs", "shared", AnchorKind::Body).await;
+    let root = saispace_core::db::memory_anchors::root_key(repo.path());
+    let new = db
+        .symbol_id(&root, "src/b.rs", "shared")
+        .await
+        .expect("symbol")
+        .expect("indexed");
     db.replace_symbol_anchor(id, old, new, AnchorKind::Body)
         .await
         .expect("replace");

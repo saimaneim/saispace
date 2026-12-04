@@ -63,6 +63,10 @@ fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
             errors = true;
             continue;
         };
+        if entry.error().is_some() {
+            errors = true;
+            continue;
+        }
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
@@ -179,13 +183,15 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         );
     }
 
+    let known: BTreeSet<&str> = meta.keys().map(String::as_str).collect();
     if let Some(paths) = &changed {
         for path in paths {
             let exists = root.join(path).is_file();
             if exists && Lang::from_path(Path::new(path)).is_some() {
                 continue;
             }
-            if !walk_errors {
+            // Never indexed as a symbol: nothing to retire.
+            if known.contains(path.as_str()) && !walk_errors {
                 to_retire.push(path.clone());
             }
         }
