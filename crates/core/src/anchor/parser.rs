@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-13";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-14";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -634,6 +634,22 @@ fn leading_attributes(node: Node<'_>) -> Vec<Node<'_>> {
     attributes
 }
 
+/// Grouping parentheses are formatting; tuple commas and precedence stay.
+fn collect_parenthesized(
+    node: Node<'_>,
+    source: &str,
+    end_byte: usize,
+    depth: usize,
+    out: &mut Vec<Token>,
+) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if !matches!(child.kind(), "(" | ")") {
+            collect_tokens(child, source, end_byte, depth, out);
+        }
+    }
+}
+
 fn push_depth_limit(node: Node<'_>, source: &str, end_byte: usize, out: &mut Vec<Token>) {
     let range = node.byte_range();
     let visible_end = range.end.min(end_byte);
@@ -667,6 +683,13 @@ fn collect_tokens(
     // A comment may expose its `//` or `/*` marker as a child token. Drop the
     // whole subtree: a comment-only edit must keep every hash.
     if node.kind().contains("comment") {
+        return;
+    }
+    // Parentheses that only group or wrap an expression are formatting:
+    // `(x + 1)` and `x + 1` hash alike, while tuple commas and precedence
+    // markers stay.
+    if node.kind() == "parenthesized_expression" {
+        collect_parenthesized(node, source, end_byte, depth, out);
         return;
     }
     // Rust and Python hide the literal text around an escape sequence behind
@@ -1307,6 +1330,29 @@ mod tools {
         assert_eq!(
             body("package p\ntype T struct{ X int }\n"),
             body("package p\ntype T (struct{ X int })\n")
+        );
+    }
+
+    #[test]
+    fn grouping_parentheses_do_not_change_the_body() {
+        let body = |source: &str| {
+            parse_file("a.py", source, Lang::Python).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_eq!(
+            body("def f(x):\n    return x + 1\n"),
+            body("def f(x):\n    return (\n        x + 1\n    )\n")
+        );
+        assert_ne!(
+            body("def f(x):\n    return (1,)\n"),
+            body("def f(x):\n    return 1\n"),
+            "a tuple comma is semantic"
+        );
+        assert_ne!(
+            body("def f(a, b, c):\n    return (a + b) * c\n"),
+            body("def f(a, b, c):\n    return a + b * c\n"),
+            "precedence stays"
         );
     }
 
