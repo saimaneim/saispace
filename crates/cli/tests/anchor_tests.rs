@@ -486,3 +486,15 @@ fn anchor_status_and_explain_evaluate_file_anchors_on_disk() {
         stdout(&explain)
     );
 }
+
+#[test]
+fn anchor_list_limits_must_be_positive() {
+    let sb = Sandbox::new("limit");
+    let out = sb.sai(&["memory", "anchors", "--limit", "0"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("greater than zero"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

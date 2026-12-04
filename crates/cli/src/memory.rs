@@ -1254,27 +1254,51 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
                 .to_string(),
         ));
     }
-    // A workspace without Git still has symbol anchors; run from inside it.
-    // A file anchor alone may be the only reachable part of the memory.
-    let cwd = std::env::current_dir()?.canonicalize();
-    let inside = cwd.as_ref().is_ok_and(|cwd| {
-        roots.iter().chain(file_roots.iter()).any(|root| {
-            let root = root.canonicalize().unwrap_or_else(|_| root.clone());
-            cwd.starts_with(root)
-        })
-    });
-    if !inside {
-        return Err(CliError::Usage(
-            "the anchored files are not in this workspace; run the refresh from theirs".to_string(),
-        ));
+    // A file-only memory needs no index, so it can refresh from anywhere.
+    if !symbols.is_empty() {
+        // A workspace without Git still has symbol anchors; run from inside it.
+        // A file anchor alone may be the only reachable part of the memory.
+        let cwd = std::env::current_dir()?.canonicalize();
+        let inside = cwd.as_ref().is_ok_and(|cwd| {
+            roots.iter().chain(file_roots.iter()).any(|root| {
+                let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+                cwd.starts_with(root)
+            })
+        });
+        if !inside {
+            return Err(CliError::Usage(
+                "the anchored files are not in this workspace; run the refresh from theirs"
+                    .to_string(),
+            ));
+        }
     }
-    for root in roots {
-        saispace_core::anchor::index_repo(db, &root, false).await?;
+    let mut first_error = None;
+    let mut indexed_any = false;
+    for root in &roots {
+        match saispace_core::anchor::index_repo(db, root, false).await {
+            Ok(_) => indexed_any = true,
+            Err(err) => {
+                first_error.get_or_insert(err);
+            }
+        }
+    }
+    if let Some(err) = &first_error {
+        if !indexed_any && file_roots.is_empty() {
+            return Err(CliError::Usage(format!(
+                "cannot index the anchored checkout: {err}"
+            )));
+        }
+        eprintln!("warning: one anchored checkout could not be indexed: {err}");
     }
     Ok(())
 }
 
 async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> CliResult<()> {
+    if refresh.is_none() && limit <= 0 {
+        return Err(CliError::Usage(
+            "--limit must be greater than zero".to_string(),
+        ));
+    }
     if let Some(raw) = refresh {
         let id = db.resolve_memory_id(&raw).await?;
         index_anchored_repo(db, id).await?;

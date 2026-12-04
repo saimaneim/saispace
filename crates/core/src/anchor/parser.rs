@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-21";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-22";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -636,6 +636,7 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
             | "tuple_pattern"
             | "tuple_struct_pattern"
             | "tuple_type"
+            | "subscript"
     );
     if !in_list {
         return false;
@@ -657,7 +658,7 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
             continue;
         }
         if let Some(after) = rest.strip_prefix("//") {
-            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+            rest = after.find(['\r', '\n']).map_or("", |end| &after[end..]);
             continue;
         }
         if let Some(after) = rest.strip_prefix("/*") {
@@ -704,7 +705,7 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
     let singleton_tuple = parent.kind() == "tuple_type" && lang == Lang::Rust;
     if matches!(
         parent.kind(),
-        "tuple" | "tuple_expression" | "tuple_pattern"
+        "tuple" | "tuple_expression" | "tuple_pattern" | "subscript"
     ) || singleton_tuple
     {
         return closing && tuple_has_earlier_comma(node);
@@ -927,6 +928,14 @@ fn is_macro_punct(node: Node<'_>) -> bool {
         })
 }
 
+/// A JSX expression with no named child other than comments is trivia.
+fn jsx_expression_is_empty(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    !node
+        .named_children(&mut cursor)
+        .any(|child| !child.kind().contains("comment"))
+}
+
 fn collect_tokens(
     node: Node<'_>,
     source: &str,
@@ -950,6 +959,10 @@ fn collect_tokens(
     // A comment may expose its `//` or `/*` marker as a child token. Drop the
     // whole subtree: a comment-only edit must keep every hash.
     if node.kind().contains("comment") {
+        return;
+    }
+    // A JSX child with only a comment renders nothing.
+    if node.kind() == "jsx_expression" && jsx_expression_is_empty(node) {
         return;
     }
     // Parentheses that only group or wrap an expression are formatting:
@@ -1904,6 +1917,36 @@ mod tools {
     }
 
     #[test]
+    fn javascript_bare_cr_ends_a_line_comment() {
+        let body = |source: &str| {
+            parse_file("a.js", source, Lang::JavaScript).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_eq!(
+            body("function f() { g([1]); }"),
+            body("function f() { g([1, // note\r]); }")
+        );
+    }
+
+    #[test]
+    fn comment_only_jsx_children_are_trivia() {
+        let body = |source: &str| {
+            parse_file("a.tsx", source, Lang::Tsx).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_eq!(
+            body("function f() { return <div></div>; }"),
+            body("function f() { return <div>{/* note */}</div>; }")
+        );
+        assert_ne!(
+            body("function f() { return <div></div>; }"),
+            body("function f() { return <div>{x}</div>; }")
+        );
+    }
+
+    #[test]
     fn rust_crlf_is_normalized_before_hashing() {
         let body = |source: &[u8]| {
             let text = decode_source("a.rs", source).expect("decode");
@@ -1960,6 +2003,14 @@ mod tools {
         assert_ne!(
             body("def f():\n    return (1)\n", Lang::Python),
             body("def f():\n    return (1,)\n", Lang::Python)
+        );
+        assert_eq!(
+            body("def f():\n    return x[a, b]\n", Lang::Python),
+            body("def f():\n    return x[a, b,]\n", Lang::Python)
+        );
+        assert_ne!(
+            body("def f():\n    return x[a]\n", Lang::Python),
+            body("def f():\n    return x[a,]\n", Lang::Python)
         );
     }
 
