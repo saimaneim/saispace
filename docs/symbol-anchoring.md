@@ -66,6 +66,11 @@ when a file is actually parsed.
 `symbols` are never deleted: a missing file or symbol gets `removed_at`, which
 keeps diagnostics and tests possible.
 
+`anchor status <memory>` and `anchor explain <memory>` evaluate file anchors
+against the current working tree instead of printing their stored verdict, so
+they never report a stale `fresh`. The repository-wide listing still shows the
+last refreshed verdict.
+
 ## Tables
 
 - `symbols`: one row per parsed symbol and its three hashes.
