@@ -675,6 +675,7 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
             "statement_list"
                 | "field_declaration_list"
                 | "var_spec_list"
+                | "interface_type"
                 | "class_body"
                 | "module"
                 | "block"
@@ -1007,6 +1008,16 @@ fn collect_format_specifier(
     }
 }
 
+/// An overload ends with `;`, so a plain function has no prior signature.
+fn follows_overload(node: &Node<'_>, source: &str) -> bool {
+    let mut index = node.start_byte();
+    let bytes = source.as_bytes();
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    index > 0 && bytes[index - 1] == b';'
+}
+
 /// TypeScript overloads precede their implementation as siblings; their
 /// declarations decide which calls type-check, so they belong to its
 /// signature without becoming symbols of their own.
@@ -1115,7 +1126,7 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
             lang,
         );
     }
-    if matches!(lang, Lang::TypeScript | Lang::Tsx) {
+    if matches!(lang, Lang::TypeScript | Lang::Tsx) && follows_overload(&node, source) {
         collect_typescript_overloads(node, source, &name, &mut signature_tokens, lang);
     }
     collect_tokens(

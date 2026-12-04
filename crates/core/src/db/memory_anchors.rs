@@ -253,6 +253,7 @@ enum DiskFile {
     Loaded {
         blake3: String,
         raw: Option<String>,
+        raw_attempted: bool,
         filtered: Option<String>,
         filter_attempted: bool,
     },
@@ -372,17 +373,16 @@ fn disk_file(
     root: &str,
     file: &str,
     cache: &mut HashMap<(String, String), DiskFile>,
+    need_raw: bool,
     need_filter: bool,
 ) -> DiskFile {
     let key = (root.to_string(), file.to_string());
-    if need_filter
-        && matches!(
-            cache.get(&key),
-            Some(DiskFile::Loaded {
-                filter_attempted: false,
-                ..
-            })
-        )
+    if let Some(DiskFile::Loaded {
+        raw_attempted,
+        filter_attempted,
+        ..
+    }) = cache.get(&key)
+        && (need_raw && !raw_attempted || need_filter && !filter_attempted)
     {
         cache.remove(&key);
     }
@@ -395,7 +395,8 @@ fn disk_file(
                 let root_path = Path::new(root);
                 DiskFile::Loaded {
                     blake3: blake3::hash(&bytes).to_hex().to_string(),
-                    raw: git_blob_hash(root_path, &bytes),
+                    raw: need_raw.then(|| git_blob_hash(root_path, &bytes)).flatten(),
+                    raw_attempted: need_raw,
                     // A raw-only verdict never pays for a Git clean filter.
                     filtered: need_filter
                         .then(|| filtered_blob_hash(root_path, file, &bytes))
@@ -432,7 +433,6 @@ fn symbol_state(
     indexed: &HashMap<(String, String), (String, String)>,
     hashes: &mut FileHashes,
     parses: &mut SymbolParses,
-    need_filter: bool,
 ) -> AnchorState {
     let verdict = evaluate_staleness(
         &AnchorSnapshot {
@@ -459,7 +459,7 @@ fn symbol_state(
         // An unknown root belongs to no repository: never fresh.
         return AnchorState::Stale;
     }
-    match disk_file(check.root, check.file, hashes, need_filter) {
+    match disk_file(check.root, check.file, hashes, false, false) {
         // A deleted file is orphaned, not merely stale.
         DiskFile::Missing => AnchorState::Orphaned,
         // Unreadable is unverifiable: never fresh, never orphaned.
@@ -570,7 +570,13 @@ fn file_anchor_state(
     blobs: &mut HashMap<(String, String), DiskFile>,
 ) -> AnchorState {
     let need_filter = anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree";
-    let current = &disk_file(&anchor.repo_root, &anchor.file_path, blobs, need_filter);
+    let current = &disk_file(
+        &anchor.repo_root,
+        &anchor.file_path,
+        blobs,
+        true,
+        need_filter,
+    );
     let current = match current {
         DiskFile::Missing => FileBlob::Missing,
         DiskFile::Unreadable => FileBlob::Unreadable,
@@ -720,12 +726,22 @@ async fn insert_refreshed(
     now: DateTime<Utc>,
 ) -> CoreResult<usize> {
     let mut inserted = 0usize;
-    for (anchor, commit, blob, baseline, _digest) in refreshed {
+    for (anchor, commit, blob, baseline, digest) in refreshed {
         if !deleted.contains(&(anchor.repo_root.clone(), anchor.file_path.clone())) {
             continue;
         }
         // The worktree baseline and the symbol baseline come from the same
-        // observation captured before the transaction.
+        // observation; if the file changed since, keep the old row.
+        if *baseline == "worktree"
+            && let Some(expected) = digest
+            && read_anchor_file(&anchor.repo_root, &anchor.file_path)
+                .bytes()
+                .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
+                .as_deref()
+                != Some(expected.as_str())
+        {
+            continue;
+        }
         let blob = (*blob).clone();
         sqlx::query(
             "INSERT INTO memory_anchors
@@ -1069,14 +1085,9 @@ impl Db {
             }
         }
 
-        let need_filter: BTreeSet<(String, String)> = rows
-            .iter()
-            .filter(|anchor| anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree")
-            .map(|anchor| (anchor.repo_root.clone(), anchor.file_path.clone()))
-            .collect();
         let mut hashes: FileHashes = HashMap::new();
         let (symbol_states, symbol_files) =
-            Self::symbol_anchor_states(&mut tx, memory_ids, &mut hashes, &need_filter).await?;
+            Self::symbol_anchor_states(&mut tx, memory_ids, &mut hashes).await?;
         drop(tx);
 
         let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
@@ -1115,7 +1126,6 @@ impl Db {
         tx: &mut sqlx::SqliteConnection,
         memory_ids: &[Uuid],
         hashes: &mut FileHashes,
-        need_filter: &BTreeSet<(String, String)>,
     ) -> CoreResult<(HashMap<Uuid, AnchorState>, SymbolFiles)> {
         let mut symbol_files = SymbolFiles::new();
         let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
@@ -1194,7 +1204,6 @@ impl Db {
                 &indexed,
                 hashes,
                 &mut parses,
-                need_filter.contains(&(root.clone(), file.clone())),
             );
             symbol_states
                 .entry(memory_id)
