@@ -16,6 +16,7 @@ git -C "$root" worktree add --detach "$work/repo" v0.2.0 >/dev/null
 sai=$(cd "$work/repo" && CARGO_TARGET_DIR="$work/target" \
   cargo build --message-format=json -q -p saispace-cli --bin sai |
   python3 -c 'import json, sys
+found = None
 for line in sys.stdin:
     try:
         message = json.loads(line)
@@ -23,8 +24,9 @@ for line in sys.stdin:
         continue
     target = message.get("target") or {}
     if message.get("executable") and target.get("name") == "sai":
-        print(message["executable"])
-        break')
+        found = message["executable"]
+if found:
+    print(found)')
 
 repo="$work/project"
 mkdir -p "$repo"

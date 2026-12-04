@@ -14,7 +14,8 @@ async fn legacy_anchor(db: &Db, id: uuid::Uuid, repo: &Repo, file: &str) {
     }
     let out = command.output().expect("git");
     let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    db.set_memory_anchors(id, repo.path(), &[file.to_string()], &head)
+    let root = repo.path().canonicalize().expect("root");
+    db.set_memory_anchors(id, &root, &[file.to_string()], &head)
         .await
         .expect("legacy anchor");
 }

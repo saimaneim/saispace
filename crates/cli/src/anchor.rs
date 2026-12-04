@@ -206,7 +206,7 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
         db.add_file_anchor(memory_id, root, &file).await?;
     } else {
         let repo = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let repo_root = repo.to_string_lossy().to_string();
+        let repo_root = saispace_core::db::memory_anchors::root_key(&repo);
         let Some(symbol_id) = db.symbol_id(&repo_root, &file, &args.symbol).await? else {
             return Err(CliError::Usage(format!(
                 "symbol '{}' not found in {}; run `sai anchor index` first",

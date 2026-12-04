@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-14";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-15";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -116,11 +116,16 @@ pub struct ParsedSymbol {
 #[must_use]
 pub fn decode_source(path: &str, bytes: &[u8]) -> Option<String> {
     // Text-only callers skip the offset map that stored spans need.
+    let is_python = std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
     let (bytes, _) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
         Some(rest) => {
-            if python_encoding(rest).is_some_and(|encoding| {
-                !matches!(encoding.to_ascii_lowercase().as_str(), "utf-8" | "utf8")
-            }) {
+            if is_python
+                && python_encoding(rest).is_some_and(|encoding| {
+                    !matches!(encoding.to_ascii_lowercase().as_str(), "utf-8" | "utf8")
+                })
+            {
                 return None;
             }
             (rest, true)
@@ -267,11 +272,15 @@ fn normalize_tokens(lang: Lang, signature: &mut [Token], body: &mut [Token]) {
             normalize_python_newlines(signature);
             normalize_python_newlines(body);
         }
+        Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
+            normalize_python_quotes(signature);
+            normalize_python_quotes(body);
+        }
         Lang::Go => {
             strip_raw_carriage_returns(signature);
             strip_raw_carriage_returns(body);
         }
-        _ => {}
+        Lang::Rust => {}
     }
 }
 
@@ -1581,6 +1590,23 @@ mod tools {
         assert_ne!(
             body("def f(a, b):\n    a // b\n    return a\n"),
             body("def f(a, b):\n    a //= b\n    return a\n"),
+        );
+    }
+
+    #[test]
+    fn moving_an_else_between_blocks_changes_the_hash() {
+        let body = |source: &str| {
+            parse_file("a.py", source, Lang::Python).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_ne!(
+            body(
+                "def f(x):\n    if x:\n        if x:\n            return 1\n        else:\n            return 2\n"
+            ),
+            body(
+                "def f(x):\n    if x:\n        if x:\n            return 1\n    else:\n        return 2\n"
+            )
         );
     }
 
