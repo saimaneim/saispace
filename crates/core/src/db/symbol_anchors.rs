@@ -253,11 +253,20 @@ fn backfill_match(text: &str, symbols: &[(i64, String, String)]) -> Option<(i64,
             let blank = " ".repeat(range.len());
             rest.replace_range(range, &blank);
         }
+        if qualified.contains("::") {
+            // Python and JS spell the same path with a dot.
+            for range in exact_mentions(text, &qualified.replace("::", ".")) {
+                let blank = " ".repeat(range.len());
+                rest.replace_range(range, &blank);
+            }
+        }
     }
     let matches: Vec<&(i64, String, String)> = symbols
         .iter()
         .filter(|(_, qualified, _)| {
             !qualified_mentions(text, qualified).is_empty()
+                || (qualified.contains("::")
+                    && !exact_mentions(text, &qualified.replace("::", ".")).is_empty())
                 || qualified
                     .rsplit("::")
                     .next()
@@ -283,20 +292,39 @@ fn inside_identifier(text: &str, start: usize, end: usize) -> bool {
 }
 
 /// Byte ranges where `text` names the full `name`, not part of a longer one.
-fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
-    if !name.contains("::") {
-        return Vec::new();
-    }
+fn exact_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
     text.match_indices(name)
         .map(|(start, found)| start..start + found.len())
         .filter(|range| !inside_identifier(text, range.start, range.end))
         .collect()
 }
 
+/// Qualified mentions (`Type::name`) only.
+fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+    if name.contains("::") {
+        exact_mentions(text, name)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether the span is part of a path such as `src/run.py`, not a symbol.
+fn inside_path(text: &str, start: usize, end: usize) -> bool {
+    let left = text[..start]
+        .rfind(char::is_whitespace)
+        .map_or(0, |index| index + 1);
+    let right = text[end..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |index| end + index);
+    text[left..right].contains('/')
+}
+
 /// A bare `name`, never part of a longer identifier or of `Other::name`.
 fn mentions_identifier(text: &str, name: &str) -> bool {
-    text.match_indices(name)
-        .any(|(start, found)| !inside_identifier(text, start, start + found.len()))
+    text.match_indices(name).any(|(start, found)| {
+        let end = start + found.len();
+        !inside_identifier(text, start, end) && !inside_path(text, start, end)
+    })
 }
 
 /// Whether `file` still has the content the legacy anchor recorded.
@@ -427,13 +455,12 @@ impl Db {
         for file in files {
             // A run that read the file before someone else changed it must
             // not store its hashes: only the bytes currently on disk count.
-            let on_disk = match std::fs::read(std::path::Path::new(repo_root).join(&file.file_path))
-            {
-                Ok(bytes) => blake3::hash(&bytes).to_hex().to_string(),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => {
+            let on_disk = match read_anchor_file(repo_root, &file.file_path) {
+                AnchorFile::Bytes(bytes) => blake3::hash(&bytes).to_hex().to_string(),
+                AnchorFile::Missing => continue,
+                AnchorFile::Unreadable => {
                     return Err(CoreError::Validation(format!(
-                        "cannot re-read {}: {err}",
+                        "cannot re-read {}; it may be too large or unreadable",
                         file.file_path
                     )));
                 }
@@ -858,24 +885,47 @@ impl Db {
     pub async fn symbol_id_anywhere(
         &self,
         memory_id: Uuid,
+        repo_root: &str,
         file_path: &str,
         qualified_name: &str,
     ) -> CoreResult<Option<i64>> {
-        // Prefer a symbol the memory already anchors in any checkout.
+        // Prefer the memory's binding in this checkout, then any checkout.
         let ids: Vec<i64> = sqlx::query_scalar(
             "SELECT s.id FROM symbols s
-             WHERE s.file_path = ?2 AND s.qualified_name = ?3
-               AND (s.id IN (SELECT symbol_id FROM symbol_anchors WHERE memory_id = ?1)
-                    OR NOT EXISTS (SELECT 1 FROM symbol_anchors WHERE memory_id = ?1))
+             WHERE s.file_path = ?3 AND s.qualified_name = ?4
+               AND (?2 = '' OR s.repo_root = ?2)
+               AND s.id IN (SELECT symbol_id FROM symbol_anchors WHERE memory_id = ?1)
              ORDER BY s.id LIMIT 2",
         )
         .bind(memory_id)
+        .bind(repo_root)
         .bind(file_path)
         .bind(qualified_name)
         .fetch_all(self.pool())
         .await?;
         match ids.as_slice() {
-            [] => Ok(None),
+            [] => {
+                // No binding here: fall back to a migrated or cross-checkout row.
+                let ids: Vec<i64> = sqlx::query_scalar(
+                    "SELECT s.id FROM symbols s
+                     WHERE s.file_path = ?2 AND s.qualified_name = ?3
+                       AND s.id IN (SELECT symbol_id FROM symbol_anchors WHERE memory_id = ?1)
+                     ORDER BY s.id LIMIT 2",
+                )
+                .bind(memory_id)
+                .bind(file_path)
+                .bind(qualified_name)
+                .fetch_all(self.pool())
+                .await?;
+                match ids.as_slice() {
+                    [] => Ok(None),
+                    [id] => Ok(Some(*id)),
+                    _ => Err(CoreError::Validation(format!(
+                        "symbol '{qualified_name}' in {file_path} exists in several checkouts; \
+                         run the command from the right one"
+                    ))),
+                }
+            }
             [id] => Ok(Some(*id)),
             _ => Err(CoreError::Validation(format!(
                 "symbol '{qualified_name}' in {file_path} exists in several checkouts; \
@@ -1258,14 +1308,18 @@ impl Db {
             if current_anchor.as_ref() != Some(&(anchor_commit.clone(), blob_sha.clone())) {
                 continue;
             }
-            let indexed: Option<String> = sqlx::query_scalar(
-                "SELECT blob_sha FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ?2",
+            let indexed: Option<(String, String)> = sqlx::query_as(
+                "SELECT blob_sha, parser_version FROM symbol_parse_meta
+                 WHERE repo_root = ?1 AND file_path = ?2",
             )
             .bind(&repo_root)
             .bind(&file_path)
             .fetch_optional(&mut *tx)
             .await?;
-            if indexed.as_deref() != Some(disk.as_str()) {
+            if indexed.as_ref().map(|(blob, _)| blob.as_str()) != Some(disk.as_str())
+                || indexed.as_ref().map(|(_, version)| version.as_str())
+                    != Some(crate::anchor::PARSER_VERSION)
+            {
                 continue;
             }
             let text = format!("{title}\n{content}");

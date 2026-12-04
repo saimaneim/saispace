@@ -217,7 +217,7 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
             // The memory's own binding wins over a same-named symbol in a
             // different checkout; the repository lookup is the fallback.
             let old_id = match db
-                .symbol_id_anywhere(memory_id, &old_file, old_symbol)
+                .symbol_id_anywhere(memory_id, &repo_root, &old_file, old_symbol)
                 .await?
             {
                 Some(id) => Some(id),

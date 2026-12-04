@@ -88,3 +88,5 @@ FROM symbol_parse_meta m;
 
 DROP TABLE symbol_parse_meta;
 ALTER TABLE symbol_parse_meta_v2 RENAME TO symbol_parse_meta;
+-- Search looks metadata up by path alone, without the repository.
+CREATE INDEX IF NOT EXISTS idx_symbol_parse_meta_file ON symbol_parse_meta(file_path);

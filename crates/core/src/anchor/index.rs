@@ -24,6 +24,8 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
 /// Reads a walked file only when the canonical path stays inside the checkout:
 /// a writer could otherwise swap a symlink between the walk and the read.
 fn read_inside(root: &Path, path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+
     let canonical_root = root.canonicalize()?;
     let canonical = path.canonicalize()?;
     if !canonical.starts_with(&canonical_root) {
@@ -32,7 +34,25 @@ fn read_inside(root: &Path, path: &Path) -> std::io::Result<Vec<u8>> {
             "path is outside the checkout",
         ));
     }
-    std::fs::read(canonical)
+    let metadata = std::fs::metadata(&canonical)?;
+    if !metadata.is_file() || metadata.len() > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file is too large to index",
+        ));
+    }
+    let limit = crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES + 1;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&canonical)?
+        .take(limit)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file grew past the index limit",
+        ));
+    }
+    Ok(bytes)
 }
 
 fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
@@ -224,6 +244,10 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     report.removed += removed;
     report.symbols = symbols;
     for path in to_retire {
+        // A file restored after the walk stays live; a later index parses it.
+        if root.join(&path).is_file() && Lang::from_path(Path::new(&path)).is_some() {
+            continue;
+        }
         let expected = meta.get(&path).map(|(blob, _)| blob.clone());
         report.removed += db
             .mark_file_symbols_removed(&repo_root, &path, head.as_deref(), expected.as_deref())

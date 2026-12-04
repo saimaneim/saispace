@@ -227,18 +227,47 @@ fn normalized_text(node: Node<'_>, source: &str) -> String {
         .collect()
 }
 
+/// Language-specific token normalization applied to both hashes.
+fn normalize_tokens(lang: Lang, signature: &mut [Token], body: &mut [Token]) {
+    match lang {
+        Lang::Python => {
+            normalize_python_quotes(signature);
+            normalize_python_quotes(body);
+        }
+        Lang::Go => {
+            strip_raw_carriage_returns(signature);
+            strip_raw_carriage_returns(body);
+        }
+        _ => {}
+    }
+}
+
+/// Go discards carriage returns inside a raw string literal.
+fn strip_raw_carriage_returns(tokens: &mut [Token]) {
+    for token in tokens {
+        if token.kind.starts_with("raw_string_literal_content") {
+            token.text = token.text.replace('\r', "");
+        }
+    }
+}
+
 /// Python treats `'ok'` and `"ok"` as the same value; keep prefixes such as
 /// `b` or `f` and normalize only the delimiter quote.
 fn normalize_python_quotes(tokens: &mut [Token]) {
     for token in tokens {
         let quote_token =
             token.kind.starts_with("string_start") || token.kind.starts_with("string_end");
-        if quote_token && let Some(quote) = token.text.pop() {
-            token.text.push(if quote == '\'' || quote == '"' {
-                '"'
-            } else {
-                quote
-            });
+        if quote_token {
+            let quotes = token
+                .text
+                .chars()
+                .rev()
+                .take_while(|c| *c == '\'' || *c == '"')
+                .count();
+            if quotes > 0 {
+                token.text.truncate(token.text.len() - quotes);
+                token.text.extend(std::iter::repeat_n('"', quotes));
+            }
         }
     }
 }
@@ -268,11 +297,17 @@ fn name_of(node: Node<'_>, source: &str) -> Option<String> {
         });
     }
     node.child_by_field_name("name").map(|name| {
-        // `[ "run" ]` and `["run"]` name the same method.
-        if name.kind() == "computed_property_name" {
-            computed_name(name, source)
-        } else {
-            text(name, source).to_string()
+        // `[ "run" ]` and `["run"]` name the same method, and `"run"` and
+        // `'run'` name the same property.
+        match name.kind() {
+            "computed_property_name" => computed_name(name, source),
+            "string" => {
+                let raw = text(name, source);
+                raw.get(1..raw.len().saturating_sub(1))
+                    .unwrap_or(raw)
+                    .to_string()
+            }
+            _ => text(name, source).to_string(),
         }
     })
 }
@@ -450,6 +485,7 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
                 | "array_expression"
                 | "array_pattern"
                 | "where_clause"
+                | "match_arm"
                 | "object"
                 | "list"
                 | "dictionary"
@@ -471,9 +507,9 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
         }
         next = sibling.next_sibling();
     }
-    // A `where_clause` ends with its optional comma, so nothing follows it.
+    // A `where_clause` or `match_arm` ends with its optional comma.
     node.parent()
-        .is_some_and(|parent| parent.kind() == "where_clause")
+        .is_some_and(|parent| matches!(parent.kind(), "where_clause" | "match_arm"))
 }
 
 /// A JavaScript or TypeScript statement may end with or without `;`, and Go
@@ -483,10 +519,12 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
     if node.kind() != ";" {
         return false;
     }
-    if node
-        .parent()
-        .is_some_and(|parent| matches!(parent.kind(), "statement_list" | "field_declaration_list"))
-    {
+    if node.parent().is_some_and(|parent| {
+        matches!(
+            parent.kind(),
+            "statement_list" | "field_declaration_list" | "class_body" | "module" | "block"
+        )
+    }) {
         return true;
     }
     let Some(parent) = node.parent() else {
@@ -620,13 +658,12 @@ fn collect_tokens(
         if structural {
             out.push(Token::new("node_start", node.kind()));
         }
-        if node.kind() == "raw_string_literal" {
+        if node.kind() == "raw_string_literal"
+            && let Some(quote) = text(node, source).find('"')
+        {
             // The `r`, `br` or `r#` prefix is a hidden grammar token, so it
             // never reaches a leaf: changing `r"x"` to `br"x"` is semantic.
-            let prefix: String = text(node, source)
-                .chars()
-                .take_while(|c| *c != '"')
-                .collect();
+            let prefix = &text(node, source)[..quote];
             if !prefix.is_empty() {
                 out.push(Token::new("raw_string_prefix", prefix));
             }
@@ -766,6 +803,9 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
             if parent.kind() == "foreign_mod_item" {
                 if let Some(body) = parent.child_by_field_name("body") {
                     let mut header = Vec::new();
+                    for attribute in leading_attributes(parent) {
+                        collect_tokens(attribute, source, attribute.end_byte(), 0, &mut header);
+                    }
                     collect_tokens(parent, source, body.start_byte(), 0, &mut header);
                     header.extend(signature_tokens);
                     signature_tokens = header;
@@ -793,10 +833,7 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     if let Some(body) = body {
         collect_tokens(body, source, body.end_byte(), 0, &mut body_tokens);
     }
-    if lang == Lang::Python {
-        normalize_python_quotes(&mut signature_tokens);
-        normalize_python_quotes(&mut body_tokens);
-    }
+    normalize_tokens(lang, &mut signature_tokens, &mut body_tokens);
     let signature_hash = signature_hash(&signature_tokens);
     let body_hash = body_hash(&body_tokens);
     Some(ParsedSymbol {
@@ -1197,6 +1234,47 @@ mod tools {
         assert_eq!(
             decode_source("a.py", source),
             Some("# first\r# second\r# coding: latin-1\nx = '\u{e9}'\n".to_string())
+        );
+    }
+
+    #[test]
+    fn formatting_edges_keep_the_same_hash() {
+        let body = |source: &str, lang| parse_file("a", source, lang).unwrap()[0].body_hash.clone();
+        assert_eq!(
+            body("def f():\n    g(); h()\n", Lang::Python),
+            body("def f():\n    g()\n    h()\n", Lang::Python)
+        );
+        assert_eq!(
+            body("def f():\n    return \"\"\"ok\"\"\"\n", Lang::Python),
+            body("def f():\n    return \'\'\'ok\'\'\'\n", Lang::Python)
+        );
+        assert_eq!(
+            body("fn f(x: i32) { match x { _ => 1 } }", Lang::Rust),
+            body("fn f(x: i32) { match x { _ => 1, } }", Lang::Rust)
+        );
+        assert_eq!(
+            body("package p\nfunc f() { s := `a\nb` }\n", Lang::Go),
+            body("package p\nfunc f() { s := `a\r\nb` }\n", Lang::Go)
+        );
+        assert_eq!(
+            body("class A {\n  x = 1\n  y = 2\n}\n", Lang::JavaScript),
+            body("class A {\n  x = 1;\n  y = 2\n}\n", Lang::JavaScript)
+        );
+    }
+
+    #[test]
+    fn a_quoted_javascript_method_is_named_by_its_key() {
+        let name = |source: &str| {
+            parse_file("a.js", source, Lang::JavaScript)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.kind == "method")
+                .expect("method")
+                .qualified_name
+        };
+        assert_eq!(
+            name("class A { \"run\"() {} }"),
+            name("class A { 'run'() {} }")
         );
     }
 

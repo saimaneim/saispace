@@ -11,8 +11,8 @@ asserts that known searches still return the same memories. The CLI test with
 the same fixture runs `sai memory search` through the real command path.
 
 `crates/core/tests/upgrade_from_v0_2_0.rs` does the same for `v0_2_0.sqlite`:
-it migrates the fixture to the current schema and asserts the same rows and
-searches survive.
+it migrates the fixture to the current schema, compares row counts for the
+selected tables and checks the first result of five searches.
 
 Regenerate `v0_1_0.sqlite` with `scripts/make-v0-1-0-fixture.sh` and
 `v0_2_0.sqlite` with `scripts/make-v0-2-0-fixture.sh`; the seed values live in
