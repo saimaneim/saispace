@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-25";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-26";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -513,10 +513,11 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
 
 fn go_receiver(node: Node<'_>, source: &str) -> Option<String> {
     let receiver = node.child_by_field_name("receiver")?;
-    if let Some(ty) = receiver
-        .named_child(0)
-        .and_then(|parameter| parameter.child_by_field_name("type"))
-    {
+    let mut receiver_cursor = receiver.walk();
+    let parameter = receiver
+        .named_children(&mut receiver_cursor)
+        .find(|child| child.kind() == "parameter_declaration");
+    if let Some(ty) = parameter.and_then(|parameter| parameter.child_by_field_name("type")) {
         let text = normalized_text(ty, source, Lang::Go);
         let text = text.split('[').next().unwrap_or(&text);
         return Some(
@@ -883,6 +884,11 @@ fn collect_deep(
             || is_optional_trailing_comma(current, source, lang)
             || is_optional_terminator(current)
         {
+            continue;
+        }
+        if current.kind() == "token_tree" {
+            // Leaves only: reuse the adjacency-aware walk without recursion.
+            collect_children(current, source, end_byte, level, out, lang);
             continue;
         }
         if current.kind() == "format_specifier" {
@@ -1281,13 +1287,12 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
                 );
             }
             collect_tokens(parent, source, end, 0, &mut header, Lang::Rust);
-            if parent.kind() != "mod_item" {
-                return Some(header);
-            }
-            if let Some(body) = body {
+            if parent.kind() == "mod_item"
+                && let Some(body) = body
+            {
                 let mut cursor = body.walk();
                 for child in body.children(&mut cursor) {
-                    if matches!(child.kind(), "{" | "}") {
+                    if matches!(child.kind(), "{" | "}") || child.kind().contains("comment") {
                         continue;
                     }
                     if !child.kind().contains("attribute") {
@@ -1754,12 +1759,26 @@ mod tools {
     }
 
     #[test]
+    fn rust_macro_punctuation_survives_the_depth_cap() {
+        let body = |macro_source: &str| {
+            let inner = (0..300).fold(format!("probe!({macro_source})"), |inner, _| {
+                format!("1 + ({inner})")
+            });
+            let source = format!("fn f() {{ {inner}; }}");
+            parse_file("a.rs", &source, Lang::Rust).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_ne!(body("probe!(+ +)"), body("probe!(++)"));
+    }
+
+    #[test]
     fn rust_module_cfg_attributes_change_method_signatures() {
         let run = |source: &str| {
             parse_file("a.rs", source, Lang::Rust)
                 .unwrap()
                 .into_iter()
-                .find(|symbol| symbol.qualified_name == "api::run")
+                .find(|symbol| symbol.qualified_name.ends_with("::run"))
                 .expect("run")
                 .signature_hash
         };
@@ -1770,6 +1789,10 @@ mod tools {
         assert_ne!(
             run("mod api { #![cfg(unix)] pub fn run() {} }\n"),
             run("mod api { #![cfg(windows)] pub fn run() {} }\n")
+        );
+        assert_ne!(
+            run("#[cfg(unix)] mod api { impl S { fn run() {} } }\n"),
+            run("#[cfg(windows)] mod api { impl S { fn run() {} } }\n")
         );
     }
 
@@ -2434,6 +2457,22 @@ mod tools {
         let names: Vec<_> = grouped.iter().map(|s| s.qualified_name.as_str()).collect();
         assert!(names.contains(&"B"), "{names:?}");
         assert!(!names.contains(&"A::B"), "{names:?}");
+    }
+
+    #[test]
+    fn go_receiver_ignores_leading_comments() {
+        let symbols = parse_file(
+            "a.go",
+            "package p\nfunc (/* first */ t T /* last */) Run() {}\n",
+            Lang::Go,
+        )
+        .unwrap();
+        assert!(
+            symbols
+                .iter()
+                .any(|symbol| symbol.qualified_name == "T::Run"),
+            "{symbols:?}"
+        );
     }
 
     #[test]
