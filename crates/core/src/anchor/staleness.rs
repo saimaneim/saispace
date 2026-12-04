@@ -119,6 +119,9 @@ pub fn evaluate_staleness(
             StalenessVerdict::Fresh
         };
     }
+    if !current.file_exists {
+        return StalenessVerdict::Orphaned(StaleReason::FileRemoved);
+    }
     if current.removed {
         return StalenessVerdict::Orphaned(StaleReason::SymbolRemoved);
     }

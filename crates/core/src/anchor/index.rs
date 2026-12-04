@@ -159,6 +159,11 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     for (relative, path) in targets {
         let bytes = std::fs::read(&path)
             .map_err(|err| CoreError::Validation(format!("cannot read {relative}: {err}")))?;
+        if bytes.len() as u64 > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES {
+            // Anchoring cannot read it either: do not advertise its symbols.
+            report.skipped += 1;
+            continue;
+        }
         read_paths.insert(relative.clone());
         let Some(lang) = Lang::from_path(&path) else {
             continue;
@@ -202,8 +207,9 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     report.removed += removed;
     report.symbols = symbols;
     for path in to_retire {
+        let expected = meta.get(&path).map(|(blob, _)| blob.clone());
         report.removed += db
-            .mark_file_symbols_removed(&repo_root, &path, head.as_deref())
+            .mark_file_symbols_removed(&repo_root, &path, head.as_deref(), expected.as_deref())
             .await?;
     }
     if let Some(commit) = head

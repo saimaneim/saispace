@@ -160,8 +160,10 @@ pub fn files_in_text(root: &Path, text: &str, max: usize) -> Vec<String> {
         if !looks_like_path || token.contains("://") || token.starts_with('/') {
             continue;
         }
-        if root.join(token).is_file() {
-            found.insert(token.to_string());
+        if let Some(relative) = relative_posix(root, &root.join(token))
+            && root.join(&relative).is_file()
+        {
+            found.insert(relative);
         }
     }
     found.into_iter().collect()
@@ -194,7 +196,10 @@ pub(crate) enum AnchorFile {
 pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
     let joined = Path::new(root).join(file);
     let Ok(canonical_root) = Path::new(root).canonicalize() else {
-        return AnchorFile::Unreadable;
+        return match std::fs::metadata(root) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorFile::Missing,
+            _ => AnchorFile::Unreadable,
+        };
     };
     let Ok(candidate) = joined.canonicalize() else {
         return match std::fs::metadata(&joined) {
@@ -205,8 +210,10 @@ pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
     if !candidate.starts_with(&canonical_root) {
         return AnchorFile::Unreadable;
     }
-    let Ok(metadata) = std::fs::metadata(&candidate) else {
-        return AnchorFile::Missing;
+    let metadata = match std::fs::metadata(&candidate) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return AnchorFile::Missing,
+        Err(_) => return AnchorFile::Unreadable,
     };
     if !metadata.is_file() || metadata.len() > MAX_ANCHOR_FILE_BYTES {
         return AnchorFile::Unreadable;
@@ -443,43 +450,39 @@ enum AnchorCheck {
 
 /// Checks every file anchor against the checkout, keeping the commit and blob
 /// of the ones that can be refreshed.
-fn refreshable_anchors(
-    anchors: &[MemoryAnchor],
-) -> crate::error::CoreResult<Vec<(&MemoryAnchor, AnchorCheck)>> {
+fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCheck)> {
     let mut checks = Vec::new();
     for anchor in anchors {
         let root = Path::new(&anchor.repo_root);
-        let path = root.join(&anchor.file_path);
-        let check = match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => {
-                let commit = head_commit(root).ok_or_else(|| {
-                    crate::error::CoreError::Validation(format!(
-                        "{} is not a Git repository with a commit",
-                        root.display()
-                    ))
-                })?;
-                // Resolve the blob from that same commit, not from a later HEAD.
-                let blob = git(
+        let check = match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
+            AnchorFile::Missing => AnchorCheck::Missing,
+            AnchorFile::Unreadable => AnchorCheck::Inconclusive,
+            AnchorFile::Bytes(bytes) => {
+                let Some(commit) = head_commit(root) else {
+                    // A checkout without HEAD cannot prove a baseline.
+                    checks.push((anchor, AnchorCheck::Inconclusive));
+                    continue;
+                };
+                let raw = git_blob_hash(root, &bytes);
+                let committed = git(
                     root,
                     &["rev-parse", &format!("{commit}:{}", anchor.file_path)],
                 )
                 .map(|sha| sha.trim().to_string())
-                // An untracked file has no committed blob; hash the working
-                // tree so later edits still compare against content.
-                .or_else(|| {
-                    git(root, &["hash-object", "--", &anchor.file_path])
-                        .map(|sha| sha.trim().to_string())
-                })
                 .filter(|sha| !sha.is_empty());
+                // Keep the anchor's baseline mode: a working-tree anchor stays
+                // on raw bytes even when the file has uncommitted edits.
+                let blob = if raw.is_some() && anchor.blob_sha == raw {
+                    raw
+                } else {
+                    committed.or(raw)
+                };
                 AnchorCheck::Refresh { commit, blob }
             }
-            Ok(_) => AnchorCheck::Missing,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorCheck::Missing,
-            Err(_) => AnchorCheck::Inconclusive,
         };
         checks.push((anchor, check));
     }
-    Ok(checks)
+    checks
 }
 
 impl Db {
@@ -795,13 +798,17 @@ impl Db {
             symbol_query.build_query_as().fetch_all(&mut *tx).await?;
 
         let mut indexed: HashMap<(String, String), String> = HashMap::new();
-        if !symbol_rows.is_empty() {
+        let paths: BTreeSet<&String> = symbol_rows
+            .iter()
+            .map(|(_, _, _, _, _, _, _, file_path, _, _)| file_path)
+            .collect();
+        for chunk in paths.into_iter().collect::<Vec<_>>().chunks(500) {
             let mut meta_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
                 "SELECT repo_root, file_path, blob_sha FROM symbol_parse_meta WHERE file_path IN (",
             );
             let mut meta_separated = meta_query.separated(", ");
-            for (_, _, _, _, _, _, _, file_path, _, _) in &symbol_rows {
-                meta_separated.push_bind(file_path);
+            for file_path in chunk {
+                meta_separated.push_bind(*file_path);
             }
             meta_separated.push_unseparated(")");
             for (root, file, blob) in meta_query
@@ -890,7 +897,7 @@ impl Db {
                 "none of the anchored symbols exist any more".to_string(),
             ));
         }
-        let checks = refreshable_anchors(&anchors)?;
+        let checks = refreshable_anchors(&anchors);
         let refreshed: Vec<(&MemoryAnchor, &String, &Option<String>)> = checks
             .iter()
             .filter_map(|(anchor, check)| match check {
@@ -1065,32 +1072,46 @@ impl Db {
     ///
     /// Returns an error if the memories or their anchors cannot be read.
     pub async fn stale_anchors(&self, limit: i64) -> CoreResult<Vec<StaleAnchor>> {
-        let rows: Vec<(Uuid, String, String, String, String)> = sqlx::query_as(
-            "SELECT m.id, m.title, a.repo_root, a.file_path, a.anchor_commit
+        let rows: Vec<(Uuid, String, String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT m.id, m.title, a.repo_root, a.file_path, a.anchor_commit, a.blob_sha
              FROM memory_anchors a JOIN memories m ON m.id = a.memory_id
              WHERE m.superseded_by IS NULL
              ORDER BY m.updated_at DESC",
         )
         .fetch_all(self.pool())
         .await?;
-        // One Git call per commit, then a lookup per file.
+        // One Git call per commit, only for anchors without a blob.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
-        for (_, _, root, _, commit) in &rows {
-            changed
-                .entry((root.clone(), commit.clone()))
-                .or_insert_with(|| changed_paths(Path::new(root), commit));
+        for (_, _, root, _, commit, blob) in &rows {
+            if blob.is_none() {
+                changed
+                    .entry((root.clone(), commit.clone()))
+                    .or_insert_with(|| changed_paths(Path::new(root), commit));
+            }
         }
         let mut out = Vec::new();
-        for (memory_id, title, root, file, commit) in rows {
-            let exists = Path::new(&root).join(&file).exists();
-            let state = if exists {
-                match changed.get(&(root, commit)) {
-                    Some(Some(paths)) if paths.contains(&file) => AnchorState::Stale,
-                    Some(Some(_)) => AnchorState::Fresh,
-                    _ => AnchorState::Stale,
+        for (memory_id, title, root, file, commit, blob) in rows {
+            let state = match read_anchor_file(&root, &file) {
+                AnchorFile::Missing => AnchorState::Orphaned,
+                AnchorFile::Unreadable => AnchorState::Stale,
+                AnchorFile::Bytes(bytes) => {
+                    if let Some(blob) = &blob {
+                        let root_path = Path::new(&root);
+                        let current = git_blob_hash(root_path, &bytes)
+                            .or_else(|| filtered_blob_hash(root_path, &file, &bytes));
+                        if current.as_deref() == Some(blob.as_str()) {
+                            AnchorState::Fresh
+                        } else {
+                            AnchorState::Stale
+                        }
+                    } else {
+                        match changed.get(&(root, commit)) {
+                            Some(Some(paths)) if paths.contains(&file) => AnchorState::Stale,
+                            Some(Some(_)) => AnchorState::Fresh,
+                            _ => AnchorState::Stale,
+                        }
+                    }
                 }
-            } else {
-                AnchorState::Orphaned
             };
             if state != AnchorState::Fresh {
                 out.push(StaleAnchor {
