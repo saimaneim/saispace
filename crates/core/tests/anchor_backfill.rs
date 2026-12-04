@@ -222,3 +222,32 @@ async fn backfill_ignores_a_name_inside_a_unicode_identifier() {
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
 }
+
+#[tokio::test]
+async fn backfill_ignores_a_filename_mention_and_accepts_a_dotted_qualified_name() {
+    let repo = Repo::new();
+    repo.write(
+        "src/run.py",
+        "class A:\n    def run(self):\n        return 1\n",
+    );
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+
+    let path_only = memory(&db, "See src/run.py", "See src/run.py for details").await;
+    db.add_file_anchor(path_only, repo.path(), "src/run.py")
+        .await
+        .expect("anchor");
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "a filename is not a symbol mention"
+    );
+
+    let dotted = memory(&db, "Call A.run", "Call A.run() at startup").await;
+    db.add_file_anchor(dotted, repo.path(), "src/run.py")
+        .await
+        .expect("anchor");
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+    assert_eq!(status(&db, dotted).await[0].qualified_name, "A::run");
+}

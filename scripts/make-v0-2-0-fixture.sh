@@ -13,17 +13,14 @@ work=$(mktemp -d)
 trap 'git -C "$root" worktree remove --force "$work/repo" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 
 git -C "$root" worktree add --detach "$work/repo" v0.2.0 >/dev/null
-(
-  cd "$work/repo"
-  CARGO_TARGET_DIR="$work/target" cargo build -q -p saispace-cli
-)
+sai=$(cd "$work/repo" && CARGO_TARGET_DIR="$work/target" \
+  cargo build --message-format=json -q -p saispace-cli --bin sai |
+  sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
 
 repo="$work/project"
 mkdir -p "$repo"
 git -C "$repo" init -q
 export SAISPACE_DB_PATH="$work/saispace.db"
-# CARGO_BUILD_TARGET can move the binary under target/<triple>/debug.
-sai=$(find "$work/target" -type f -name sai -perm -u+x | head -n 1)
 if [ -z "$sai" ]; then
   echo "could not find the built sai binary" >&2
   exit 1

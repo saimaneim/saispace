@@ -10,6 +10,7 @@ use crate::error::CoreResult;
 use crate::models::AnchorState;
 use chrono::Utc;
 use std::collections::{BTreeSet, HashMap};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use uuid::Uuid;
@@ -218,8 +219,18 @@ pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
     if !metadata.is_file() || metadata.len() > MAX_ANCHOR_FILE_BYTES {
         return AnchorFile::Unreadable;
     }
-    match std::fs::read(&candidate) {
-        Ok(bytes) => AnchorFile::Bytes(bytes),
+    let mut bytes = Vec::new();
+    match std::fs::File::open(&candidate) {
+        Ok(file) => {
+            let limit = MAX_ANCHOR_FILE_BYTES + 1;
+            if file.take(limit).read_to_end(&mut bytes).is_err() {
+                return AnchorFile::Unreadable;
+            }
+            if bytes.len() as u64 > MAX_ANCHOR_FILE_BYTES {
+                return AnchorFile::Unreadable;
+            }
+            AnchorFile::Bytes(bytes)
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorFile::Missing,
         Err(_) => AnchorFile::Unreadable,
     }
@@ -511,7 +522,14 @@ impl Db {
             let blob = git(repo_root, &["rev-parse", &format!("HEAD:{file}")])
                 .map(|sha| sha.trim().to_string())
                 .or_else(|| {
-                    git(repo_root, &["hash-object", "--", file]).map(|sha| sha.trim().to_string())
+                    // Never block on a FIFO or device: only regular files.
+                    std::fs::metadata(repo_root.join(file))
+                        .ok()
+                        .filter(|meta| meta.is_file() && meta.len() <= MAX_ANCHOR_FILE_BYTES)
+                        .and_then(|_| {
+                            git(repo_root, &["hash-object", "--", file])
+                                .map(|sha| sha.trim().to_string())
+                        })
                 })
                 .filter(|sha| !sha.is_empty());
             sqlx::query(
@@ -1090,28 +1108,32 @@ impl Db {
             }
         }
         let mut out = Vec::new();
+        let mut hashes: HashMap<(String, String), FileBlob> = HashMap::new();
         for (memory_id, title, root, file, commit, blob) in rows {
-            let state = match read_anchor_file(&root, &file) {
-                AnchorFile::Missing => AnchorState::Orphaned,
-                AnchorFile::Unreadable => AnchorState::Stale,
-                AnchorFile::Bytes(bytes) => {
-                    if let Some(blob) = &blob {
+            let current = hashes
+                .entry((root.clone(), file.clone()))
+                .or_insert_with(|| match read_anchor_file(&root, &file) {
+                    AnchorFile::Missing => FileBlob::Missing,
+                    AnchorFile::Unreadable => FileBlob::Unreadable,
+                    AnchorFile::Bytes(bytes) => {
                         let root_path = Path::new(&root);
-                        let current = git_blob_hash(root_path, &bytes)
-                            .or_else(|| filtered_blob_hash(root_path, &file, &bytes));
-                        if current.as_deref() == Some(blob.as_str()) {
-                            AnchorState::Fresh
-                        } else {
-                            AnchorState::Stale
-                        }
-                    } else {
-                        match changed.get(&(root, commit)) {
-                            Some(Some(paths)) if paths.contains(&file) => AnchorState::Stale,
-                            Some(Some(_)) => AnchorState::Fresh,
-                            _ => AnchorState::Stale,
-                        }
+                        FileBlob::Blob(
+                            git_blob_hash(root_path, &bytes)
+                                .or_else(|| filtered_blob_hash(root_path, &file, &bytes)),
+                        )
                     }
+                });
+            let state = match (blob.as_deref(), current) {
+                (_, FileBlob::Missing) => AnchorState::Orphaned,
+                (Some(blob), FileBlob::Blob(Some(current))) if current == blob => {
+                    AnchorState::Fresh
                 }
+                (_, FileBlob::Unreadable) | (Some(_), FileBlob::Blob(_)) => AnchorState::Stale,
+                (None, FileBlob::Blob(_)) => match changed.get(&(root, commit)) {
+                    Some(Some(paths)) if paths.contains(&file) => AnchorState::Stale,
+                    Some(Some(_)) => AnchorState::Fresh,
+                    _ => AnchorState::Stale,
+                },
             };
             if state != AnchorState::Fresh {
                 out.push(StaleAnchor {

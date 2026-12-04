@@ -19,8 +19,9 @@ generated `parser.c` when a grammar crate moves.
 
 Exact pins make `anchor::PARSER_VERSION` deterministic. A dependency pin alone
 does not invalidate `symbol_parse_meta`: bump the `PARSER_VERSION` literal in
-`crates/core/src/anchor/parser.rs` whenever a grammar update or a change to
-token normalization affects parser output.
+`crates/core/src/anchor/parser.rs` whenever a grammar update, a token
+normalization change or a change to how symbols are extracted (names, kinds,
+ranges) affects parser output.
 
 ## Other
 

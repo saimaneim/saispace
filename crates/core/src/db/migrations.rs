@@ -346,7 +346,8 @@ fn verify_state(state: &MigrationState) -> CoreResult<()> {
                  by a different build"
             )));
         };
-        if *recorded != lf_legacy_checksum(migration)
+        if *recorded != legacy_checksum(migration)
+            && *recorded != lf_legacy_checksum(migration)
             && *recorded != crlf_legacy_checksum(migration)
         {
             return Err(CoreError::Schema(format!(
@@ -366,7 +367,10 @@ fn verify_state(state: &MigrationState) -> CoreResult<()> {
             )));
         };
         let expected = checksum(migration);
-        if row.checksum != lf_checksum(migration) && row.checksum != crlf_checksum(migration) {
+        if row.checksum != checksum(migration)
+            && row.checksum != lf_checksum(migration)
+            && row.checksum != crlf_checksum(migration)
+        {
             return Err(CoreError::Schema(format!(
                 "checksum mismatch for migration {} ({}): recorded {}, file is {expected}. \
                  Restore the original migration or a database backup",
