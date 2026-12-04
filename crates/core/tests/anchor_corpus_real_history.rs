@@ -141,6 +141,13 @@ async fn anchor_corpus_real_history() {
     let mut new: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
     let mut broken = std::collections::HashSet::new();
     for file in &changed {
+        let Ok(metadata) = std::fs::metadata(repo.join(file)) else {
+            continue;
+        };
+        if metadata.len() > saispace_core::db::memory_anchors::MAX_ANCHOR_FILE_BYTES {
+            broken.insert(file.clone());
+            continue;
+        }
         let Ok(bytes) = std::fs::read(repo.join(file)) else {
             continue;
         };

@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-17";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-18";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -132,9 +132,8 @@ pub fn decode_source_with_offsets(
     let (bytes, offset) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
         Some(rest) => {
             if is_python
-                && python_encoding(rest).is_some_and(|encoding| {
-                    !matches!(encoding.to_ascii_lowercase().as_str(), "utf-8" | "utf8")
-                })
+                && python_encoding(rest)
+                    .is_some_and(|encoding| !is_utf8_name(&canonical_encoding(&encoding)))
             {
                 return None;
             }
@@ -144,10 +143,11 @@ pub fn decode_source_with_offsets(
     };
     let decoded = if is_python {
         if let Some(encoding) = python_encoding(bytes) {
-            match encoding.to_ascii_lowercase().as_str() {
+            let encoding = canonical_encoding(&encoding);
+            match encoding.as_str() {
                 "latin-1" | "latin1" | "iso-8859-1" => Some(bytes_decoded(bytes)),
                 "ascii" | "us-ascii" => bytes.is_ascii().then(|| (bytes_iter(bytes), None)),
-                "utf-8" | "utf8" => std::str::from_utf8(bytes)
+                name if is_utf8_name(name) => std::str::from_utf8(bytes)
                     .ok()
                     .map(|text| (text.to_string(), None)),
                 // Python accepts many aliases we do not implement: never guess.
@@ -238,6 +238,15 @@ fn bytes_iter(bytes: &[u8]) -> String {
 
 /// The cookie in one comment line: PEP 263 `coding:` and Vim's
 /// `fileencoding=`. The earliest marker wins, as in Python.
+fn canonical_encoding(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
+/// The spellings `CPython` accepts for UTF-8.
+fn is_utf8_name(name: &str) -> bool {
+    matches!(name, "utf-8" | "utf8" | "utf-8-sig")
+}
+
 fn encoding_in_line(line: &str) -> Option<String> {
     let rest = line.trim_start().strip_prefix('#')?;
     let mut best: Option<(usize, String)> = None;
@@ -468,7 +477,9 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
                 Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
                 "class_definition" | "class_declaration" | "abstract_class_declaration" | "class",
             )
-            | (Lang::Python, "function_definition") => name_of(parent, source, lang),
+            | (Lang::Python | Lang::Rust, "function_definition" | "function_item") => {
+                name_of(parent, source, lang)
+            }
             // A Go `type_spec` is named by itself: siblings in a grouped
             // `type (...)` must not become its namespace.
             _ => None,
@@ -650,7 +661,13 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
     if node.parent().is_some_and(|parent| {
         matches!(
             parent.kind(),
-            "statement_list" | "field_declaration_list" | "class_body" | "module" | "block"
+            "statement_list"
+                | "field_declaration_list"
+                | "class_body"
+                | "module"
+                | "block"
+                | "function_signature"
+                | "method_signature"
         )
     }) {
         return true;
@@ -731,7 +748,12 @@ fn collect_parenthesized(
             continue;
         }
         for child in children {
-            collect_tokens(child, source, end_byte, depth, out, lang);
+            let child_depth = if child.kind() == "parenthesized_expression" {
+                depth + 1
+            } else {
+                depth
+            };
+            collect_tokens(child, source, end_byte, child_depth, out, lang);
         }
         break;
     }

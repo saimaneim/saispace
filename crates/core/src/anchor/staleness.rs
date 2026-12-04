@@ -125,7 +125,9 @@ pub fn evaluate_staleness(
     if current.removed {
         return StalenessVerdict::Orphaned(StaleReason::SymbolRemoved);
     }
-    match policy.anchor_kind {
+    // The recorded hash belongs to the anchor's own kind, not the policy: a
+    // body hash checked as a signature would always differ.
+    match anchor.kind {
         AnchorKind::Body if current.body_hash != anchor.hash => {
             StalenessVerdict::Stale(StaleReason::BodyChanged)
         }

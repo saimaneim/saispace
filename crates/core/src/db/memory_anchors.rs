@@ -23,7 +23,7 @@ const MAX_EVALUATED: usize = 64;
 const MAX_CHANGED_PATHS: usize = 4_000;
 /// A source file this large is not a checkout file we should read on the
 /// search path, so its anchor is never proven fresh.
-pub(crate) const MAX_ANCHOR_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_ANCHOR_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Files whose state a symbol anchor of that memory already decides.
 type SymbolFiles = BTreeSet<(Uuid, String, String)>;
@@ -59,6 +59,7 @@ type StaleAnchorRow = (
     String,
     String,
     Option<String>,
+    String,
     String,
 );
 
@@ -1443,7 +1444,7 @@ impl Db {
     pub async fn stale_anchors(&self, limit: i64) -> CoreResult<Vec<StaleAnchor>> {
         let rows: Vec<StaleAnchorRow> = sqlx::query_as(
             "SELECT m.id, m.title, a.repo_root, a.file_path, a.anchor_commit,
-                        m.updated_at, a.blob_sha, a.baseline_kind
+                        m.updated_at, a.blob_sha, a.baseline_kind, a.origin
                  FROM memory_anchors a JOIN memories m ON m.id = a.memory_id
                  WHERE m.superseded_by IS NULL",
         )
@@ -1451,13 +1452,21 @@ impl Db {
         .await?;
         // One Git call per commit, only for anchors without a blob.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
-        for (_, _, root, _, commit, _, blob, _) in &rows {
+        for (_, _, root, _, commit, _, blob, _, _) in &rows {
             if blob.is_none() {
                 changed
                     .entry((root.clone(), commit.clone()))
                     .or_insert_with(|| changed_paths(Path::new(root), commit));
             }
         }
+        let symbol_files: BTreeSet<(Uuid, String, String)> = sqlx::query_as(
+            "SELECT DISTINCT a.memory_id, s.repo_root, s.file_path
+             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id",
+        )
+        .fetch_all(self.pool())
+        .await?
+        .into_iter()
+        .collect();
         let mut hashes: HashMap<(String, String), DiskFile> = HashMap::new();
         let mut merged: StaleMap = HashMap::new();
         let mut remember = |memory_id: Uuid,
@@ -1486,7 +1495,13 @@ impl Db {
                     },
                 ));
         };
-        for (memory_id, title, root, file, commit, updated_at, blob, baseline) in &rows {
+        for (memory_id, title, root, file, commit, updated_at, blob, baseline, origin) in &rows {
+            if origin == "backfill"
+                && symbol_files.contains(&(*memory_id, root.clone(), file.clone()))
+            {
+                // Search suppresses this row: the symbol verdict decides.
+                continue;
+            }
             let state = file_anchor_state(
                 &Anchor {
                     memory_id: *memory_id,
