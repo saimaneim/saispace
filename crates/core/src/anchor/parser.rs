@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-26";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-27";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {

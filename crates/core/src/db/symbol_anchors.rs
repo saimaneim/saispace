@@ -122,6 +122,7 @@ enum LiveSymbols {
 struct LiveFile {
     hash: String,
     symbols: LiveSymbols,
+    bytes: Option<Vec<u8>>,
 }
 
 enum FileSnapshot {
@@ -136,9 +137,31 @@ type FileCacheMap = HashMap<(String, String), (IndexedKey, FileSnapshot)>;
 /// One disk check per file per request, tagged with the index blob and parser
 /// version it was read for, so a retry cannot answer for an older row.
 #[derive(Default)]
-struct FileCache(FileCacheMap);
+pub(crate) struct FileCache {
+    map: FileCacheMap,
+    keep_bytes: bool,
+}
 
 impl FileCache {
+    pub(crate) fn with_bytes() -> Self {
+        Self {
+            map: FileCacheMap::new(),
+            keep_bytes: true,
+        }
+    }
+
+    /// The file's bytes if this request already read them.
+    pub(crate) fn bytes(&mut self, root: &str, file: &str) -> Option<&[u8]> {
+        let key = (root.to_string(), file.to_string());
+        if !self.map.contains_key(&key) {
+            self.snapshot(root, file, None, None);
+        }
+        match &self.map.get(&key)?.1 {
+            FileSnapshot::Loaded(loaded) => loaded.bytes.as_deref(),
+            FileSnapshot::Missing | FileSnapshot::Unreadable => None,
+        }
+    }
+
     fn snapshot(
         &mut self,
         root: &str,
@@ -149,14 +172,15 @@ impl FileCache {
         let key = (root.to_string(), file.to_string());
         let indexed = blob.map(|blob| (blob.to_string(), version.unwrap_or("").to_string()));
         if self
-            .0
+            .map
             .get(&key)
             .is_some_and(|(cached, _)| cached != &indexed)
         {
-            self.0.remove(&key);
+            self.map.remove(&key);
         }
+        let keep_bytes = self.keep_bytes;
         &self
-            .0
+            .map
             .entry(key)
             .or_insert_with(|| {
                 let snapshot = match read_anchor_file(root, file) {
@@ -192,7 +216,11 @@ impl FileCache {
                                 None => LiveSymbols::Failed,
                             }
                         };
-                        FileSnapshot::Loaded(LiveFile { hash, symbols })
+                        FileSnapshot::Loaded(LiveFile {
+                            hash,
+                            symbols,
+                            bytes: keep_bytes.then(|| bytes.clone()),
+                        })
                     }
                 };
                 (indexed, snapshot)
@@ -202,7 +230,7 @@ impl FileCache {
 
     /// Drops a memoized read so a retry sees what changed since the first try.
     fn forget(&mut self, root: &str, file: &str) {
-        self.0.remove(&(root.to_string(), file.to_string()));
+        self.map.remove(&(root.to_string(), file.to_string()));
     }
 }
 
@@ -1459,6 +1487,15 @@ impl Db {
         &self,
         tx: &mut sqlx::SqliteConnection,
     ) -> CoreResult<Vec<AnchorStatus>> {
+        let mut cache = FileCache::default();
+        self.all_symbol_anchor_status_cached(tx, &mut cache).await
+    }
+
+    pub(crate) async fn all_symbol_anchor_status_cached(
+        &self,
+        tx: &mut sqlx::SqliteConnection,
+        cache: &mut FileCache,
+    ) -> CoreResult<Vec<AnchorStatus>> {
         let rows: Vec<AnchorDbRow> = sqlx::query_as(
             "SELECT a.id AS anchor_id, s.id AS symbol_id, a.memory_id, s.repo_root,
                     s.file_path, s.qualified_name, s.kind, a.anchor_kind, a.anchor_hash,
@@ -1475,10 +1512,9 @@ impl Db {
         )
         .fetch_all(&mut *tx)
         .await?;
-        let mut cache = FileCache::default();
         let mut statuses = Vec::with_capacity(rows.len());
         for row in rows {
-            statuses.push(Self::checked_status(&row, &mut cache));
+            statuses.push(Self::checked_status(&row, cache));
         }
         Ok(statuses)
     }
