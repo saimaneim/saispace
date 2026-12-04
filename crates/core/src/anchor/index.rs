@@ -107,16 +107,17 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         last.as_deref()
             .and_then(|commit| changed_paths(root, commit))
     };
-    let meta: HashMap<String, (String, String)> = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT file_path, blob_sha, parser_version FROM symbol_parse_meta
+    let meta: HashMap<String, (String, String, String)> =
+        sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT file_path, blob_sha, parser_version, parsed_at FROM symbol_parse_meta
              WHERE repo_root = ?1 AND file_path <> ''",
-    )
-    .bind(&repo_root)
-    .fetch_all(db.pool())
-    .await?
-    .into_iter()
-    .map(|(path, blob, version)| (path, (blob, version)))
-    .collect();
+        )
+        .bind(&repo_root)
+        .fetch_all(db.pool())
+        .await?
+        .into_iter()
+        .map(|(path, blob, version, parsed_at)| (path, (blob, version, parsed_at)))
+        .collect();
 
     let (files, walk_errors) = supported_files(root);
     if walk_errors {
@@ -148,9 +149,9 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             || changed
                 .as_ref()
                 .is_none_or(|paths| paths.contains(relative))
-            || meta
-                .get(relative)
-                .is_none_or(|(blob, version)| version != PARSER_VERSION || blob != &current_blob);
+            || meta.get(relative).is_none_or(|(blob, version, _)| {
+                version != PARSER_VERSION || blob != &current_blob
+            });
         if needs {
             targets.push((relative.clone(), path.clone()));
         }
@@ -241,7 +242,11 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             report.skipped += 1;
             continue;
         };
-        if !full && meta.get(&relative) == Some(&(blob.clone(), PARSER_VERSION.to_string())) {
+        if !full
+            && meta
+                .get(&relative)
+                .is_some_and(|(indexed, version, _)| indexed == &blob && version == PARSER_VERSION)
+        {
             report.skipped += 1;
             continue;
         }
@@ -302,9 +307,19 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             }
             Ok(_) => {}
         }
-        let expected = meta.get(&path).map(|(blob, _)| blob.clone());
+        let (expected, parsed_at) = meta
+            .get(&path)
+            .map_or((None, None), |(blob, _, parsed_at)| {
+                (Some(blob.clone()), Some(parsed_at.clone()))
+            });
         report.removed += db
-            .mark_file_symbols_removed(&repo_root, &path, head.as_deref(), expected.as_deref())
+            .mark_file_symbols_removed(
+                &repo_root,
+                &path,
+                head.as_deref(),
+                expected.as_deref(),
+                parsed_at.as_deref(),
+            )
             .await?;
     }
     if let Some(commit) = head

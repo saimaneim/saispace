@@ -750,19 +750,25 @@ impl Db {
         file_path: &str,
         commit: Option<&str>,
         expected_blob: Option<&str>,
+        expected_parsed_at: Option<&str>,
     ) -> CoreResult<usize> {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
         // A newer index may have restored and re-indexed the file since this
         // run queued it for retirement; only retire the state it observed.
-        let current: Option<String> = sqlx::query_scalar(
-            "SELECT blob_sha FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ?2",
+        let current: Option<(String, String)> = sqlx::query_as(
+            "SELECT blob_sha, parsed_at FROM symbol_parse_meta
+             WHERE repo_root = ?1 AND file_path = ?2",
         )
         .bind(repo_root)
         .bind(file_path)
         .fetch_optional(&mut *tx)
         .await?;
-        if current.as_deref() != expected_blob {
+        if current
+            .as_ref()
+            .map(|(blob, at)| (blob.as_str(), at.as_str()))
+            != expected_blob.zip(expected_parsed_at)
+        {
             return Ok(0);
         }
         let updated = sqlx::query(

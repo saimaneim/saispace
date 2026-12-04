@@ -123,7 +123,7 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
 /// The blob of `file` at `commit`, only when that path names a file there.
 fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
     let literal = format!(":(literal){file}");
-    let entry = git(root, &["ls-tree", commit, "--", &literal])?;
+    let entry = git(Path::new(root), &["ls-tree", commit, "--", &literal])?;
     let mut parts = entry.split_whitespace();
     let mode = parts.next()?;
     let kind = parts.next()?;
@@ -221,9 +221,15 @@ pub(crate) fn symlink_hash(path: &Path) -> Option<String> {
 /// Link identity plus the bytes it currently resolves to, so both a retarget
 /// and an edit behind the link change the anchor.
 pub(crate) fn symlink_baseline(root: &str, file: &str) -> Option<String> {
-    let path = Path::new(root).join(file);
-    let link = symlink_hash(&path)?;
+    // Read link and target twice: if either changed, the pair is mixed and
+    // must not become a stored baseline.
+    let link = symlink_hash(&Path::new(root).join(file))?;
     let target = current_blob(root, file)?;
+    if symlink_hash(&Path::new(root).join(file)) != Some(link.clone())
+        || current_blob(root, file) != Some(target.clone())
+    {
+        return None;
+    }
     Some(format!("{link}|{target}"))
 }
 
@@ -626,6 +632,14 @@ fn commit_contains(root: &str, commit: &str, file: &str) -> bool {
     .is_some()
 }
 
+/// Whether the saved commit records a symlink at this path.
+fn commit_is_symlink(root: &str, commit: &str, file: &str) -> bool {
+    let literal = format!(":(literal){file}");
+    git(Path::new(root), &["ls-tree", commit, "--", &literal])
+        .and_then(|entry| entry.split_whitespace().next().map(str::to_string))
+        .is_some_and(|mode| mode == "120000")
+}
+
 /// The Git blob of the link text an old writer saved.
 fn legacy_symlink_blob(root: &str, path: &Path) -> Option<String> {
     let target = std::fs::read_link(path).ok()?;
@@ -643,10 +657,14 @@ fn file_anchor_state(
         return match std::fs::symlink_metadata(&path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorState::Orphaned,
             Ok(meta) if meta.file_type().is_symlink() => {
-                if !path.exists() {
-                    // A dangling link no longer names a usable file.
-                    AnchorState::Orphaned
-                } else if let (Some(current), Some(saved)) = (
+                match std::fs::metadata(&path) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        return AnchorState::Orphaned;
+                    }
+                    Err(_) => return AnchorState::Stale,
+                    Ok(_) => {}
+                }
+                if let (Some(current), Some(saved)) = (
                     symlink_baseline(&anchor.repo_root, &anchor.file_path),
                     anchor.blob_sha.as_ref(),
                 ) {
@@ -667,6 +685,7 @@ fn file_anchor_state(
     let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
     if anchor.baseline_kind == "commit"
         && is_symlink(&path)
+        && commit_is_symlink(&anchor.repo_root, &anchor.head, &anchor.file_path)
         && let (Some(blob), Some(link_blob)) = (
             &anchor.blob_sha,
             legacy_symlink_blob(&anchor.repo_root, &path),
@@ -1039,6 +1058,7 @@ async fn delete_refreshed_rows(
 async fn only_suppressed(
     tx: &mut sqlx::SqliteConnection,
     memory_id: Uuid,
+    refreshed: &[RefreshedRow<'_>],
     advanced: &BTreeSet<(String, String)>,
 ) -> CoreResult<bool> {
     let symbol_files: BTreeSet<(String, String)> = sqlx::query_as(
@@ -1051,7 +1071,14 @@ async fn only_suppressed(
     .await?
     .into_iter()
     .collect();
-    Ok(advanced.iter().all(|key| symbol_files.contains(key)))
+    Ok(advanced.iter().all(|key| {
+        symbol_files.contains(key)
+            && refreshed.iter().any(|(anchor, _, _, _, _)| {
+                anchor.origin == "backfill"
+                    && anchor.repo_root == key.0
+                    && anchor.file_path == key.1
+            })
+    }))
 }
 
 impl Db {
@@ -1590,7 +1617,8 @@ impl Db {
             let updated =
                 Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots, &digests).await?;
             if updated == 0
-                && (inserted == 0 || only_suppressed(&mut tx, memory_id, &advanced).await?)
+                && (inserted == 0
+                    || only_suppressed(&mut tx, memory_id, &refreshed, &advanced).await?)
             {
                 return Err(crate::error::CoreError::Validation(
                     "none of the anchored files or symbols could be refreshed".to_string(),
