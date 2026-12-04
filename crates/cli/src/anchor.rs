@@ -92,6 +92,7 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
         super::AnchorCommand::Explain { memory_id } => {
             let db = runtime.block_on(Db::open(&db_path))?;
             let memory_id = runtime.block_on(db.resolve_memory_id(memory_id))?;
+            runtime.block_on(db.get_memory(memory_id))?;
             let mut rows = runtime.block_on(db.symbol_anchor_status(memory_id))?;
             for row in &mut rows {
                 if row.repo_root.is_empty() {
@@ -120,6 +121,7 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
             let db = runtime.block_on(Db::open(&db_path))?;
             let rows = if let Some(memory_id) = memory_id {
                 let memory_id = runtime.block_on(db.resolve_memory_id(memory_id))?;
+                runtime.block_on(db.get_memory(memory_id))?;
                 runtime.block_on(db.symbol_anchor_status(memory_id))?
             } else {
                 runtime.block_on(db.all_symbol_anchor_status())?

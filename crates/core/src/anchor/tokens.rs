@@ -126,8 +126,9 @@ mod tests {
 
     #[test]
     fn content_hash_uses_both_hashes() {
-        let a = content_hash("a", "b");
-        assert_eq!(a, content_hash("a", "b"));
-        assert_ne!(a, content_hash("b", "a"));
+        let fixed_body = content_hash("a", "b");
+        assert_eq!(fixed_body, content_hash("a", "b"));
+        assert_ne!(fixed_body, content_hash("c", "b"));
+        assert_ne!(fixed_body, content_hash("a", "c"));
     }
 }

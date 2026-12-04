@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-15";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-16";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -252,9 +252,9 @@ fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
 
 /// The node's tokens with no separators, so `Foo< T >` and `Foo<T>` name the
 /// same type and a formatting-only edit does not change a qualified name.
-fn normalized_text(node: Node<'_>, source: &str) -> String {
+fn normalized_text(node: Node<'_>, source: &str, lang: Lang) -> String {
     let mut tokens = Vec::new();
-    collect_tokens(node, source, node.end_byte(), 0, &mut tokens);
+    collect_tokens(node, source, node.end_byte(), 0, &mut tokens, lang);
     tokens
         .into_iter()
         .filter(|token| !token.kind.starts_with("node_"))
@@ -327,9 +327,9 @@ fn normalize_python_quotes(tokens: &mut [Token]) {
 /// ignored, but `a + ++b` and `a++ + b` stay different names.
 /// Tokens joined with a space: formatting is ignored but `dyn A` and `dynA`
 /// stay different names.
-fn token_name(node: Node<'_>, source: &str) -> String {
+fn token_name(node: Node<'_>, source: &str, lang: Lang) -> String {
     let mut tokens = Vec::new();
-    collect_tokens(node, source, node.end_byte(), 0, &mut tokens);
+    collect_tokens(node, source, node.end_byte(), 0, &mut tokens, lang);
     tokens
         .into_iter()
         .filter(|token| !token.kind.starts_with("node_"))
@@ -338,9 +338,9 @@ fn token_name(node: Node<'_>, source: &str) -> String {
         .join(" ")
 }
 
-fn computed_name(node: Node<'_>, source: &str) -> String {
+fn computed_name(node: Node<'_>, source: &str, lang: Lang) -> String {
     let mut tokens = Vec::new();
-    collect_tokens(node, source, node.end_byte(), 0, &mut tokens);
+    collect_tokens(node, source, node.end_byte(), 0, &mut tokens, lang);
     tokens
         .into_iter()
         .filter(|token| !token.kind.starts_with("node_"))
@@ -349,12 +349,12 @@ fn computed_name(node: Node<'_>, source: &str) -> String {
         .join(" ")
 }
 
-fn name_of(node: Node<'_>, source: &str) -> Option<String> {
+fn name_of(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
     if node.kind() == "type_declaration" {
         let spec = node.named_child(0)?;
         return spec.child_by_field_name("name").map(|name| {
             if name.kind() == "computed_property_name" {
-                computed_name(name, source)
+                computed_name(name, source, lang)
             } else {
                 text(name, source).to_string()
             }
@@ -364,7 +364,7 @@ fn name_of(node: Node<'_>, source: &str) -> Option<String> {
         // `[ "run" ]` and `["run"]` name the same method, and `"run"` and
         // `'run'` name the same property.
         match name.kind() {
-            "computed_property_name" => computed_name(name, source),
+            "computed_property_name" => computed_name(name, source, lang),
             "string" => {
                 let raw = text(name, source);
                 let inner = raw.get(1..raw.len().saturating_sub(1)).unwrap_or(raw);
@@ -418,10 +418,10 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
             (Lang::Rust, "impl_item") => {
                 let target = parent
                     .child_by_field_name("type")
-                    .map(|node| token_name(node, source));
+                    .map(|node| token_name(node, source, lang));
                 let trait_name = parent
                     .child_by_field_name("trait")
-                    .map(|node| token_name(node, source));
+                    .map(|node| token_name(node, source, lang));
                 match (target, trait_name) {
                     // Two impls of different traits for one type both contain
                     // `fmt`; `<X as Display>` keeps them apart.
@@ -433,12 +433,12 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
             (Lang::Rust, "mod_item" | "trait_item" | "struct_item" | "enum_item") => parent
                 .child_by_field_name("type")
                 .or_else(|| parent.child_by_field_name("name"))
-                .map(|node| normalized_text(node, source)),
+                .map(|node| normalized_text(node, source, lang)),
             (
                 Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
                 "class_definition" | "class_declaration" | "abstract_class_declaration" | "class",
             )
-            | (Lang::Python, "function_definition") => name_of(parent, source),
+            | (Lang::Python, "function_definition") => name_of(parent, source, lang),
             // A Go `type_spec` is named by itself: siblings in a grouped
             // `type (...)` must not become its namespace.
             _ => None,
@@ -457,7 +457,7 @@ fn go_receiver(node: Node<'_>, source: &str) -> Option<String> {
         .named_child(0)
         .and_then(|parameter| parameter.child_by_field_name("type"))
     {
-        let text = normalized_text(ty, source);
+        let text = normalized_text(ty, source, Lang::Go);
         let text = text.split('[').next().unwrap_or(&text);
         return Some(
             text.trim_start_matches('*')
@@ -542,53 +542,61 @@ fn is_optional_trailing_comma(node: Node<'_>) -> bool {
     if node.kind() != "," {
         return false;
     }
-    let in_list = node.parent().is_some_and(|parent| {
-        matches!(
-            parent.kind(),
-            "field_declaration_list"
-                | "ordered_field_declaration_list"
-                | "enum_variant_list"
-                | "field_initializer_list"
-                | "parameters"
-                | "arguments"
-                | "type_parameters"
-                | "type_parameter"
-                | "type_parameter_list"
-                | "type_arguments"
-                | "formal_parameters"
-                | "argument_list"
-                | "parameter_list"
-                | "literal_value"
-                | "array"
-                | "array_expression"
-                | "array_pattern"
-                | "where_clause"
-                | "match_arm"
-                | "use_list"
-                | "object"
-                | "list"
-                | "dictionary"
-                | "set"
-        )
-    });
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let in_list = matches!(
+        parent.kind(),
+        "field_declaration_list"
+            | "ordered_field_declaration_list"
+            | "enum_variant_list"
+            | "field_initializer_list"
+            | "parameters"
+            | "arguments"
+            | "type_parameters"
+            | "type_parameter"
+            | "type_parameter_list"
+            | "type_arguments"
+            | "formal_parameters"
+            | "argument_list"
+            | "parameter_list"
+            | "literal_value"
+            | "array"
+            | "array_expression"
+            | "array_pattern"
+            | "where_clause"
+            | "match_arm"
+            | "use_list"
+            | "object"
+            | "list"
+            | "dictionary"
+            | "set"
+    );
+    if !in_list {
+        return false;
+    }
+    // A `where_clause` or `match_arm` ends with its optional comma.
+    if matches!(parent.kind(), "where_clause" | "match_arm") {
+        return previous_is_item(node);
+    }
+    // Check the closing delimiter first: scanning back is quadratic and only
+    // a trailing comma needs it.
+    let mut next = node.next_sibling();
+    while let Some(sibling) = next {
+        if !sibling.kind().contains("comment") {
+            return matches!(sibling.kind(), ")" | "}" | "]" | ">") && previous_is_item(node);
+        }
+        next = sibling.next_sibling();
+    }
+    false
+}
+
+fn previous_is_item(node: Node<'_>) -> bool {
     let mut previous = node.prev_sibling();
     while previous.is_some_and(|sibling| sibling.kind().contains("comment")) {
         previous = previous.and_then(|sibling| sibling.prev_sibling());
     }
-    let follows_item = previous.is_some_and(|sibling| !matches!(sibling.kind(), "[" | ","));
-    if !in_list || !follows_item {
-        return false;
-    }
-    let mut next = node.next_sibling();
-    while let Some(sibling) = next {
-        if !sibling.kind().contains("comment") {
-            return matches!(sibling.kind(), ")" | "}" | "]" | ">");
-        }
-        next = sibling.next_sibling();
-    }
-    // A `where_clause` or `match_arm` ends with its optional comma.
-    node.parent()
-        .is_some_and(|parent| matches!(parent.kind(), "where_clause" | "match_arm"))
+    previous.is_some_and(|sibling| !matches!(sibling.kind(), "[" | ","))
 }
 
 /// A JavaScript or TypeScript statement may end with or without `;`, and Go
@@ -650,12 +658,25 @@ fn collect_parenthesized(
     end_byte: usize,
     depth: usize,
     out: &mut Vec<Token>,
+    lang: Lang,
 ) {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if !matches!(child.kind(), "(" | ")") {
-            collect_tokens(child, source, end_byte, depth, out);
+    // A chain of grouping parentheses is flattened iteratively: recursion
+    // here would bypass the depth cap.
+    let mut current = node;
+    loop {
+        let mut cursor = current.walk();
+        let children: Vec<Node<'_>> = current
+            .children(&mut cursor)
+            .filter(|child| !matches!(child.kind(), "(" | ")"))
+            .collect();
+        if children.len() == 1 && children[0].kind() == "parenthesized_expression" {
+            current = children[0];
+            continue;
         }
+        for child in children {
+            collect_tokens(child, source, end_byte, depth, out, lang);
+        }
+        break;
     }
 }
 
@@ -718,6 +739,7 @@ fn collect_tokens(
     end_byte: usize,
     depth: usize,
     out: &mut Vec<Token>,
+    lang: Lang,
 ) {
     // Generated syntax can nest deeply; hash the rest verbatim instead of
     // risking a stack overflow.
@@ -739,8 +761,8 @@ fn collect_tokens(
     // Parentheses that only group or wrap an expression are formatting:
     // `(x + 1)` and `x + 1` hash alike, while tuple commas and precedence
     // markers stay.
-    if node.kind() == "parenthesized_expression" {
-        collect_parenthesized(node, source, end_byte, depth, out);
+    if lang == Lang::Python && node.kind() == "parenthesized_expression" {
+        collect_parenthesized(node, source, end_byte, depth, out, lang);
         return;
     }
     // Rust and Python hide the literal text around an escape sequence behind
@@ -761,7 +783,7 @@ fn collect_tokens(
     // `{x:04}` share a `:` child. Keep the literal spans and normalize any
     // expression the specifier embeds.
     if node.kind() == "format_specifier" {
-        collect_format_specifier(node, source, end_byte, depth, out);
+        collect_format_specifier(node, source, end_byte, depth, out, lang);
         return;
     }
     // A debug f-string returns the source it shows, spaces included:
@@ -793,7 +815,7 @@ fn collect_tokens(
             let mut rest = node.walk();
             for child in node.children(&mut rest) {
                 if child.start_byte() >= visible_end {
-                    collect_tokens(child, source, end_byte, depth + 1, out);
+                    collect_tokens(child, source, end_byte, depth + 1, out, lang);
                 }
             }
             return;
@@ -830,7 +852,7 @@ fn collect_tokens(
             }
         }
         loop {
-            collect_tokens(cursor.node(), source, end_byte, depth + 1, out);
+            collect_tokens(cursor.node(), source, end_byte, depth + 1, out, lang);
             if !cursor.goto_next_sibling() {
                 break;
             }
@@ -849,6 +871,7 @@ fn collect_format_specifier(
     end_byte: usize,
     depth: usize,
     out: &mut Vec<Token>,
+    lang: Lang,
 ) {
     let mut literal_start = node.start_byte();
     let mut cursor = node.walk();
@@ -863,7 +886,7 @@ fn collect_format_specifier(
                 source[literal_start..start].to_string(),
             ));
         }
-        collect_tokens(child, source, end_byte, depth + 1, out);
+        collect_tokens(child, source, end_byte, depth + 1, out, lang);
         literal_start = child.end_byte().max(literal_start);
     }
     let end = node.end_byte().min(end_byte);
@@ -878,7 +901,13 @@ fn collect_format_specifier(
 /// TypeScript overloads precede their implementation as siblings; their
 /// declarations decide which calls type-check, so they belong to its
 /// signature without becoming symbols of their own.
-fn collect_typescript_overloads(node: Node<'_>, source: &str, name: &str, out: &mut Vec<Token>) {
+fn collect_typescript_overloads(
+    node: Node<'_>,
+    source: &str,
+    name: &str,
+    out: &mut Vec<Token>,
+    lang: Lang,
+) {
     let anchor = node
         .parent()
         .filter(|parent| matches!(parent.kind(), "export_statement" | "class_body"))
@@ -904,7 +933,7 @@ fn collect_typescript_overloads(node: Node<'_>, source: &str, name: &str, out: &
         if !same_name {
             break;
         }
-        collect_tokens(sibling, source, sibling.end_byte(), 0, out);
+        collect_tokens(sibling, source, sibling.end_byte(), 0, out, lang);
         previous = sibling.prev_sibling();
     }
 }
@@ -922,9 +951,16 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
             let end = body.map_or(parent.end_byte(), |body| body.start_byte());
             let mut header = Vec::new();
             for attribute in leading_attributes(parent) {
-                collect_tokens(attribute, source, attribute.end_byte(), 0, &mut header);
+                collect_tokens(
+                    attribute,
+                    source,
+                    attribute.end_byte(),
+                    0,
+                    &mut header,
+                    Lang::Rust,
+                );
             }
-            collect_tokens(parent, source, end, 0, &mut header);
+            collect_tokens(parent, source, end, 0, &mut header, Lang::Rust);
             return Some(header);
         }
         ancestor = parent.parent();
@@ -934,7 +970,7 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
 
 fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Option<ParsedSymbol> {
     let kind = symbol_kind(node, lang)?;
-    let name = name_of(node, source)?;
+    let name = name_of(node, source, lang)?;
     let body = body_node(node, lang);
     // A parenthesized Go type keeps its `(` out of the signature.
     let signature_end = if lang == Lang::Go && node.kind() == "type_spec" {
@@ -967,10 +1003,11 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
             attribute.end_byte(),
             0,
             &mut signature_tokens,
+            lang,
         );
     }
     if matches!(lang, Lang::TypeScript | Lang::Tsx) {
-        collect_typescript_overloads(node, source, &name, &mut signature_tokens);
+        collect_typescript_overloads(node, source, &name, &mut signature_tokens, lang);
     }
     collect_tokens(
         signature_root,
@@ -978,6 +1015,7 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
         signature_end,
         0,
         &mut signature_tokens,
+        lang,
     );
     if lang == Lang::Rust
         && let Some(header) = rust_container_header(node, source)
@@ -988,7 +1026,7 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     }
     let mut body_tokens = Vec::new();
     if let Some(body) = body {
-        collect_tokens(body, source, body.end_byte(), 0, &mut body_tokens);
+        collect_tokens(body, source, body.end_byte(), 0, &mut body_tokens, lang);
     }
     normalize_tokens(lang, &mut signature_tokens, &mut body_tokens);
     let signature_hash = signature_hash(&signature_tokens);
@@ -1404,6 +1442,21 @@ mod tools {
             body("def f(a, b, c):\n    return (a + b) * c\n"),
             body("def f(a, b, c):\n    return a + b * c\n"),
             "precedence stays"
+        );
+        assert_eq!(
+            body("def f(x):\n    return (((x)))\n"),
+            body("def f(x):\n    return x\n"),
+            "grouping chains are one wrapper"
+        );
+        let js = |source: &str| {
+            parse_file("a.js", source, Lang::JavaScript).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_ne!(
+            js("function f(obj) { return (obj?.a).b; }"),
+            js("function f(obj) { return obj?.a.b; }"),
+            "grouping changes JavaScript semantics"
         );
     }
 
