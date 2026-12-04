@@ -51,7 +51,18 @@ type MemoryAnchorRow = (
     String,
 );
 
-type StaleAnchorRow = (Uuid, String, String, String, String, Option<String>, String);
+type StaleAnchorRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+);
+
+type StaleMap = HashMap<(Uuid, String, String), (String, StaleAnchor)>;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct Anchor {
@@ -233,6 +244,7 @@ enum DiskFile {
         blake3: String,
         raw: Option<String>,
         filtered: Option<String>,
+        filter_attempted: bool,
     },
 }
 
@@ -356,7 +368,10 @@ fn disk_file(
     if need_filter
         && matches!(
             cache.get(&key),
-            Some(DiskFile::Loaded { filtered: None, .. })
+            Some(DiskFile::Loaded {
+                filter_attempted: false,
+                ..
+            })
         )
     {
         cache.remove(&key);
@@ -375,6 +390,7 @@ fn disk_file(
                     filtered: need_filter
                         .then(|| filtered_blob_hash(root_path, file, &bytes))
                         .flatten(),
+                    filter_attempted: need_filter,
                 }
             }
         })
@@ -1358,11 +1374,67 @@ pub struct MemoryAnchor {
 pub struct StaleAnchor {
     pub memory_id: Uuid,
     pub title: String,
+    pub repo_root: String,
     pub file_path: String,
     pub state: AnchorState,
 }
 
 impl Db {
+    /// Evaluates promoted symbol anchors live, so the listing agrees with
+    /// search after a body edit.
+    async fn add_symbol_stale(&self, merged: &mut StaleMap) -> CoreResult<()> {
+        let memories: HashMap<Uuid, (String, String)> =
+            sqlx::query_as::<_, (Uuid, String, String)>(
+                "SELECT id, title, updated_at FROM memories WHERE superseded_by IS NULL",
+            )
+            .fetch_all(self.pool())
+            .await?
+            .into_iter()
+            .map(|(id, title, updated_at)| (id, (title, updated_at)))
+            .collect();
+        let memory_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT a.memory_id FROM symbol_anchors a
+             JOIN memories m ON m.id = a.memory_id WHERE m.superseded_by IS NULL",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        for memory_id in memory_ids {
+            let Some((title, updated_at)) = memories.get(&memory_id) else {
+                continue;
+            };
+            for status in self.symbol_anchor_status(memory_id).await? {
+                if status.verdict == "fresh" {
+                    continue;
+                }
+                let state = AnchorState::parse(&status.verdict);
+                let key = (
+                    memory_id,
+                    status.repo_root.clone(),
+                    status.file_path.clone(),
+                );
+                merged
+                    .entry(key)
+                    .and_modify(|(seen, row)| {
+                        row.state = row.state.worst(state);
+                        if updated_at > seen {
+                            seen.clone_from(updated_at);
+                        }
+                    })
+                    .or_insert((
+                        updated_at.clone(),
+                        StaleAnchor {
+                            memory_id,
+                            title: title.clone(),
+                            repo_root: status.repo_root,
+                            file_path: status.file_path,
+                            state,
+                        },
+                    ));
+            }
+        }
+        Ok(())
+    }
+
     /// Memories whose anchored files changed since the commit, newest first.
     ///
     /// # Errors
@@ -1370,93 +1442,72 @@ impl Db {
     /// Returns an error if the memories or their anchors cannot be read.
     pub async fn stale_anchors(&self, limit: i64) -> CoreResult<Vec<StaleAnchor>> {
         let rows: Vec<StaleAnchorRow> = sqlx::query_as(
-            "SELECT m.id, m.title, a.repo_root, a.file_path, a.anchor_commit, a.blob_sha,
-                    a.baseline_kind
-             FROM memory_anchors a JOIN memories m ON m.id = a.memory_id
-             WHERE m.superseded_by IS NULL
-             ORDER BY m.updated_at DESC",
+            "SELECT m.id, m.title, a.repo_root, a.file_path, a.anchor_commit,
+                        m.updated_at, a.blob_sha, a.baseline_kind
+                 FROM memory_anchors a JOIN memories m ON m.id = a.memory_id
+                 WHERE m.superseded_by IS NULL",
         )
         .fetch_all(self.pool())
         .await?;
         // One Git call per commit, only for anchors without a blob.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
-        for (_, _, root, _, commit, blob, _) in &rows {
+        for (_, _, root, _, commit, _, blob, _) in &rows {
             if blob.is_none() {
                 changed
                     .entry((root.clone(), commit.clone()))
                     .or_insert_with(|| changed_paths(Path::new(root), commit));
             }
         }
-        let mut out = Vec::new();
         let mut hashes: HashMap<(String, String), DiskFile> = HashMap::new();
-        for (memory_id, title, root, file, commit, blob, baseline) in rows {
-            let need_filter = blob.is_some() && baseline != "worktree";
-            let current = match disk_file(&root, &file, &mut hashes, need_filter) {
-                DiskFile::Missing => FileBlob::Missing,
-                DiskFile::Unreadable => FileBlob::Unreadable,
-                DiskFile::Loaded { raw, filtered, .. } => FileBlob::Blob { raw, filtered },
-            };
-            let current = &current;
-            let state = match (blob.as_deref(), current) {
-                (_, FileBlob::Missing) => AnchorState::Orphaned,
-                (Some(blob), FileBlob::Blob { raw, filtered }) => {
-                    let matches = raw.as_deref() == Some(blob)
-                        || (baseline != "worktree" && filtered.as_deref() == Some(blob));
-                    if matches {
-                        AnchorState::Fresh
-                    } else {
-                        AnchorState::Stale
+        let mut merged: StaleMap = HashMap::new();
+        let mut remember = |memory_id: Uuid,
+                            title: &str,
+                            repo_root: &str,
+                            file_path: &str,
+                            updated_at: &str,
+                            state: AnchorState| {
+            let key = (memory_id, repo_root.to_string(), file_path.to_string());
+            merged
+                .entry(key)
+                .and_modify(|(seen, row)| {
+                    row.state = row.state.worst(state);
+                    if updated_at > seen.as_str() {
+                        *seen = updated_at.to_string();
                     }
-                }
-                (_, FileBlob::Unreadable) => AnchorState::Stale,
-                (None, FileBlob::Blob { .. }) => match changed.get(&(root, commit)) {
-                    Some(Some(paths)) if paths.contains(&file) => AnchorState::Stale,
-                    Some(Some(_)) => AnchorState::Fresh,
-                    _ => AnchorState::Stale,
+                })
+                .or_insert((
+                    updated_at.to_string(),
+                    StaleAnchor {
+                        memory_id,
+                        title: title.to_string(),
+                        repo_root: repo_root.to_string(),
+                        file_path: file_path.to_string(),
+                        state,
+                    },
+                ));
+        };
+        for (memory_id, title, root, file, commit, updated_at, blob, baseline) in &rows {
+            let state = file_anchor_state(
+                &Anchor {
+                    memory_id: *memory_id,
+                    repo_root: root.clone(),
+                    file_path: file.clone(),
+                    head: commit.clone(),
+                    blob_sha: blob.clone(),
+                    baseline_kind: baseline.clone(),
+                    origin: String::new(),
                 },
-            };
+                &changed,
+                &mut hashes,
+            );
             if state != AnchorState::Fresh {
-                out.push(StaleAnchor {
-                    memory_id,
-                    title,
-                    file_path: file,
-                    state,
-                });
+                remember(*memory_id, title, root, file, updated_at, state);
             }
         }
-        // Promoted symbol anchors are no longer file rows; include their
-        // non-fresh verdicts before applying the limit.
-        let symbol_rows: Vec<(Uuid, String, String, String, Option<String>)> = sqlx::query_as(
-            "SELECT a.memory_id, m.title, s.file_path, a.staleness_state, s.removed_at
-             FROM symbol_anchors a
-             JOIN symbols s ON s.id = a.symbol_id
-             JOIN memories m ON m.id = a.memory_id
-             WHERE m.superseded_by IS NULL
-               AND (s.removed_at IS NOT NULL OR a.staleness_state <> 'fresh')
-             ORDER BY m.updated_at DESC",
-        )
-        .fetch_all(self.pool())
-        .await?;
-        let mut seen: BTreeSet<(Uuid, String)> = out
-            .iter()
-            .map(|row| (row.memory_id, row.file_path.clone()))
-            .collect();
-        for (memory_id, title, file_path, state, removed_at) in symbol_rows {
-            if !seen.insert((memory_id, file_path.clone())) {
-                continue;
-            }
-            let state = if removed_at.is_some() {
-                AnchorState::Orphaned
-            } else {
-                AnchorState::parse(&state)
-            };
-            out.push(StaleAnchor {
-                memory_id,
-                title,
-                file_path,
-                state,
-            });
-        }
+        self.add_symbol_stale(&mut merged).await?;
+        let mut sorted: Vec<(String, StaleAnchor)> = merged.into_values().collect();
+        sorted.sort_by(|left, right| right.0.cmp(&left.0));
+        let mut out: Vec<StaleAnchor> = sorted.into_iter().map(|(_, row)| row).collect();
         out.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(out)
     }

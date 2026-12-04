@@ -161,6 +161,8 @@ async fn backfill_reports_only_new_anchors() {
     legacy_anchor(&db, id, &repo, "src/lib.rs").await;
 
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+    // Recreate the eligible legacy row while keeping the symbol anchor.
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
     assert_eq!(
         db.backfill_file_anchors().await.expect("backfill"),
         0,
