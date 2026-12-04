@@ -113,6 +113,15 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
     Some(paths)
 }
 
+/// The blob of `file` at `commit`, only when that path names a file there.
+fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
+    let sha = git(root, &["rev-parse", &format!("{commit}:{file}")])?
+        .trim()
+        .to_string();
+    let kind = git(root, &["cat-file", "-t", &sha])?;
+    (kind.trim() == "blob" && !sha.is_empty()).then_some(sha)
+}
+
 /// `HEAD` of the repo that holds `path`, when there is one.
 #[must_use]
 pub fn head_commit(path: &Path) -> Option<String> {
@@ -604,16 +613,14 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                     .is_ok_and(|meta| meta.is_file());
                 match (tracked, head_commit(root)) {
                     (true, Some(commit)) => {
-                        let blob = git(
-                            root,
-                            &["rev-parse", &format!("{commit}:{}", anchor.file_path)],
-                        )
-                        .map(|sha| sha.trim().to_string())
-                        .filter(|sha| !sha.is_empty());
-                        AnchorCheck::Refresh {
-                            commit,
-                            blob,
-                            baseline: "commit",
+                        let blob = commit_blob(root, &commit, &anchor.file_path);
+                        match blob {
+                            Some(blob) => AnchorCheck::Refresh {
+                                commit,
+                                blob: Some(blob),
+                                baseline: "commit",
+                            },
+                            None => AnchorCheck::Inconclusive,
                         }
                     }
                     _ => AnchorCheck::Inconclusive,
@@ -626,12 +633,7 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                     continue;
                 };
                 let raw = git_blob_hash(root, &bytes);
-                let committed = git(
-                    root,
-                    &["rev-parse", &format!("{commit}:{}", anchor.file_path)],
-                )
-                .map(|sha| sha.trim().to_string())
-                .filter(|sha| !sha.is_empty());
+                let committed = commit_blob(root, &commit, &anchor.file_path);
                 // Keep the anchor's baseline mode: a working-tree anchor stays
                 // on raw bytes even when the file has uncommitted edits.
                 let baseline = if anchor.baseline_kind == "worktree" {
@@ -712,7 +714,7 @@ async fn only_suppressed(
     let symbol_files: BTreeSet<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT s.repo_root, s.file_path
          FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
-         WHERE a.memory_id = ?1 AND s.removed_at IS NULL",
+         WHERE a.memory_id = ?1",
     )
     .bind(memory_id)
     .fetch_all(&mut *tx)
@@ -749,17 +751,19 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         for file in files {
-            let committed = git(repo_root, &["rev-parse", &format!("{commit}:{file}")])
-                .map(|sha| sha.trim().to_string())
-                .filter(|sha| !sha.is_empty());
-            let root_text = repo_root.to_string_lossy().to_string();
-            let worktree = read_anchor_file(&root_text, file)
-                .bytes()
-                .and_then(|bytes| git_blob_hash(repo_root, &bytes));
-            let (blob, baseline) = match (&committed, &worktree) {
-                (Some(blob), _) => (Some(blob.clone()), "commit"),
-                (None, Some(blob)) => (Some(blob.clone()), "worktree"),
-                (None, None) => (None, "commit"),
+            // A committed blob is enough; reading the file under the write
+            // lock is only needed when HEAD has no blob for it.
+            let (blob, baseline) = if let Some(blob) = commit_blob(repo_root, commit, file) {
+                (Some(blob), "commit")
+            } else {
+                let root_text = repo_root.to_string_lossy().to_string();
+                match read_anchor_file(&root_text, file)
+                    .bytes()
+                    .and_then(|bytes| git_blob_hash(repo_root, &bytes))
+                {
+                    Some(blob) => (Some(blob), "worktree"),
+                    None => (None, "commit"),
+                }
             };
             sqlx::query(
                 "INSERT INTO memory_anchors
