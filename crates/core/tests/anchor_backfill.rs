@@ -351,3 +351,25 @@ async fn call_references_separated_by_slashes_keep_the_file_anchor() {
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
     assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn backfill_rejects_a_mode_changed_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn run() {}\n");
+    repo.commit("first");
+    let mut permissions = std::fs::metadata(repo.path().join("src/lib.rs"))
+        .expect("metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(repo.path().join("src/lib.rs"), permissions).expect("chmod");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "runner", "run starts the job.").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}

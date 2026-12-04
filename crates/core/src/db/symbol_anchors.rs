@@ -5,7 +5,7 @@ use crate::anchor::{
 };
 use crate::db::Db;
 use crate::db::memory_anchors::{
-    AnchorFile, current_blob, filtered_blob_hash, git_blob_hash, read_anchor_file,
+    AnchorFile, current_blob, filtered_blob_hash, git, git_blob_hash, read_anchor_file,
 };
 use crate::error::{CoreError, CoreResult};
 use chrono::Utc;
@@ -458,10 +458,17 @@ fn unchanged_snapshot(
         // edit, so there is no baseline worth promoting.
         return false;
     };
-    let _ = (commit, file);
     // The Git clean filter respects `text`/`-text` and line endings; raw
     // bytes alone would accept a CRLF edit in a `-text` file.
-    filtered_blob_hash(root, file, bytes).is_some_and(|current| current == blob)
+    if filtered_blob_hash(root, file, bytes).is_none_or(|current| current != blob) {
+        return false;
+    }
+    // A mode-only change leaves the bytes equal but is still a real edit.
+    git(
+        root,
+        &["diff", "--quiet", "--no-renames", commit, "--", file],
+    )
+    .is_some()
 }
 
 /// Stores one parsed symbol for a file in the index.
