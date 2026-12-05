@@ -50,7 +50,7 @@ fn key(file: &str, symbol: &ParsedSymbol) -> (String, String, String) {
 #[ignore = "set SAI_REAL_REPO to a local git repository with at least 20 commits"]
 #[allow(clippy::too_many_lines)]
 async fn anchor_corpus_real_history() {
-    let source = std::env::var("SAI_REAL_REPO")
+    let source = std::env::var_os("SAI_REAL_REPO")
         .expect("SAI_REAL_REPO must point to a local git repository with at least 20 commits");
     let temp = tempfile::tempdir().expect("tempdir");
     let repo: PathBuf = temp.path().join("repo");

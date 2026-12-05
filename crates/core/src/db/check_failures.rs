@@ -70,7 +70,7 @@ impl Db {
                  OR EXISTS (SELECT 1 FROM symbol_anchors sa
                             JOIN symbols s ON s.id = sa.symbol_id
                             WHERE sa.memory_id = m.id AND s.file_path = ?1
-                              AND s.repo_root = ?2 AND s.removed_at IS NULL)
+                              AND s.repo_root = ?2)
                )
              ORDER BY file_match DESC, m.updated_at DESC",
         )

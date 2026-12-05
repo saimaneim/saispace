@@ -31,8 +31,9 @@ re-anchoring.
 
 Refresh only rebaselines after the index uses the current `PARSER_VERSION` and
 the indexed and on-disk blobs both match the anchor's saved blob. Reindex an
-unchanged file before the refresh; a source edit keeps the stale verdict until
-the memory is saved again or re-anchored.
+unchanged file before the refresh. A source edit blocks automatic rebaselining
+because the blob moved, but status can still be `fresh` when the symbol hash
+did not change; the two outcomes are independent.
 
 ## Other
 

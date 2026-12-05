@@ -82,10 +82,12 @@ impl Lang {
             }
             Self::Python => "[(function_definition) (class_definition)] @symbol",
             Self::TypeScript | Self::Tsx => {
-                "[(function_declaration) (generator_function_declaration) (function_signature) (method_definition) (abstract_method_signature) (class_declaration) (abstract_class_declaration) (variable_declarator name: (identifier) value: (arrow_function))] @symbol"
+                "[(function_declaration) (generator_function_declaration) (function_signature) (method_definition) (abstract_method_signature) (class_declaration) (abstract_class_declaration) (variable_declarator name: (identifier) value: (arrow_function))
+ (variable_declarator name: (identifier) value: (parenthesized_expression (arrow_function)))] @symbol"
             }
             Self::JavaScript => {
-                "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration) (variable_declarator name: (identifier) value: (arrow_function))] @symbol"
+                "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration) (variable_declarator name: (identifier) value: (arrow_function))
+ (variable_declarator name: (identifier) value: (parenthesized_expression (arrow_function)))] @symbol"
             }
             Self::Go => {
                 "[(function_declaration) (method_declaration) (type_declaration (type_spec) @symbol)] @symbol"
@@ -130,11 +132,13 @@ pub fn decode_source_with_offsets(
     // A UTF-8 BOM makes Python require a UTF-8 cookie and skip the BOM itself.
     let (bytes, offset) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
         Some(rest) => {
-            if is_python
-                && python_encoding(rest)
-                    .is_some_and(|encoding| !is_utf8_name(&canonical_encoding(&encoding)))
-            {
-                return None;
+            if is_python && let Some(encoding) = python_encoding(rest) {
+                // With a BOM CPython only accepts the canonical `utf-8`
+                // spellings; the bare `utf8` alias is rejected.
+                let canonical = canonical_encoding(&encoding);
+                if canonical != "utf-8" && !canonical.starts_with("utf-8-") {
+                    return None;
+                }
             }
             (rest, 3usize)
         }
@@ -608,7 +612,10 @@ fn qualified_name(node: Node<'_>, source: &str, lang: Lang, name: &str) -> Strin
 /// `type T (struct { ... })` names the same type as `type T struct { ... }`.
 fn unwrap_parenthesized(node: Node<'_>) -> Node<'_> {
     let mut node = node;
-    while node.kind() == "parenthesized_type" {
+    while matches!(
+        node.kind(),
+        "parenthesized_type" | "parenthesized_expression"
+    ) {
         let mut cursor = node.walk();
         let Some(inner) = node
             .named_children(&mut cursor)
@@ -660,6 +667,7 @@ fn body_node(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
     {
         return node
             .child_by_field_name("value")
+            .map(unwrap_parenthesized)
             .and_then(|value| value.child_by_field_name("body"));
     }
     if lang == Lang::Go && node.kind() == "type_spec" {
@@ -1325,6 +1333,40 @@ fn debug_prefix_end(node: Node<'_>) -> Option<usize> {
     Some(boundary)
 }
 
+/// Grouping an arrow initializer is formatting: `const f = (x => x)` is the
+/// same declaration as `const f = x => x`. Returns whether it collected.
+fn collect_grouped_arrow(
+    node: Node<'_>,
+    source: &str,
+    end_byte: usize,
+    depth: usize,
+    out: &mut Vec<Token>,
+    lang: Lang,
+) -> bool {
+    if !matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript)
+        || node.kind() != "parenthesized_expression"
+        || !node.parent().is_some_and(|parent| {
+            parent.kind() == "variable_declarator"
+                && parent.child_by_field_name("value") == Some(node)
+        })
+    {
+        return false;
+    }
+    let mut cursor = node.walk();
+    let children: Vec<_> = node
+        .named_children(&mut cursor)
+        .filter(|child| !child.kind().contains("comment"))
+        .collect();
+    let [child] = children.as_slice() else {
+        return false;
+    };
+    if child.kind() != "arrow_function" {
+        return false;
+    }
+    collect_tokens(*child, source, end_byte, depth, out, lang);
+    true
+}
+
 fn collect_tokens(
     node: Node<'_>,
     source: &str,
@@ -1383,6 +1425,9 @@ fn collect_tokens(
     // markers stay.
     if lang == Lang::Python && node.kind() == "parenthesized_expression" {
         collect_parenthesized(node, source, end_byte, depth, out, lang);
+        return;
+    }
+    if collect_grouped_arrow(node, source, end_byte, depth, out, lang) {
         return;
     }
     // Rust and Python hide the literal text around an escape sequence behind
@@ -2036,7 +2081,7 @@ impl HashBudget {
         let work = signature
             .iter()
             .chain(body)
-            .map(|token| token.text.len())
+            .map(|token| charged_len(&token.text))
             .sum::<usize>();
         if self.used.saturating_add(work) > self.limit {
             self.exhausted = true;
@@ -2044,6 +2089,21 @@ impl HashBudget {
             self.used += work;
         }
     }
+}
+
+fn charged_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut len = bytes.len();
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        if bytes[index] == b'\\' && bytes[index + 1] == b'\n' {
+            len = len.saturating_sub(2);
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+    len
 }
 
 /// Bounds repeated token walks in one file. Normal files stay far below it;
@@ -2108,6 +2168,19 @@ mod tools {
         let symbols = parse_file("a.py", source, Lang::Python).expect("parse");
         assert!(symbols.iter().any(|s| s.qualified_name == "A::run"));
         assert!(symbols.iter().any(|s| s.qualified_name == "free"));
+    }
+
+    #[test]
+    fn parenthesized_arrow_initializers_keep_the_symbol() {
+        let plain = parse_file("a.js", "const run = x => x;\n", Lang::JavaScript).unwrap();
+        let grouped = parse_file("a.js", "const run = (x => x);\n", Lang::JavaScript).unwrap();
+        assert_eq!(plain.len(), 1);
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(
+            plain[0].body_hash, grouped[0].body_hash,
+            "grouping the initializer must not orphan a body anchor"
+        );
+        assert_eq!(plain[0].signature_hash, grouped[0].signature_hash);
     }
 
     #[test]
@@ -2935,6 +3008,25 @@ mod tools {
         assert_eq!(
             decode_source("a.py", b"# coding: ascii\nx = 'a'\n"),
             Some("# coding: ascii\nx = 'a'\n".to_string())
+        );
+    }
+
+    #[test]
+    fn a_bom_requires_the_canonical_utf8_cookie() {
+        assert_eq!(
+            decode_source(
+                "a.py",
+                b"\xef\xbb\xbf# coding: utf8\ndef f():\n    return 1\n"
+            ),
+            None,
+            "CPython rejects the bare utf8 alias after a BOM"
+        );
+        assert!(
+            decode_source(
+                "a.py",
+                b"\xef\xbb\xbf# coding: utf-8\ndef f():\n    return 1\n"
+            )
+            .is_some()
         );
     }
 
