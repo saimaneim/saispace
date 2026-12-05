@@ -10,7 +10,6 @@ use crate::db::memory_anchors::{
 };
 use crate::error::{CoreError, CoreResult};
 use chrono::Utc;
-use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -254,15 +253,19 @@ impl FileCache {
                     if keep {
                         kept_len = bytes.len();
                     }
-                    let digests = (wanted && !keep).then(|| {
-                        (
-                            git_blob_hash(Path::new(root), &bytes),
-                            self.filtered
-                                .contains(&(root.to_string(), file.to_string()))
-                                .then(|| filtered_blob_hash(Path::new(root), file, &bytes))
-                                .flatten(),
-                        )
-                    });
+                    let digests = (wanted && !keep)
+                        .then(|| {
+                            crate::db::memory_anchors::native_root(root).map(|root_path| {
+                                (
+                                    git_blob_hash(&root_path, &bytes),
+                                    self.filtered
+                                        .contains(&(root.to_string(), file.to_string()))
+                                        .then(|| filtered_blob_hash(&root_path, file, &bytes))
+                                        .flatten(),
+                                )
+                            })
+                        })
+                        .flatten();
                     FileSnapshot::Loaded(LiveFile {
                         hash,
                         symbols,
@@ -693,14 +696,24 @@ impl Db {
                     continue;
                 }
                 AnchorFile::Unreadable => {
+                    let path = root_path.join(&file.file_path);
+                    match std::fs::metadata(&path) {
+                        Ok(meta) if !meta.is_file() => {
+                            vanished.push(file.file_path.clone());
+                            continue;
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => {
+                            vanished.push(file.file_path.clone());
+                            continue;
+                        }
+                        _ => {}
+                    }
                     // Grown past the limit after the parse: skip it like the
                     // parse phase does; a genuine read error stays fatal.
-                    let too_large =
-                        std::fs::metadata(std::path::Path::new(repo_root).join(&file.file_path))
-                            .is_ok_and(|meta| {
-                                meta.is_file()
-                                    && meta.len() > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES
-                            });
+                    let too_large = std::fs::metadata(&path).is_ok_and(|meta| {
+                        meta.is_file()
+                            && meta.len() > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES
+                    });
                     if too_large {
                         continue;
                     }
@@ -850,25 +863,6 @@ impl Db {
         Ok(removed)
     }
 
-    /// Whether the index walk still sees this path.
-    fn walked_file(root: &Path, file: &str) -> bool {
-        let target = root.join(file);
-        let mut errored = false;
-        for entry in WalkBuilder::new(root).build() {
-            match entry {
-                Ok(entry) => {
-                    if entry.path() == target
-                        && entry.file_type().is_some_and(|kind| kind.is_file())
-                    {
-                        return true;
-                    }
-                }
-                Err(_) => errored = true,
-            }
-        }
-        errored
-    }
-
     /// Marks every live symbol of a file as removed.
     ///
     /// # Errors
@@ -880,13 +874,13 @@ impl Db {
         root_path: &std::path::Path,
         file_path: &str,
         commit: Option<&str>,
-        expected_blob: Option<&str>,
-        expected_parsed_at: Option<&str>,
+        expected: Option<(&str, &str)>,
+        still_eligible: bool,
     ) -> CoreResult<usize> {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
         // A file that returned is kept unless the index walk also excludes it.
-        if root_path.join(file_path).is_file() && Self::walked_file(root_path, file_path) {
+        if root_path.join(file_path).is_file() && still_eligible {
             return Ok(0);
         }
         // A newer index may have restored and re-indexed the file since this
@@ -902,7 +896,7 @@ impl Db {
         if current
             .as_ref()
             .map(|(blob, at)| (blob.as_str(), at.as_str()))
-            != expected_blob.zip(expected_parsed_at)
+            != expected
         {
             return Ok(0);
         }
@@ -1739,6 +1733,21 @@ impl Db {
                 .fetch_optional(&mut *tx)
                 .await?
                 .is_some_and(|(kind, hash)| kind == "body" && hash == body_hash);
+            if equivalent {
+                sqlx::query(
+                    "UPDATE symbol_anchors
+                     SET file_blob = ?1, parser_version = ?2
+                     WHERE memory_id = ?3 AND symbol_id = ?4
+                       AND anchor_kind = 'body' AND anchor_hash = ?5",
+                )
+                .bind(&disk)
+                .bind(crate::anchor::PARSER_VERSION)
+                .bind(memory_id)
+                .bind(symbol_id)
+                .bind(&body_hash)
+                .execute(&mut *tx)
+                .await?;
+            }
             if inserted || equivalent {
                 // The legacy row is now the symbol anchor; keeping it would
                 // keep naming the old file after the symbol moves again.

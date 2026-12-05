@@ -86,6 +86,10 @@ struct Anchor {
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Option<String> {
+    git_bytes(root, args).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn git_bytes(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -98,10 +102,7 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Option<String> {
         command.env_remove(var);
     }
     let output = command.output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    output.status.success().then_some(output.stdout)
 }
 
 /// Paths that differ from `commit`, in the index and in the working tree.
@@ -180,14 +181,23 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
     } else {
         path.parent().unwrap_or(path)
     };
-    let out = git(start, &["rev-parse", "--show-toplevel"])?;
-    let line = out.lines().next()?.trim_end_matches('\r');
-    (!line.is_empty()).then(|| {
-        let root = PathBuf::from(line);
-        // The canonical path is the key every table stores, so a checkout
-        // reached through a symlink is still the same repository.
-        root.canonicalize().unwrap_or(root)
-    })
+    let mut bytes = git_bytes(start, &["rev-parse", "--show-toplevel"])?;
+    while matches!(bytes.last(), Some(b'\n' | b'\r')) {
+        bytes.pop();
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    let root = {
+        use std::os::unix::ffi::OsStringExt as _;
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    };
+    #[cfg(not(unix))]
+    let root = PathBuf::from(String::from_utf8(bytes).ok()?);
+    // The canonical path is the key every table stores, so a checkout
+    // reached through a symlink is still the same repository.
+    Some(root.canonicalize().unwrap_or(root))
 }
 
 /// `file` as a POSIX path relative to `root`, when it lives inside it.
@@ -242,13 +252,12 @@ pub(crate) fn symlink_hash(path: &Path) -> Option<String> {
 /// and an edit behind the link change the anchor.
 pub(crate) fn symlink_baseline(root: &str, file: &str) -> Option<String> {
     let root = native_root(root)?;
-    let root = root.to_str()?;
     // Read every link component and the target twice: a retarget between the
     // reads must not produce a mixed baseline.
-    let first_links = path_link_hashes(root, file)?;
-    let first_target = current_blob(root, file)?;
-    let second_links = path_link_hashes(root, file)?;
-    let second_target = current_blob(root, file)?;
+    let first_links = path_link_hashes(&root, file)?;
+    let first_target = current_blob_path(&root, file)?;
+    let second_links = path_link_hashes(&root, file)?;
+    let second_target = current_blob_path(&root, file)?;
     if first_links != second_links || first_target != second_target {
         return None;
     }
@@ -269,7 +278,10 @@ fn path_component_text(part: &std::ffi::OsStr) -> String {
 }
 
 fn dangling_symlink_component(root: &str, file: &str) -> bool {
-    let mut current = PathBuf::from(root);
+    let Some(root) = native_root(root) else {
+        return true;
+    };
+    let mut current = root;
     for component in Path::new(file).components() {
         current.push(component);
         if is_symlink(&current) && !current.exists() {
@@ -291,8 +303,8 @@ fn dangling_directory_symlink(root: &str, file: &str) -> bool {
     false
 }
 
-fn path_link_hashes(root: &str, file: &str) -> Option<Vec<String>> {
-    let mut current = native_root(root)?;
+fn path_link_hashes(root: &Path, file: &str) -> Option<Vec<String>> {
+    let mut current = root.to_path_buf();
     let mut relative = PathBuf::new();
     let mut hashes = Vec::new();
     for component in Path::new(file).components() {
@@ -311,7 +323,8 @@ fn path_link_hashes(root: &str, file: &str) -> Option<Vec<String>> {
 }
 
 pub(crate) fn has_symlink_component(root: &str, file: &str) -> bool {
-    path_link_hashes(root, file).is_some_and(|hashes| !hashes.is_empty())
+    native_root(root)
+        .is_some_and(|root| path_link_hashes(&root, file).is_some_and(|hashes| !hashes.is_empty()))
 }
 
 /// Paths a memory names that exist in the repo: whole tokens with a slash and
@@ -366,6 +379,7 @@ enum DiskFile {
         raw_attempted: bool,
         filtered: Option<String>,
         filter_attempted: bool,
+        bytes: Option<Vec<u8>>,
     },
 }
 
@@ -502,6 +516,27 @@ fn disk_file(
         return DiskFile::Unreadable;
     };
     let key = (root.to_string(), file.to_string());
+    if let Some(mut entry) = cache.remove(&key) {
+        if let DiskFile::Loaded {
+            raw,
+            raw_attempted,
+            filtered,
+            filter_attempted,
+            bytes: Some(bytes),
+            ..
+        } = &mut entry
+        {
+            if need_raw && !*raw_attempted {
+                *raw = git_blob_hash(&root_path, bytes);
+                *raw_attempted = true;
+            }
+            if need_filter && !*filter_attempted {
+                *filtered = filtered_blob_hash(&root_path, file, bytes);
+                *filter_attempted = true;
+            }
+        }
+        cache.insert(key.clone(), entry);
+    }
     if let Some(DiskFile::Loaded {
         raw_attempted,
         filter_attempted,
@@ -530,6 +565,7 @@ fn disk_file(
                         .then(|| filtered_blob_hash(&root_path, file, &bytes))
                         .flatten(),
                     filter_attempted: filter_needed,
+                    bytes: (need_raw || need_filter).then(|| bytes.clone()),
                 }
             }
         })
@@ -807,6 +843,7 @@ fn current_file_blob(
                 raw_attempted: true,
                 filtered: filtered.clone(),
                 filter_attempted: filter_needed,
+                bytes: Some(bytes.to_vec()),
             },
         );
         return FileBlob::Blob { raw, filtered };
@@ -1114,6 +1151,33 @@ fn validated_checks(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCheck
         .collect()
 }
 
+async fn restore_refreshed(
+    tx: &mut sqlx::SqliteConnection,
+    memory_id: Uuid,
+    anchor: &MemoryAnchor,
+    now: DateTime<Utc>,
+) -> CoreResult<()> {
+    sqlx::query(
+        "INSERT INTO memory_anchors
+           (memory_id, repo_root, file_path, anchor_commit, blob_sha,
+            baseline_kind, origin, staleness_state, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(memory_id, repo_root, file_path) DO NOTHING",
+    )
+    .bind(memory_id)
+    .bind(&anchor.repo_root)
+    .bind(&anchor.file_path)
+    .bind(&anchor.anchor_commit)
+    .bind(&anchor.blob_sha)
+    .bind(&anchor.baseline_kind)
+    .bind(&anchor.origin)
+    .bind(anchor.state.as_str())
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
 /// Inserts the refreshed file rows that `deleted` still covered. Returns how
 /// many rows were stored.
 async fn insert_refreshed(
@@ -1136,24 +1200,19 @@ async fn insert_refreshed(
             && let Some(expected) = digest
             && replacement_digest(anchor, baseline).as_deref() != Some(expected.as_str())
         {
-            sqlx::query(
-                "INSERT INTO memory_anchors
-                   (memory_id, repo_root, file_path, anchor_commit, blob_sha,
-                    baseline_kind, origin, staleness_state, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(memory_id, repo_root, file_path) DO NOTHING",
-            )
-            .bind(memory_id)
-            .bind(&anchor.repo_root)
-            .bind(&anchor.file_path)
-            .bind(&anchor.anchor_commit)
-            .bind(&anchor.blob_sha)
-            .bind(&anchor.baseline_kind)
-            .bind(&anchor.origin)
-            .bind(anchor.state.as_str())
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
+            restore_refreshed(tx, memory_id, anchor, now).await?;
+            continue;
+        }
+        if *baseline == "commit"
+            && digest.is_some()
+            && !native_root(&anchor.repo_root).is_some_and(|root| {
+                matches!(
+                    read_anchor_file_path(&root, &anchor.file_path),
+                    AnchorFile::Bytes(_)
+                )
+            })
+        {
+            restore_refreshed(tx, memory_id, anchor, now).await?;
             continue;
         }
         let blob = (*blob).clone();
@@ -1935,8 +1994,11 @@ impl Db {
 /// blake3 of a file the index must describe, read the same bounded way search
 /// does. `None` when it cannot be read.
 pub(crate) fn current_blob(root: &str, file: &str) -> Option<String> {
-    let root = native_root(root)?;
-    match read_anchor_file_path(&root, file) {
+    current_blob_path(&native_root(root)?, file)
+}
+
+fn current_blob_path(root: &Path, file: &str) -> Option<String> {
+    match read_anchor_file_path(root, file) {
         AnchorFile::Bytes(bytes) => Some(blake3::hash(&bytes).to_hex().to_string()),
         AnchorFile::Missing | AnchorFile::Unreadable => None,
     }

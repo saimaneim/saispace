@@ -4,7 +4,7 @@
 #   SAI=/path/to/sai scripts/anchor-bench.sh [runs]
 set -euo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX GIT_CONFIG
 
 sai="${SAI:-sai}"
 runs="${1:-3}"
@@ -34,7 +34,12 @@ GIT_COMMITTER_NAME=bench GIT_COMMITTER_EMAIL=bench@example.com \
   SAISPACE_DB_PATH="$db" "$sai" anchor index --full >/dev/null
   mid=$(SAISPACE_DB_PATH="$db" "$sai" memory save --title "bench target" --content "target_0" | head -1 | awk '{print $1}')
   SAISPACE_DB_PATH="$db" "$sai" anchor add "$mid" --symbol target_0 --file src/f0.rs >/dev/null
+  mid10=$(SAISPACE_DB_PATH="$db" "$sai" memory save --title "bench body" --content "target_10" | head -1 | awk '{print $1}')
+  SAISPACE_DB_PATH="$db" "$sai" anchor add "$mid10" --symbol target_10 --file src/f10.rs >/dev/null
 )
+SAISPACE_DB_PATH="$db" "$sai" anchor refresh > "$work/check.txt"
+grep -q "fresh" "$work/check.txt"
+grep -q "stale" "$work/check.txt"
 sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
 cp "$db" "$work/base.db"
 cd "$repo"
