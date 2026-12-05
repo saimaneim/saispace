@@ -26,7 +26,7 @@ fn versions_are_sorted_unique_and_end_at_schema_version() {
     );
     assert_eq!(versions.last().copied(), Some(migrations::SCHEMA_VERSION));
     assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
-    assert_eq!(versions.len(), 26);
+    assert_eq!(versions.len(), 27);
 }
 
 #[tokio::test]
@@ -35,13 +35,13 @@ async fn fresh_database_applies_everything_once() {
 
     let first = db.migrate_to(None).await.expect("first migrate");
     assert_eq!(first.current, migrations::SCHEMA_VERSION);
-    assert_eq!(first.applied.len(), 26);
+    assert_eq!(first.applied.len(), 27);
     assert_eq!(first.adopted, 0);
 
     let state = db.migration_state().await.expect("state");
     assert_eq!(state.current(), migrations::SCHEMA_VERSION);
-    assert_eq!(state.applied.len(), 26);
-    assert_eq!(state.legacy.len(), 26);
+    assert_eq!(state.applied.len(), 27);
+    assert_eq!(state.legacy.len(), 27);
     assert_eq!(db.pending_migrations(None).await.expect("pending").len(), 0);
 
     let second = db.migrate_to(None).await.expect("second migrate");
@@ -59,11 +59,11 @@ async fn target_version_stops_there_and_the_rest_stays_pending() {
     assert_eq!(report.applied, vec![first]);
 
     let pending = db.pending_migrations(None).await.expect("pending");
-    assert_eq!(pending.len(), 25);
+    assert_eq!(pending.len(), 26);
     assert_eq!(pending[0].version, migrations::versions()[1]);
 
     let report = db.migrate_to(None).await.expect("migrate rest");
-    assert_eq!(report.applied.len(), 25);
+    assert_eq!(report.applied.len(), 26);
     assert_eq!(report.current, migrations::SCHEMA_VERSION);
 }
 
@@ -76,7 +76,7 @@ async fn pending_is_read_only() {
     let before = db.migration_state().await.expect("before");
 
     let pending = migrations::dry_run(db.pool(), None).await.expect("dry run");
-    assert_eq!(pending.len(), 25);
+    assert_eq!(pending.len(), 26);
 
     let after = db.migration_state().await.expect("after");
     assert_eq!(before, after);
@@ -93,15 +93,15 @@ async fn a_legacy_sqlx_database_is_adopted_without_replaying_ddl() {
 
     let legacy = db.migration_state().await.expect("legacy state");
     assert_eq!(legacy.applied.len(), 0);
-    assert_eq!(legacy.legacy.len(), 26);
+    assert_eq!(legacy.legacy.len(), 27);
 
     let report = db.migrate_to(None).await.expect("adopt");
-    assert_eq!(report.adopted, 26);
+    assert_eq!(report.adopted, 27);
     assert_eq!(report.applied.len(), 0);
     assert_eq!(report.current, migrations::SCHEMA_VERSION);
 
     let state = db.migration_state().await.expect("state");
-    assert_eq!(state.applied.len(), 26);
+    assert_eq!(state.applied.len(), 27);
     assert_eq!(state.current(), migrations::SCHEMA_VERSION);
 }
 
@@ -120,7 +120,7 @@ async fn a_missing_schema_row_is_re_adopted_from_the_legacy_table() {
     assert_eq!(report.adopted, 1);
     assert_eq!(report.applied.len(), 0);
     let state = db.migration_state().await.expect("state");
-    assert_eq!(state.applied.len(), 26);
+    assert_eq!(state.applied.len(), 27);
 }
 
 #[tokio::test]
@@ -428,4 +428,43 @@ fn both_line_endings_verify_against_an_embedded_crlf_migration() {
         migrations::lf_legacy_checksum(&crlf),
         migrations::legacy_checksum(&lf)
     );
+}
+
+#[tokio::test]
+async fn root_key_migration_merges_duplicate_spellings() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate_to(Some(20_261_217_000_000))
+        .await
+        .expect("before root dedupe");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: saispace_core::MemoryKind::Note,
+            title: "root".to_string(),
+            content: "same checkout".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("memory");
+    for root in ["C:\\repo", "C:/repo"] {
+        sqlx::query(
+            "INSERT INTO memory_anchors
+               (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
+                origin, staleness_state, created_at)
+             VALUES (?1, ?2, 'src/lib.rs', 'abc', NULL, 'commit', 'explicit', 'fresh', 'now')",
+        )
+        .bind(memory.id)
+        .bind(root)
+        .execute(db.pool())
+        .await
+        .expect("anchor");
+    }
+
+    db.migrate_to(None).await.expect("dedupe");
+    let rows: Vec<String> = sqlx::query_scalar("SELECT repo_root FROM memory_anchors")
+        .fetch_all(db.pool())
+        .await
+        .expect("roots");
+    assert_eq!(rows, vec!["C:/repo".to_string()]);
 }

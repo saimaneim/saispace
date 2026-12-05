@@ -265,6 +265,29 @@ fn path_component_text(part: &std::ffi::OsStr) -> String {
     text
 }
 
+fn dangling_symlink_component(root: &str, file: &str) -> bool {
+    let mut current = PathBuf::from(root);
+    for component in Path::new(file).components() {
+        current.push(component);
+        if is_symlink(&current) && !current.exists() {
+            return true;
+        }
+    }
+    false
+}
+
+fn dangling_directory_symlink(root: &str, file: &str) -> bool {
+    let components: Vec<_> = Path::new(file).components().collect();
+    let mut current = PathBuf::from(root);
+    for component in components.iter().take(components.len().saturating_sub(1)) {
+        current.push(component);
+        if is_symlink(&current) && !current.exists() {
+            return true;
+        }
+    }
+    false
+}
+
 fn path_link_hashes(root: &str, file: &str) -> Option<Vec<String>> {
     let mut current = PathBuf::from(root);
     let mut relative = PathBuf::new();
@@ -798,7 +821,13 @@ fn file_anchor_state(
     if anchor.baseline_kind == "symlink" {
         let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
         return match std::fs::metadata(&path) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorState::Orphaned,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if dangling_directory_symlink(&anchor.repo_root, &anchor.file_path) {
+                    AnchorState::Stale
+                } else {
+                    AnchorState::Orphaned
+                }
+            }
             Err(_) => AnchorState::Stale,
             Ok(_) => {
                 if let (Some(current), Some(saved)) = (
@@ -899,8 +928,10 @@ enum AnchorCheck {
 /// replaced it and the regular-file path should decide.
 fn symlink_check(anchor: &MemoryAnchor, head: Option<String>) -> AnchorCheck {
     let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
-    if is_symlink(&path) && !path.exists() {
-        // The link itself remains; only its target is unavailable.
+    if dangling_symlink_component(&anchor.repo_root, &anchor.file_path)
+        || (is_symlink(&path) && !path.exists())
+    {
+        // A link remains; only its target is unavailable.
         return AnchorCheck::Inconclusive;
     }
     match std::fs::metadata(&path) {
@@ -1767,7 +1798,7 @@ impl Db {
             .fetch_all(&mut *tx)
             .await?
             .into_iter()
-            .filter(|root: &String| Path::new(root).is_dir())
+            .filter(|root: &String| native_root(root).is_some_and(|path| path.is_dir()))
             .collect();
             let updated =
                 Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots, &digests).await?;
