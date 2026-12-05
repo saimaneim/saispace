@@ -101,7 +101,8 @@ async fn backfill_seeds_a_body_anchor_only_when_the_file_is_unchanged() {
     legacy_anchor(&db, unchanged, &repo, "src/lib.rs").await;
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
 
-    repo.write("src/lib.rs", "pub fn stable() -> u8 { 2 }\n");
+    // Anchor while the file still matches the commit, then edit it: the
+    // guard must skip the changed bytes, not a dirty baseline.
     let changed = memory(&db, "changed", "stable returns two.").await;
     legacy_anchor(&db, changed, &repo, "src/lib.rs").await;
     repo.write("src/lib.rs", "pub fn stable() -> u8 { 3 }\n");
@@ -291,6 +292,31 @@ async fn backfill_matches_a_generic_impl_by_its_plain_type() {
     assert_eq!(
         support::status(&db, id).await[0].qualified_name,
         "Foo<T>::run"
+    );
+}
+
+#[tokio::test]
+async fn backfill_matches_a_rust_turbofish_call_without_losing_type_arguments() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "struct Foo<T>(T);\nimpl Foo<u8> { fn run(&self) {} }\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "runner", "Call Foo::<u8>::run() before reset()").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+    assert_eq!(status(&db, id).await[0].qualified_name, "Foo<u8>::run");
+
+    let wrong = memory(&db, "wrong runner", "Call Foo::<i32>::run() before reset()").await;
+    legacy_anchor(&db, wrong, &repo, "src/lib.rs").await;
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "different type arguments are not the same impl"
     );
 }
 

@@ -10,7 +10,7 @@ use crate::db::symbol_anchors::FileCache;
 use crate::error::CoreResult;
 use crate::models::AnchorState;
 use chrono::{DateTime, Utc};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -324,19 +324,52 @@ fn dangling_directory_symlink(root: &str, file: &str) -> bool {
 }
 
 fn path_link_hashes(root: &Path, file: &str) -> Option<Vec<String>> {
+    let mut components: VecDeque<std::ffi::OsString> = Path::new(file)
+        .components()
+        .map(|component| component.as_os_str().to_os_string())
+        .collect();
     let mut current = root.to_path_buf();
-    let mut relative = PathBuf::new();
+    let mut logical = PathBuf::new();
     let mut hashes = Vec::new();
-    for component in Path::new(file).components() {
-        current.push(component);
-        relative.push(component);
-        if is_symlink(&current) {
-            let position = relative
+    let mut seen = BTreeSet::new();
+    while let Some(component) = components.pop_front() {
+        if component == std::ffi::OsStr::new(".") {
+            continue;
+        }
+        if component == std::ffi::OsStr::new("..") {
+            current.pop();
+            logical.pop();
+            continue;
+        }
+        current.push(&component);
+        logical.push(&component);
+        if !is_symlink(&current) {
+            continue;
+        }
+        // A cycle would otherwise resolve forever.
+        if !seen.insert(current.clone()) {
+            return None;
+        }
+        let position = logical
+            .components()
+            .map(|part| path_component_text(part.as_os_str()))
+            .collect::<Vec<_>>()
+            .join("/");
+        hashes.push(format!("{position}:{}", symlink_hash(&current)?));
+        let target = std::fs::read_link(&current).ok()?;
+        current.pop();
+        logical.pop();
+        let target = Path::new(&target);
+        if target.is_absolute() {
+            current = target.to_path_buf();
+            logical = target.to_path_buf();
+        } else {
+            let mut target_components: VecDeque<std::ffi::OsString> = target
                 .components()
-                .map(|part| path_component_text(part.as_os_str()))
-                .collect::<Vec<_>>()
-                .join("/");
-            hashes.push(format!("{position}:{}", symlink_hash(&current)?));
+                .map(|component| component.as_os_str().to_os_string())
+                .collect();
+            target_components.extend(components);
+            components = target_components;
         }
     }
     Some(hashes)
@@ -587,8 +620,9 @@ fn disk_file(
                         .then(|| filtered_blob_hash(&root_path, file, &bytes))
                         .flatten(),
                     filter_attempted: filter_needed,
-                    bytes: (need_raw || need_filter && bytes.len() <= 1024 * 1024)
-                        .then(|| bytes.clone()),
+                    // Raw-only entries keep their digest; the bytes are only
+                    // needed to run a clean filter on a later anchor.
+                    bytes: (need_filter && bytes.len() <= 1024 * 1024).then(|| bytes.clone()),
                 }
             }
         })
@@ -614,6 +648,9 @@ type FileHashes = HashMap<(String, String), DiskFile>;
 type SymbolParses =
     HashMap<(String, String, String), Option<Vec<(String, String, String, String)>>>;
 
+/// Declarations the current batch can ask for, per file.
+type SymbolRequests = HashMap<(String, String), BTreeSet<(String, String)>>;
+
 /// The verdict for one anchored symbol: the recorded hashes first, then the
 /// file on disk when the index no longer describes it.
 fn symbol_state(
@@ -621,6 +658,7 @@ fn symbol_state(
     indexed: &HashMap<(String, String), (String, String)>,
     hashes: &mut FileHashes,
     parses: &mut SymbolParses,
+    requests: &SymbolRequests,
 ) -> AnchorState {
     let verdict = evaluate_staleness(
         &AnchorSnapshot {
@@ -671,6 +709,7 @@ fn symbol_state(
                         expected_hash: &hash,
                     },
                     parses,
+                    requests,
                 )
             }
         }
@@ -690,7 +729,11 @@ struct LiveRef<'a> {
     expected_hash: &'a str,
 }
 
-fn live_symbol_state(live: &LiveRef<'_>, parses: &mut SymbolParses) -> AnchorState {
+fn live_symbol_state(
+    live: &LiveRef<'_>,
+    parses: &mut SymbolParses,
+    requests: &SymbolRequests,
+) -> AnchorState {
     let LiveRef {
         root,
         file,
@@ -700,13 +743,14 @@ fn live_symbol_state(live: &LiveRef<'_>, parses: &mut SymbolParses) -> AnchorSta
         anchor_hash,
         expected_hash,
     } = live;
+    let requested = requests.get(&(root.to_string(), file.to_string()));
     let cached = parses
         .entry((
             root.to_string(),
             file.to_string(),
             expected_hash.to_string(),
         ))
-        .or_insert_with(|| parse_symbols(root, file, expected_hash));
+        .or_insert_with(|| parse_symbols(root, file, expected_hash, requested));
     let Some(symbols) = cached else {
         return AnchorState::Stale;
     };
@@ -748,6 +792,7 @@ fn parse_symbols(
     root: &str,
     file: &str,
     expected_hash: &str,
+    requested: Option<&BTreeSet<(String, String)>>,
 ) -> Option<Vec<(String, String, String, String)>> {
     let lang = Lang::from_path(Path::new(file))?;
     let AnchorFile::Bytes(bytes) = read_anchor_file(root, file) else {
@@ -766,6 +811,11 @@ fn parse_symbols(
     Some(
         symbols
             .into_iter()
+            .filter(|symbol| {
+                requested.is_none_or(|wanted| {
+                    wanted.contains(&(symbol.qualified_name.clone(), symbol.kind.clone()))
+                })
+            })
             .map(|symbol| {
                 (
                     symbol.qualified_name,
@@ -1778,6 +1828,13 @@ impl Db {
         let mut symbol_files = SymbolFiles::new();
         let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
         let mut parses: SymbolParses = HashMap::new();
+        let mut requests: SymbolRequests = HashMap::new();
+        for (_, _, _, _, _, _, root, file, qualified_name, symbol_kind) in &symbol_rows {
+            requests
+                .entry((root.clone(), file.clone()))
+                .or_default()
+                .insert((qualified_name.clone(), symbol_kind.clone()));
+        }
         for (
             memory_id,
             kind,
@@ -1812,6 +1869,7 @@ impl Db {
                 indexed,
                 hashes,
                 &mut parses,
+                &requests,
             );
             symbol_states
                 .entry(memory_id)
@@ -2142,13 +2200,17 @@ impl Db {
             .iter()
             .map(|(_, _, root, file, _, _, _, _, _)| (root.clone(), file.clone()))
             .collect();
-        let filtered: BTreeSet<(String, String)> = rows
-            .iter()
-            .filter(|(_, _, _, _, _, _, blob, baseline, _)| {
-                blob.is_some() && !matches!(baseline.as_str(), "worktree" | "symlink")
-            })
-            .map(|(_, _, root, file, _, _, _, _, _)| (root.clone(), file.clone()))
-            .collect();
+        let mut filtered: HashMap<(String, String), BTreeSet<String>> = HashMap::new();
+        for (_, _, root, file, _, _, blob, baseline, _) in &rows {
+            if let Some(blob) = blob
+                && !matches!(baseline.as_str(), "worktree" | "symlink")
+            {
+                filtered
+                    .entry((root.clone(), file.clone()))
+                    .or_default()
+                    .insert(blob.clone());
+            }
+        }
         let mut cache = FileCache::with_bytes_for(keep, filtered);
         let statuses = self
             .all_symbol_anchor_status_cached(&mut tx, &mut cache)

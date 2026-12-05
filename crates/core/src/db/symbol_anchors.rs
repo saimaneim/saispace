@@ -145,7 +145,7 @@ pub(crate) struct FileCache {
     map: FileCacheMap,
     request: HashMap<(String, String), BTreeSet<(String, String)>>,
     keep_bytes: BTreeSet<(String, String)>,
-    filtered: BTreeSet<(String, String)>,
+    filtered: HashMap<(String, String), BTreeSet<String>>,
     retained_bytes: usize,
 }
 
@@ -155,7 +155,7 @@ impl FileCache {
     /// Keep bytes only for files that also have a file anchor.
     pub(crate) fn with_bytes_for(
         files: BTreeSet<(String, String)>,
-        filtered: BTreeSet<(String, String)>,
+        filtered: HashMap<(String, String), BTreeSet<String>>,
     ) -> Self {
         Self {
             map: FileCacheMap::new(),
@@ -290,10 +290,18 @@ impl FileCache {
                     let digests = (wanted && !keep)
                         .then(|| {
                             crate::db::memory_anchors::native_root(root).map(|root_path| {
+                                let raw = git_blob_hash(&root_path, &bytes);
+                                let need_filter = self
+                                    .filtered
+                                    .get(&(root.to_string(), file.to_string()))
+                                    .is_some_and(|expected| {
+                                        raw.as_ref().is_none_or(|raw| {
+                                            !expected.iter().all(|blob| blob == raw)
+                                        })
+                                    });
                                 (
-                                    git_blob_hash(&root_path, &bytes),
-                                    self.filtered
-                                        .contains(&(root.to_string(), file.to_string()))
+                                    raw,
+                                    need_filter
                                         .then(|| filtered_blob_hash(&root_path, file, &bytes))
                                         .flatten(),
                                 )
@@ -502,6 +510,12 @@ fn backfill_aliases(qualified: &str) -> Vec<String> {
     }
     if depth == 0 && !plain.is_empty() {
         names.push(format!("{plain}::{suffix}"));
+    }
+    if let Some(open) = prefix.find('<') {
+        // `Foo<u8>::run` is called as `Foo::<u8>::run` in Rust (turbofish).
+        let mut turbofish = prefix.to_string();
+        turbofish.insert_str(open, "::");
+        names.push(format!("{turbofish}::{suffix}"));
     }
     names
 }

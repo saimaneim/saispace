@@ -40,23 +40,25 @@ impl Repo {
             assert!(command.status().expect("git").success());
         };
         run(&["init", "-q", "--template="]);
+        // Paths stay native: a valid TMPDIR may not be UTF-8.
+        let config = |key: &str, value: &std::ffi::OsStr| {
+            let mut command = Command::new("git");
+            command
+                .args(["config", key])
+                .arg(value)
+                .current_dir(dir.path());
+            isolate_git(&mut command);
+            assert!(command.status().expect("git").success());
+        };
         // A developer's global excludes must not hide fixture sources.
         let excludes = dir.path().join("no-excludes");
         std::fs::write(&excludes, "").expect("excludes");
-        run(&[
-            "config",
-            "core.excludesFile",
-            excludes.to_str().expect("utf8"),
-        ]);
+        config("core.excludesFile", excludes.as_os_str());
         // Override global excludes for the files this fixture creates.
         std::fs::write(dir.path().join(".gitignore"), "!*/\n!*\n").expect("gitignore");
         let attributes = dir.path().join("no-attributes");
         std::fs::write(&attributes, "").expect("attributes");
-        run(&[
-            "config",
-            "core.attributesFile",
-            attributes.to_str().expect("utf8"),
-        ]);
+        config("core.attributesFile", attributes.as_os_str());
         Self { dir }
     }
 

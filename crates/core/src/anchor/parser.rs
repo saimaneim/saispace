@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-43";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-44";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -1481,41 +1481,55 @@ fn collect_format_specifier(
     }
 }
 
-/// A declaration without a body is a symbol only when no implementation
-/// follows it. An overload before the implementation joins that signature.
-fn absorbed_signature(node: Node<'_>, source: &str) -> bool {
-    if node.kind() != "function_signature" {
-        return false;
-    }
-    let Some(name) = node
-        .child_by_field_name("name")
-        .map(|name| text(name, source))
-    else {
-        return false;
-    };
-    let anchor = declaration_wrapper(node);
-    let mut next = anchor.next_sibling();
-    while let Some(sibling) = next {
-        if sibling.kind().contains("comment") {
-            next = sibling.next_sibling();
-            continue;
-        }
-        let declaration = declaration_node(sibling);
-        match declaration.kind() {
+/// TypeScript declarations grouped by scope and name in one pass, so
+/// suppressing overloads and collecting their tokens never scans siblings.
+#[derive(Default)]
+struct TypeScriptDeclarations {
+    last: HashMap<(usize, String), usize>,
+    counts: HashMap<(usize, String), usize>,
+}
+
+impl TypeScriptDeclarations {
+    fn observe(&mut self, node: Node<'_>, source: &str) {
+        if !matches!(
+            node.kind(),
             "function_signature" | "function_declaration" | "generator_function_declaration"
-                if declaration
-                    .child_by_field_name("name")
-                    .is_some_and(|other| text(other, source) == name) =>
-            {
-                // A later overload and its implementation both describe this
-                // name; the last row collects the earlier signatures.
-                return true;
-            }
-            _ => {}
+        ) {
+            return;
         }
-        next = sibling.next_sibling();
+        let Some(key) = Self::key(node, source) else {
+            return;
+        };
+        *self.counts.entry(key.clone()).or_insert(0) += 1;
+        self.last.insert(key, node.start_byte());
     }
-    false
+
+    fn absorbed(&self, node: Node<'_>, source: &str) -> bool {
+        if node.kind() != "function_signature" {
+            return false;
+        }
+        let Some(key) = Self::key(node, source) else {
+            return false;
+        };
+        self.last
+            .get(&key)
+            .is_some_and(|last| *last != node.start_byte())
+    }
+
+    fn overloaded(&self, node: Node<'_>, source: &str) -> bool {
+        let Some(key) = Self::key(node, source) else {
+            return false;
+        };
+        self.counts.get(&key).is_some_and(|count| *count > 1)
+    }
+
+    fn key(node: Node<'_>, source: &str) -> Option<(usize, String)> {
+        let name = node.child_by_field_name("name")?;
+        let scope = declaration_wrapper(node)
+            .parent()
+            .map_or(0, |parent| parent.start_byte());
+        Some((scope, text(name, source).to_string()))
+    }
 }
 
 /// The outermost `export` or `declare` wrapper around a declaration.
@@ -1700,11 +1714,10 @@ fn build_symbol(
     source: &str,
     file_path: &str,
     lang: Lang,
-    hashed: &mut usize,
-    budget: usize,
-    exhausted: &mut bool,
+    budget: &mut HashBudget,
+    declarations: &TypeScriptDeclarations,
 ) -> Option<ParsedSymbol> {
-    if matches!(lang, Lang::TypeScript | Lang::Tsx) && absorbed_signature(node, source) {
+    if declarations.absorbed(node, source) {
         return None;
     }
     let kind = symbol_kind(node, lang)?;
@@ -1744,7 +1757,7 @@ fn build_symbol(
             lang,
         );
     }
-    if matches!(lang, Lang::TypeScript | Lang::Tsx) {
+    if matches!(lang, Lang::TypeScript | Lang::Tsx) && declarations.overloaded(node, source) {
         collect_typescript_overloads(node, source, &name, &mut signature_tokens, lang);
     }
     collect_tokens(
@@ -1779,8 +1792,8 @@ fn build_symbol(
     if let Some(body) = body {
         collect_tokens(body, source, body.end_byte(), 0, &mut body_tokens, lang);
     }
-    if !charge_tokens(&signature_tokens, &body_tokens, hashed, budget) {
-        *exhausted = true;
+    budget.charge(&signature_tokens, &body_tokens);
+    if budget.exhausted {
         return None;
     }
     normalize_tokens(lang, &mut signature_tokens, &mut body_tokens);
@@ -1866,35 +1879,36 @@ impl ParserCache {
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
         let mut incomplete = tree.root_node().has_error();
-        let budget = hash_budget(source.len());
-        let mut hashed = 0usize;
-        let mut exhausted = false;
+        let mut budget = HashBudget::new(hash_budget(source.len()));
         let mut seen = BTreeSet::new();
-        let mut symbols = Vec::new();
-        'captures: while let Some(m) = matches.next() {
+        let mut nodes = Vec::new();
+        while let Some(m) = matches.next() {
             for capture in m.captures() {
                 let node = capture.node;
-                if !seen.insert((node.start_byte(), node.end_byte())) {
-                    continue;
+                if seen.insert((node.start_byte(), node.end_byte())) {
+                    nodes.push(node);
                 }
-                // Nested symbols walk the same bytes again. Bound the total so
-                // one deeply nested file cannot multiply the work; callers
-                // keep the previous index instead of publishing a partial one.
-                if let Some(symbol) = build_symbol(
-                    node,
-                    source,
-                    path,
-                    lang,
-                    &mut hashed,
-                    budget,
-                    &mut exhausted,
-                ) {
-                    symbols.push(symbol);
-                }
-                if exhausted {
-                    incomplete = true;
-                    break 'captures;
-                }
+            }
+        }
+        nodes.sort_by_key(Node::start_byte);
+        let mut declarations = TypeScriptDeclarations::default();
+        if matches!(lang, Lang::TypeScript | Lang::Tsx) {
+            for &node in &nodes {
+                declarations.observe(node, source);
+            }
+        }
+        let mut symbols = Vec::new();
+        for node in nodes {
+            // Nested symbols walk the same bytes again. Bound the total so one
+            // deeply nested file cannot multiply the work; callers keep the
+            // previous index instead of publishing a partial one.
+            if let Some(symbol) = build_symbol(node, source, path, lang, &mut budget, &declarations)
+            {
+                symbols.push(symbol);
+            }
+            if budget.exhausted {
+                incomplete = true;
+                break;
             }
         }
         if let Some(map) = offsets {
@@ -1917,18 +1931,35 @@ impl ParserCache {
     }
 }
 
-/// Charge normalized work, not raw spans: comments stay out of the budget.
-fn charge_tokens(signature: &[Token], body: &[Token], hashed: &mut usize, budget: usize) -> bool {
-    let work = signature
-        .iter()
-        .chain(body)
-        .map(|token| token.text.len())
-        .sum::<usize>();
-    if hashed.saturating_add(work) > budget {
-        return false;
+/// Normalized work charged by one file's parse.
+struct HashBudget {
+    used: usize,
+    limit: usize,
+    exhausted: bool,
+}
+
+impl HashBudget {
+    fn new(limit: usize) -> Self {
+        Self {
+            used: 0,
+            limit,
+            exhausted: false,
+        }
     }
-    *hashed += work;
-    true
+
+    /// Charge normalized work, not raw spans: comments stay out of the budget.
+    fn charge(&mut self, signature: &[Token], body: &[Token]) {
+        let work = signature
+            .iter()
+            .chain(body)
+            .map(|token| token.text.len())
+            .sum::<usize>();
+        if self.used.saturating_add(work) > self.limit {
+            self.exhausted = true;
+        } else {
+            self.used += work;
+        }
+    }
 }
 
 /// Bounds repeated token walks in one file. Normal files stay far below it;

@@ -42,7 +42,11 @@ the root names `src/b.rs` and `src/a.rs`.
 that backfill left with only a legacy `memory_anchors` row has none: add the
 new symbol anchor with `sai anchor add` (without `--replace`), then run
 `sai memory anchors --refresh <memory>` from that checkout. The refresh drops
-file anchors whose file is gone and keeps the new symbol anchor.
+file anchors whose file is gone and keeps the new symbol anchor. When the old
+file still exists (for example, another symbol stayed in `src/a.rs`), its file
+anchor stays: it covers the whole file, so an edit to that other symbol still
+marks the memory stale. Save the memory again with only `--file src/b.rs` to
+replace its file anchors, or leave it file-anchored until then.
 Phase 2's call-graph work will resolve moves on their own.
 
 ## Index
