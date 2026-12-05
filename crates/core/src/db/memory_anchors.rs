@@ -110,9 +110,25 @@ fn git_bytes(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
 /// which counts as stale rather than fresh.
 pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String>> {
     let root = root.to_str().and_then(native_root)?;
-    let diff = git_bytes(
+    // Worktree and index both count: restoring A in the working tree while B
+    // stays staged relative to HEAD leaves the worktree diff empty but would
+    // still commit B. Compare the index with HEAD, not the saved commit: an
+    // advanced HEAD with the saved bytes restored is not a staged change.
+    let worktree = git_bytes(
         &root,
         &["diff", "--name-only", "--no-renames", "-z", commit, "--"],
+    )?;
+    let staged = git_bytes(
+        &root,
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            "HEAD",
+            "--",
+        ],
     )?;
     // Split raw bytes first: lossy decoding would fold an undecodable name
     // into the `\u{FFFD}` name of a different, unchanged file. A stored anchor
@@ -121,7 +137,9 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
     // Compare against the commit the anchor saved, never HEAD: restoring the
     // old content must read as unchanged even when HEAD moved on.
     Some(
-        diff.split(|byte| *byte == 0)
+        worktree
+            .split(|byte| *byte == 0)
+            .chain(staged.split(|byte| *byte == 0))
             .filter(|path| !path.is_empty())
             .filter_map(|path| std::str::from_utf8(path).ok().map(str::to_string))
             .collect(),
@@ -1852,11 +1870,12 @@ impl Db {
         drop(tx);
 
         // A covered backfill row is discarded below; do not pay for its diff.
-        let covered: BTreeSet<(Uuid, String, String)> = symbol_rows
-            .iter()
-            .filter(|row| row.5.is_none())
-            .map(|row| (row.0, row.6.clone(), row.7.clone()))
-            .collect();
+        // Coverage comes from the live verdict, not the stored tombstone: a
+        // restored symbol must not let its backfill file row count as stale.
+        let mut hashes: FileHashes = HashMap::new();
+        let (symbol_states, symbol_files) =
+            Self::evaluate_symbol_anchor_inputs(symbol_rows, &indexed, &mut hashes);
+        let covered = &symbol_files;
         // One diff per (repo, commit), and only for anchors with no blob to
         // compare: a batch of hits usually shares both.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
@@ -1879,10 +1898,6 @@ impl Db {
         for ((root, commit), paths) in &mut changed {
             *paths = changed_paths(Path::new(root), commit);
         }
-
-        let mut hashes: FileHashes = HashMap::new();
-        let (symbol_states, symbol_files) =
-            Self::evaluate_symbol_anchor_inputs(symbol_rows, &indexed, &mut hashes);
 
         let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
         for anchor in rows {
@@ -1992,9 +2007,6 @@ impl Db {
             let Some(kind) = AnchorKind::parse(&kind) else {
                 continue;
             };
-            if removed_at.is_none() {
-                symbol_files.insert((memory_id, root.clone(), file.clone()));
-            }
             let state = symbol_state(
                 &SymbolCheck {
                     kind,
@@ -2012,6 +2024,12 @@ impl Db {
                 &mut parses,
                 &requests,
             );
+            // A live symbol, even one the index had tombstoned, owns the
+            // verdict for its file; only a confirmed removal leaves the
+            // backfill file row in charge.
+            if state != AnchorState::Orphaned {
+                symbol_files.insert((memory_id, root.clone(), file.clone()));
+            }
             symbol_states
                 .entry(memory_id)
                 .and_modify(|current| *current = current.worst(state))
@@ -2328,15 +2346,6 @@ impl Db {
         )
         .fetch_all(&mut *tx)
         .await?;
-        let symbol_files: BTreeSet<(Uuid, String, String)> = sqlx::query_as(
-            "SELECT DISTINCT a.memory_id, s.repo_root, s.file_path
-             FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
-             WHERE s.removed_at IS NULL",
-        )
-        .fetch_all(&mut *tx)
-        .await?
-        .into_iter()
-        .collect();
         let keep: BTreeSet<(String, String)> = rows
             .iter()
             .map(|(_, _, root, file, _, _, _, _, _)| (root.clone(), file.clone()))
@@ -2356,6 +2365,19 @@ impl Db {
         let statuses = self
             .all_symbol_anchor_status_cached(&mut tx, &mut cache)
             .await?;
+        // The live verdict decides coverage: a symbol restored since the last
+        // index is present even though its row still carries a tombstone.
+        let symbol_files: BTreeSet<(Uuid, String, String)> = statuses
+            .iter()
+            .filter(|status| status.verdict != "orphaned")
+            .map(|status| {
+                (
+                    status.memory_id,
+                    status.repo_root.clone(),
+                    status.file_path.clone(),
+                )
+            })
+            .collect();
         let needed: BTreeSet<Uuid> = statuses
             .iter()
             .filter(|status| status.verdict != "fresh")

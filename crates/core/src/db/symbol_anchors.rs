@@ -1635,7 +1635,10 @@ impl Db {
                AND checked_at IS ?11
                AND (SELECT p.blob_sha FROM symbol_parse_meta p
                     JOIN symbols s ON p.repo_root = s.repo_root AND p.file_path = s.file_path
-                    WHERE s.id = symbol_anchors.symbol_id) IS ?12",
+                    WHERE s.id = symbol_anchors.symbol_id) IS ?12
+               AND (SELECT p.parser_version FROM symbol_parse_meta p
+                    JOIN symbols s ON p.repo_root = s.repo_root AND p.file_path = s.file_path
+                    WHERE s.id = symbol_anchors.symbol_id) IS ?13",
         )
         .bind(&status.verdict)
         .bind(&status.reason)
@@ -1649,6 +1652,7 @@ impl Db {
         .bind(&row.removed_at)
         .bind(&row.checked_at)
         .bind(&row.indexed_blob)
+        .bind(&row.indexed_version)
         .execute(self.pool())
         .await?;
         Ok(written.rows_affected() > 0)
@@ -1801,6 +1805,12 @@ impl Db {
                 continue;
             }
             if !index_matches(&mut tx, &repo_root, &file_path, &disk).await? {
+                continue;
+            }
+            // The outer read happened before this write lock. If the file
+            // changed while the lock was taken, the old bytes no longer prove
+            // the promotion; keep the file attachment.
+            if current_blob(&repo_root, &file_path).as_deref() != Some(disk.as_str()) {
                 continue;
             }
             let text = format!("{title}\n{content}");

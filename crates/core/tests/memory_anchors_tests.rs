@@ -99,6 +99,25 @@ async fn a_memory_goes_stale_when_its_file_changes() {
 }
 
 #[tokio::test]
+async fn a_staged_change_is_stale_even_when_the_worktree_is_restored() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, "app.rs", "Entry point").await;
+
+    // Stage a change, then put the committed bytes back in the worktree. The
+    // worktree hash matches the anchor, but the next commit would not.
+    std::fs::write(repo.path().join("app.rs"), "fn main() { run(); }\n").expect("edit");
+    git(repo.path(), &["add", "app.rs"]);
+    std::fs::write(repo.path().join("app.rs"), "fn main() {}\n").expect("restore");
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Stale));
+}
+
+#[tokio::test]
 async fn a_deleted_file_is_orphaned_and_a_reanchor_clears_it() {
     let repo = tempfile::tempdir().expect("tempdir");
     init_repo(repo.path());
