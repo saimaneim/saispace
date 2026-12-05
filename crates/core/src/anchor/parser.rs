@@ -82,7 +82,7 @@ impl Lang {
             }
             Self::Python => "[(function_definition) (class_definition)] @symbol",
             Self::TypeScript | Self::Tsx => {
-                "[(function_declaration) (generator_function_declaration) (function_signature) (method_definition) (abstract_method_signature) (class_declaration) (abstract_class_declaration) (variable_declarator name: (identifier) value: (arrow_function))
+                "[(function_declaration) (generator_function_declaration) (function_signature) (method_definition) (abstract_method_signature) (method_signature) (class_declaration) (abstract_class_declaration) (variable_declarator name: (identifier) value: (arrow_function))
  (variable_declarator name: (identifier) value: (parenthesized_expression (arrow_function)))] @symbol"
             }
             Self::JavaScript => {
@@ -652,7 +652,9 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
             Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go,
             "method_definition" | "method_declaration",
         )
-        | (Lang::TypeScript | Lang::Tsx, "abstract_method_signature") => Some("method"),
+        | (Lang::TypeScript | Lang::Tsx, "abstract_method_signature" | "method_signature") => {
+            Some("method")
+        }
         (Lang::Go, "type_spec") => {
             let ty = unwrap_parenthesized(node.child_by_field_name("type")?);
             (ty.kind() == "struct_type").then_some("struct")
@@ -2081,7 +2083,13 @@ impl HashBudget {
         let work = signature
             .iter()
             .chain(body)
-            .map(|token| charged_len(&token.text))
+            .map(|token| {
+                if token.kind.starts_with("line_continuation") {
+                    0
+                } else {
+                    token.text.len()
+                }
+            })
             .sum::<usize>();
         if self.used.saturating_add(work) > self.limit {
             self.exhausted = true;
@@ -2089,21 +2097,6 @@ impl HashBudget {
             self.used += work;
         }
     }
-}
-
-fn charged_len(text: &str) -> usize {
-    let bytes = text.as_bytes();
-    let mut len = bytes.len();
-    let mut index = 0;
-    while index + 1 < bytes.len() {
-        if bytes[index] == b'\\' && bytes[index + 1] == b'\n' {
-            len = len.saturating_sub(2);
-            index += 2;
-        } else {
-            index += 1;
-        }
-    }
-    len
 }
 
 /// Bounds repeated token walks in one file. Normal files stay far below it;
@@ -2997,6 +2990,22 @@ mod tools {
                 .signature_hash
         };
         assert_ne!(signature("class A {}\n"), signature("declare class A {}\n"));
+    }
+
+    #[test]
+    fn typescript_standalone_method_signatures_are_symbols() {
+        let symbols = parse_file(
+            "a.ts",
+            "export declare class API { run(x: number): void; }\n",
+            Lang::TypeScript,
+        )
+        .unwrap();
+        assert!(
+            symbols
+                .iter()
+                .any(|symbol| symbol.qualified_name == "API::run"),
+            "{symbols:?}"
+        );
     }
 
     #[test]

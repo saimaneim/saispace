@@ -204,7 +204,8 @@ async fn index_recorded_checkouts(db: &Db) -> CliResult<()> {
             continue;
         };
         if path.is_dir() {
-            let _ = index_repo(db, &path, false).await?;
+            // One unreadable checkout must not block the others.
+            let _ = index_repo(db, &path, false).await;
         }
     }
     Ok(())

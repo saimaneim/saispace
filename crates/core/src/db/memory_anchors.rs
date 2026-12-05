@@ -1476,6 +1476,23 @@ impl Db {
             .await
     }
 
+    /// Anchors a Git-captured memory to the commit's blobs, not the current
+    /// worktree. The checkout may already be ahead of the captured commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the anchors cannot be stored.
+    pub async fn set_memory_anchors_at_commit(
+        &self,
+        memory_id: Uuid,
+        repo_root: &Path,
+        files: &[String],
+        commit: &str,
+    ) -> CoreResult<()> {
+        self.set_memory_anchors_with_origin(memory_id, repo_root, files, commit, "explicit")
+            .await
+    }
+
     async fn set_memory_anchors_with_origin(
         &self,
         memory_id: Uuid,
