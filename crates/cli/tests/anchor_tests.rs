@@ -68,6 +68,11 @@ impl Sandbox {
         for var in saispace_core::git_history::REPO_ENV_VARS {
             command.env_remove(var);
         }
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_CONFIG_") {
+                command.env_remove(key);
+            }
+        }
         assert!(command.status().expect("git").success());
     }
 

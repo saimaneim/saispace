@@ -158,14 +158,18 @@ fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
 #[must_use]
 pub fn head_commit(path: &Path) -> Option<String> {
     let root = repo_root(path)?;
-    // A nested checkout that lost its `.git` makes Git discover the parent.
-    // Its HEAD is not evidence for the stored checkout.
-    if root_key(&root) != root_key(path) {
-        return None;
-    }
     let sha = git(&root, &["rev-parse", "--verify", "HEAD"])?;
     let sha = sha.trim();
     (!sha.is_empty()).then(|| sha.to_string())
+}
+
+/// HEAD only when `path` itself is the checkout Git reports. A nested
+/// checkout that lost its `.git` must not borrow the parent's commit.
+fn checkout_head(path: &Path) -> Option<String> {
+    let root = repo_root(path)?;
+    (root_key(&root) == root_key(path))
+        .then(|| head_commit(&root))
+        .flatten()
 }
 
 /// The stored identity of a checkout: canonical, without the Windows
@@ -507,7 +511,12 @@ pub fn read_anchor_file_path(root: &Path, file: &str) -> AnchorFile {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return AnchorFile::Missing,
         Err(_) => return AnchorFile::Unreadable,
     };
-    if !metadata.is_file() || metadata.len() > MAX_ANCHOR_FILE_BYTES {
+    if !metadata.is_file() {
+        // A directory or device replaced the file: confirmed removed, not
+        // unreadable.
+        return AnchorFile::Missing;
+    }
+    if metadata.len() > MAX_ANCHOR_FILE_BYTES {
         return AnchorFile::Unreadable;
     }
     let mut bytes = Vec::new();
@@ -1132,9 +1141,9 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
     // rows from one checkout different baselines.
     let mut heads: HashMap<String, Option<String>> = HashMap::new();
     for anchor in anchors {
-        heads
-            .entry(anchor.repo_root.clone())
-            .or_insert_with(|| native_root(&anchor.repo_root).and_then(|path| head_commit(&path)));
+        heads.entry(anchor.repo_root.clone()).or_insert_with(|| {
+            native_root(&anchor.repo_root).and_then(|path| checkout_head(&path))
+        });
     }
     for anchor in anchors {
         let Some(root) = native_root(&anchor.repo_root) else {

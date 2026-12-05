@@ -91,7 +91,8 @@ FROM symbol_anchors a
 JOIN symbols s ON s.id = a.symbol_id
 JOIN root_map m ON m.old_root = s.repo_root
 GROUP BY a.memory_id, m.new_root, s.file_path, s.qualified_name, s.kind
-HAVING COUNT(DISTINCT a.anchor_kind || ':' || a.anchor_hash) > 1;
+HAVING COUNT(DISTINCT a.anchor_kind || ':' || a.anchor_hash) > 1
+    OR COUNT(DISTINCT CASE WHEN a.file_blob <> '' THEN a.file_blob END) > 1;
 
 CREATE TEMP TABLE symbol_conflict_ids AS
 SELECT DISTINCT s.id

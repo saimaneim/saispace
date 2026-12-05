@@ -445,7 +445,7 @@ async fn index_matches(
 
 /// The languages that spell a qualified path with a dot.
 fn dotted_paths(lang: &str) -> bool {
-    matches!(lang, "python" | "typescript" | "tsx" | "javascript")
+    matches!(lang, "python" | "typescript" | "tsx" | "javascript" | "go")
 }
 
 /// The single symbol a memory text names, preferring a qualified name.
@@ -1537,18 +1537,9 @@ impl Db {
                 return status;
             }
             FileSnapshot::Unreadable => {
-                // A directory that replaced the file is a confirmed removal;
-                // a permission or I/O failure is merely unverifiable.
-                let replaced = crate::db::memory_anchors::native_root(&row.repo_root)
-                    .and_then(|root| std::fs::metadata(root.join(&row.file_path)).ok())
-                    .is_some_and(|meta| !meta.is_file());
-                if replaced && row.removed_at.is_none() {
-                    status.verdict = "orphaned".to_string();
-                    status.reason = Some("file_removed".to_string());
-                } else {
-                    status.verdict = "stale".to_string();
-                    status.reason = Some("file_changed".to_string());
-                }
+                // Unreadable is unverifiable, never the cached orphan.
+                status.verdict = "stale".to_string();
+                status.reason = Some("file_changed".to_string());
                 status.observed_hash = "unavailable".to_string();
                 return status;
             }
@@ -2035,6 +2026,37 @@ mod tests {
             backfill_match("Call crate::run()", &symbols, "src/other.rs"),
             None,
             "a crate path does not name a symbol outside the crate root"
+        );
+    }
+
+    #[test]
+    fn go_method_expressions_keep_the_file_attachment() {
+        let symbols = vec![
+            (
+                1,
+                "Client::Run".to_string(),
+                "body1".to_string(),
+                "go".to_string(),
+            ),
+            (
+                2,
+                "Reset".to_string(),
+                "body2".to_string(),
+                "go".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("Client.Run(client)", &symbols, "src/client.go"),
+            Some((1, "body1".to_string()))
+        );
+        assert_eq!(
+            backfill_match(
+                "Client.Run(client) before Reset()",
+                &symbols,
+                "src/client.go"
+            ),
+            None,
+            "both receiver methods are named"
         );
     }
 

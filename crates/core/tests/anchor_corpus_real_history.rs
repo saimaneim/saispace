@@ -154,7 +154,7 @@ async fn anchor_corpus_real_history() {
         .await
         .expect("symbol");
         let Some(symbol_id) = symbol_id else {
-            continue;
+            panic!("eligible symbol {qualified} in {file} was not indexed");
         };
         db.add_symbol_anchor(memory.id, symbol_id, AnchorKind::Body)
             .await

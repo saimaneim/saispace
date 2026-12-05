@@ -369,6 +369,7 @@ mod tests {
         let run = |args: &[&str]| {
             let mut command = Command::new("git");
             command
+                .args(["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"])
                 .args(args)
                 .current_dir(dir.path())
                 .env("GIT_AUTHOR_NAME", "test")
@@ -467,6 +468,36 @@ mod tests {
             "def hidden_check():\n    return 1\n",
         )
         .expect("write");
+        let git = |args: &[&str]| {
+            let mut command = Command::new("git");
+            command
+                .current_dir(dir.path())
+                .args(["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"])
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com");
+            for var in crate::git_history::REPO_ENV_VARS {
+                command.env_remove(var);
+            }
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("GIT_CONFIG_") {
+                    command.env_remove(key);
+                }
+            }
+            assert!(command.status().expect("git").success());
+        };
+        git(&["add", ".github/scripts/check.py"]);
+        git(&[
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=.git/no-hooks",
+            "commit",
+            "-qm",
+            "hidden",
+        ]);
         let db = Db::connect_in_memory().await.expect("db");
         db.migrate().await.expect("migrate");
         index_repo(&db, dir.path(), true).await.expect("index");
