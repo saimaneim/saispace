@@ -48,7 +48,9 @@ anchor stays: it covers the whole file, so an edit to that other symbol still
 marks the memory stale. Save the memory again in place (same `--topic`) with
 only `--file src/b.rs` to replace its file anchors. A memory without a topic
 needs `--supersedes <memory>` on the replacement save; the original then
-leaves search together with its file anchor.
+leaves search together with its file anchor, but its symbol anchor is not
+transferred. Add it to the replacement with
+`sai anchor add <replacement> --symbol foo --file src/b.rs`.
 Phase 2's call-graph work will resolve moves on their own.
 
 ## Index

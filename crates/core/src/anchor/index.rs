@@ -108,8 +108,10 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let changed = if full {
         None
     } else {
+        // `changed_paths` takes the stored checkout key: a native non-UTF-8
+        // path has no `&str`, while the key round-trips through `native_root`.
         last.as_deref()
-            .and_then(|commit| changed_paths(root, commit))
+            .and_then(|commit| changed_paths(Path::new(&repo_root), commit))
     };
     let meta: HashMap<String, (String, String, String)> =
         sqlx::query_as::<_, (String, String, String, String)>(
