@@ -90,7 +90,8 @@ keeps diagnostics and tests possible.
 `symbol_anchors.parser_version` and `file_blob` record the parser and the
 source blob that produced an anchor. After a parser upgrade, `anchor refresh`
 moves an anchor to the new hashes only when the file still matches that blob;
-an edited source stays `stale` instead of becoming a fresh baseline.
+an edited source cannot be rebaselined automatically. The verdict still comes
+from the symbol hashes, so a comment-only edit can remain `fresh`.
 
 `anchor status <memory>` and `anchor explain <memory>` evaluate file anchors
 against the current working tree instead of printing their stored verdict, so

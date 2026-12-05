@@ -646,6 +646,15 @@ fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
 fn oversized_clean(repo_root: &Path, commit: &str, file: &str) -> bool {
     let oversized = std::fs::metadata(repo_root.join(file))
         .is_ok_and(|meta| meta.is_file() && meta.len() > MAX_ANCHOR_FILE_BYTES);
+    // Assume-unchanged and skip-worktree make `git diff` blind to edits.
+    let flags = git(
+        repo_root,
+        &["--literal-pathspecs", "ls-files", "-v", "--", file],
+    )
+    .unwrap_or_default();
+    if flags.starts_with('h') || flags.starts_with('S') {
+        return false;
+    }
     oversized
         && git(
             repo_root,

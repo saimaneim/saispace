@@ -1718,7 +1718,7 @@ fn typescript_container_header(node: Node<'_>, source: &str, lang: Lang) -> Opti
     while let Some(parent) = ancestor {
         if matches!(
             parent.kind(),
-            "class_declaration" | "abstract_class_declaration" | "class"
+            "class_declaration" | "abstract_class_declaration" | "class" | "interface_declaration"
         ) {
             let parameters = parent.child_by_field_name("type_parameters")?;
             let mut header = Vec::new();
@@ -3086,6 +3086,21 @@ mod tools {
                 .signature_hash
         };
         assert_ne!(signature("class A {}\n"), signature("declare class A {}\n"));
+    }
+
+    #[test]
+    fn interface_type_constraints_change_method_signatures() {
+        let signature = |bound: &str| {
+            let source = format!("interface API<T extends {bound}> {{ run(x: T): void }}\n");
+            let symbols = parse_file("a.ts", &source, Lang::TypeScript).unwrap();
+            symbols
+                .iter()
+                .find(|symbol| symbol.kind == "method")
+                .expect("method")
+                .signature_hash
+                .clone()
+        };
+        assert_ne!(signature("string"), signature("number"));
     }
 
     #[test]
