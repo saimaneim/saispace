@@ -286,6 +286,12 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     report.parsed = stored;
     report.removed += removed;
     report.symbols = symbols;
+    let walked: BTreeSet<PathBuf> = WalkBuilder::new(root)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .map(|entry| entry.path().to_path_buf())
+        .collect();
     for path in to_retire {
         let target = root.join(&path);
         match std::fs::metadata(&target) {
@@ -300,18 +306,8 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             Ok(metadata) if metadata.is_file() => {
                 // A file restored after the walk stays live, but an ignored
                 // one still retires: walk again with the same rules.
-                if Lang::from_path(Path::new(&path)).is_some() {
-                    let restored =
-                        WalkBuilder::new(root)
-                            .build()
-                            .filter_map(Result::ok)
-                            .any(|entry| {
-                                entry.path() == target
-                                    && entry.file_type().is_some_and(|kind| kind.is_file())
-                            });
-                    if restored {
-                        continue;
-                    }
+                if Lang::from_path(Path::new(&path)).is_some() && walked.contains(&target) {
+                    continue;
                 }
             }
             Ok(_) => {}
@@ -327,8 +323,8 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
                 root,
                 &path,
                 head.as_deref(),
-                expected.as_deref(),
-                parsed_at.as_deref(),
+                expected.as_deref().zip(parsed_at.as_deref()),
+                walked.contains(&target),
             )
             .await?;
     }

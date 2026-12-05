@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-36";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-37";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -82,10 +82,10 @@ impl Lang {
             }
             Self::Python => "[(function_definition) (class_definition)] @symbol",
             Self::TypeScript | Self::Tsx => {
-                "[(function_declaration) (generator_function_declaration) (method_definition) (abstract_method_signature) (class_declaration) (abstract_class_declaration)] @symbol"
+                "[(function_declaration) (generator_function_declaration) (method_definition) (abstract_method_signature) (class_declaration) (abstract_class_declaration) (variable_declarator name: (identifier) value: (arrow_function))] @symbol"
             }
             Self::JavaScript => {
-                "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration)] @symbol"
+                "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration) (variable_declarator name: (identifier) value: (arrow_function))] @symbol"
             }
             Self::Go => {
                 "[(function_declaration) (method_declaration) (type_declaration (type_spec) @symbol)] @symbol"
@@ -320,6 +320,14 @@ fn normalized_text(node: Node<'_>, source: &str, lang: Lang) -> String {
         .collect()
 }
 
+fn normalize_template_newlines(tokens: &mut [Token]) {
+    for token in tokens {
+        if token.text.contains('\r') {
+            token.text = token.text.replace("\r\n", "\n").replace('\r', "\n");
+        }
+    }
+}
+
 /// Language-specific token normalization applied to both hashes.
 fn normalize_tokens(lang: Lang, signature: &mut [Token], body: &mut [Token]) {
     match lang {
@@ -333,6 +341,8 @@ fn normalize_tokens(lang: Lang, signature: &mut [Token], body: &mut [Token]) {
         Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
             normalize_python_quotes(signature);
             normalize_python_quotes(body);
+            normalize_template_newlines(signature);
+            normalize_template_newlines(body);
         }
         Lang::Go => {
             strip_raw_carriage_returns(signature);
@@ -590,7 +600,10 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
             Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
             "class_definition" | "class_declaration" | "abstract_class_declaration" | "class",
         ) => Some("class"),
-        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go, "function_declaration")
+        (
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go,
+            "function_declaration" | "variable_declarator",
+        )
         | (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "generator_function_declaration") => {
             Some("function")
         }
@@ -608,6 +621,13 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
 }
 
 fn body_node(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
+    if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript)
+        && node.kind() == "variable_declarator"
+    {
+        return node
+            .child_by_field_name("value")
+            .and_then(|value| value.child_by_field_name("body"));
+    }
     if lang == Lang::Go && node.kind() == "type_spec" {
         return node.child_by_field_name("type").map(unwrap_parenthesized);
     }
@@ -1156,10 +1176,15 @@ fn jsx_expression_is_empty(node: Node<'_>) -> bool {
 /// The type marker of a Rust raw string, without its delimiter padding.
 fn raw_string_prefix(node: Node<'_>, source: &str) -> Option<String> {
     let quote = text(node, source).find('"')?;
-    let prefix: String = text(node, source)[..quote]
-        .chars()
-        .filter(|character| *character != '#')
-        .collect();
+    let raw = &text(node, source)[..quote];
+    let prefix = if node
+        .parent()
+        .is_some_and(|parent| parent.kind() == "token_tree")
+    {
+        raw.to_string()
+    } else {
+        raw.chars().filter(|character| *character != '#').collect()
+    };
     (!prefix.is_empty()).then_some(prefix)
 }
 
@@ -2088,6 +2113,35 @@ mod tools {
     }
 
     #[test]
+    fn javascript_arrow_functions_are_symbols() {
+        let symbols = parse_file(
+            "a.js",
+            "export const run = (x) => x + 1;\n",
+            Lang::JavaScript,
+        )
+        .unwrap();
+        assert!(
+            symbols
+                .iter()
+                .any(|symbol| symbol.qualified_name == "run" && symbol.kind == "function"),
+            "{symbols:?}"
+        );
+    }
+
+    #[test]
+    fn javascript_template_line_endings_are_normalized() {
+        let body = |source: &str| {
+            parse_file("a.js", source, Lang::JavaScript).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_eq!(
+            body("function f() { const s = `a\nb`; }"),
+            body("function f() { const s = `a\r\nb`; }")
+        );
+    }
+
+    #[test]
     fn javascript_public_keys_keep_quotes_distinct() {
         let name = |source: &str| {
             parse_file("a.js", source, Lang::JavaScript)
@@ -2324,6 +2378,11 @@ mod tools {
             body("fn f() { probe!('a); }"),
             body("fn f() { probe!(' a); }"),
             "a lifetime quote carries joint spacing"
+        );
+        assert_ne!(
+            body("fn f() { probe!(r\"x\"); }"),
+            body("fn f() { probe!(r#\"x\"#); }"),
+            "macro input keeps raw-string delimiters"
         );
         assert_eq!(
             body("fn f() { joint!(++); }"),

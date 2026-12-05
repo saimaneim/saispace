@@ -5,7 +5,7 @@
 //!   --test anchor_corpus_real_history -- --ignored --nocapture
 //! ```
 
-use saispace_core::anchor::{AnchorKind, Lang, ParsedSymbol, index_repo, parse_file};
+use saispace_core::anchor::{AnchorKind, Lang, ParsedSymbol, index_repo};
 use saispace_core::{Db, SaveMemoryInput};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -102,8 +102,9 @@ async fn anchor_corpus_real_history() {
             continue;
         };
         let lang = Lang::from_path(Path::new(file)).expect("lang");
-        let symbols = parse_file(file, &source, lang).expect("parse old");
-        if symbols.is_empty() {
+        let (symbols, broken) =
+            saispace_core::anchor::parse_file_checked(file, &source, lang).expect("parse old");
+        if broken || symbols.is_empty() {
             continue;
         }
         for symbol in &symbols {
