@@ -61,8 +61,10 @@ without a topic needs `--supersedes <memory>` on the replacement save, with
 `--personal` on both saves when the original is personal: the replacement
 takes the scope before superseding. The original then leaves search together
 with its file anchor, but its symbol anchor is not transferred. Add it to the
-replacement with `sai anchor add <replacement> --symbol foo --file src/b.rs`.
-Phase 2's call-graph work will resolve moves on their own.
+replacement from the repository root with
+`sai anchor add <replacement> --symbol foo --file src/b.rs`, and include every
+other file the memory should keep tracking: saving again replaces all of its
+file anchors. Phase 2's call-graph work will resolve moves on their own.
 
 ## Index
 
@@ -141,8 +143,8 @@ ripgrep clone it checked 177 symbols with no mismatch.
 
 The ripgrep sample was **not verified** to contain a pure comment-only or
 format-only commit. Those cases are exercised by the synthetic corpus
-(`anchor_corpus.rs`); the real-history test is a sanity check, not proof that
-the 30 commits cover them.
+(`anchor_corpus.rs`); the real-history test compares one commit pair and stops
+at 20 changed files, so it is a sanity check, not proof of broader coverage.
 
 The save-latency comparison used **debug** builds on purpose, to isolate the
 code change. Its absolute numbers are not comparable with the

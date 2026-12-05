@@ -199,7 +199,7 @@ fn explain_findings(findings: &[Finding], root: &Path) {
             .strip_prefix(&repo)
             .ok()
             .and_then(Path::to_str)
-            .map_or_else(|| finding.path.clone(), |path| path.replace('\\', "/"));
+            .map_or_else(|| finding.path.clone(), path_key);
         let mut candidates = vec![(repo, relative)];
         // A file anchor attached through a symlink stores the alias path, not
         // the canonical target, so try the path the finding names as well.
@@ -207,7 +207,7 @@ fn explain_findings(findings: &[Finding], root: &Path) {
             && let Ok(alias_relative) = literal.strip_prefix(&alias_repo)
             && let Some(alias_relative) = alias_relative.to_str()
         {
-            let alias_relative = alias_relative.replace('\\', "/");
+            let alias_relative = path_key(alias_relative);
             if !candidates.iter().any(|(candidate_repo, path)| {
                 candidate_repo == &alias_repo && path == &alias_relative
             }) {
@@ -226,6 +226,16 @@ fn explain_findings(findings: &[Finding], root: &Path) {
                 break;
             }
         }
+    }
+}
+
+/// The stored path key: Windows separators become `/`, while a Unix filename
+/// keeps a literal backslash.
+fn path_key(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
     }
 }
 

@@ -331,6 +331,8 @@ fn normalized_file(root: &std::path::Path, file: &str) -> CliResult<String> {
 
 fn causing_commit(root: &std::path::Path, file: &str) -> Option<String> {
     let mut command = Command::new("git");
+    // A partial clone must not fetch a missing tree just to explain an anchor.
+    command.env("GIT_NO_LAZY_FETCH", "1");
     command
         .arg("-C")
         .arg(root)
