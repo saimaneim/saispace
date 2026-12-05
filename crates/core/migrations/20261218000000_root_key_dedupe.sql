@@ -4,6 +4,8 @@
 CREATE TEMP TABLE root_map AS
 SELECT old_root,
        CASE
+           WHEN old_root LIKE 'UNC/%'
+           THEN '//' || substr(old_root, 5)
            WHEN (substr(old_root, 1, 1) GLOB '[A-Za-z]'
                  AND substr(old_root, 2, 1) = ':'
                  AND (substr(old_root, 3, 1) = '\' OR substr(old_root, 3, 1) = '/'))
@@ -76,7 +78,7 @@ SET file_blob = COALESCE((
           AND s2.qualified_name = s1.qualified_name
           AND s2.kind = s1.kind
     ), a1.parser_version)
-WHERE a1.file_blob = '' AND a1.parser_version = '';
+WHERE a1.file_blob = '' OR a1.parser_version = '';
 
 -- A memory can hold different policies for the same logical symbol under
 -- two spellings. Merging would keep one kind and lose the other, so leave

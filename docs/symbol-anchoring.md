@@ -24,7 +24,7 @@ the body; a rename in an unused parameter changes `signature_hash` alone, so a
 
 | Language | Example | Convention |
 | --- | --- | --- |
-| Rust | `impl::method`, `mod::function` | `::` between the impl/module and the item |
+| Rust | `Foo::run`, `mod::function` | the implementing type for impl methods, the module for free items |
 | Rust trait impl | `<X as Display>::fmt` | `impl Trait for X` keeps the trait in the name, so two impls of the same method do not collide |
 | Python | `Class::method` | `::` between class and method |
 | TypeScript/JavaScript | `Class::method` | `::` between class and method |
@@ -51,11 +51,14 @@ hidden by the same refresh. When the old
 file still exists (for example, another symbol stayed in `src/a.rs`), its file
 anchor stays: it covers the whole file, so an edit to that other symbol still
 marks the memory stale. Save the memory again in place (same `--topic`) with
-only `--file src/b.rs` to replace its file anchors. A memory without a topic
-needs `--supersedes <memory>` on the replacement save; the original then
-leaves search together with its file anchor, but its symbol anchor is not
-transferred. Add it to the replacement with
-`sai anchor add <replacement> --symbol foo --file src/b.rs`.
+only `--file src/b.rs` to replace its file anchors. That save records a
+selected file anchor, so an unrelated edit in `b.rs` still marks the memory
+stale; there is no separate command to drop it while the file exists. A memory
+without a topic needs `--supersedes <memory>` on the replacement save, with
+`--personal` on both saves when the original is personal: the replacement
+takes the scope before superseding. The original then leaves search together
+with its file anchor, but its symbol anchor is not transferred. Add it to the
+replacement with `sai anchor add <replacement> --symbol foo --file src/b.rs`.
 Phase 2's call-graph work will resolve moves on their own.
 
 ## Index
