@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-35";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-36";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -411,7 +411,7 @@ fn computed_name(node: Node<'_>, source: &str, lang: Lang) -> String {
                 && !token.kind.starts_with("string_start")
                 && !token.kind.starts_with("string_end")
         })
-        .map(|token| token.text)
+        .map(|token| format!("{}={}", token.kind, token.text))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -435,7 +435,11 @@ fn name_of(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
             "string" => {
                 let raw = text(name, source);
                 let inner = raw.get(1..raw.len().saturating_sub(1)).unwrap_or(raw);
-                format!("key:{inner}")
+                if inner.starts_with('#') || inner.starts_with('"') || inner.starts_with('\'') {
+                    format!("key:{inner}")
+                } else {
+                    inner.to_string()
+                }
             }
             _ => {
                 let raw = text(name, source);

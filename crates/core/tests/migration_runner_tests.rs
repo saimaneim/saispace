@@ -447,7 +447,7 @@ async fn root_key_migration_merges_duplicate_spellings() {
         })
         .await
         .expect("memory");
-    for root in ["C:\\repo", "C:/repo"] {
+    for root in ["C:\\repo", "C:/repo", "/work/team\\repo", "/work/team/repo"] {
         sqlx::query(
             "INSERT INTO memory_anchors
                (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
@@ -462,9 +462,16 @@ async fn root_key_migration_merges_duplicate_spellings() {
     }
 
     db.migrate_to(None).await.expect("dedupe");
-    let rows: Vec<String> = sqlx::query_scalar("SELECT repo_root FROM memory_anchors")
+    let mut rows: Vec<String> = sqlx::query_scalar("SELECT repo_root FROM memory_anchors")
         .fetch_all(db.pool())
         .await
         .expect("roots");
-    assert_eq!(rows, vec!["C:/repo".to_string()]);
+    rows.sort();
+    let mut expected = vec![
+        "C:/repo".to_string(),
+        "/work/team\\repo".to_string(),
+        "/work/team/repo".to_string(),
+    ];
+    expected.sort();
+    assert_eq!(rows, expected);
 }

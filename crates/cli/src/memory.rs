@@ -1235,14 +1235,14 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
     let roots: std::collections::BTreeSet<PathBuf> = symbols
         .iter()
         .filter(|symbol| !symbol.repo_root.is_empty())
-        .map(|symbol| PathBuf::from(&symbol.repo_root))
+        .filter_map(|symbol| saispace_core::db::memory_anchors::native_root(&symbol.repo_root))
         .filter(|root| root.is_dir())
         .collect();
     let file_roots: std::collections::BTreeSet<PathBuf> = db
         .memory_anchors(id)
         .await?
         .iter()
-        .map(|anchor| PathBuf::from(&anchor.repo_root))
+        .filter_map(|anchor| saispace_core::db::memory_anchors::native_root(&anchor.repo_root))
         .filter(|root| root.is_dir())
         .collect();
     if roots.is_empty() && file_roots.is_empty() {

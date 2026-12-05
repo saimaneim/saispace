@@ -9,4 +9,5 @@ files = [
 
 [check]
 kind = "forbid"
+unless_line = '^\s*(//|/\*|\*|\*/)'
 pattern = '\b(fs|std::fs)::read(_to_string)?\b|\buse\s+(std::)?fs::\{?[^;\n]*\bread(_to_string)?\b'

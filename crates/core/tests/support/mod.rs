@@ -39,6 +39,8 @@ impl Repo {
             "core.excludesFile",
             excludes.to_str().expect("utf8"),
         ]);
+        // Override global excludes for the files this fixture creates.
+        std::fs::write(dir.path().join(".gitignore"), "!*/\n!*\n").expect("gitignore");
         let attributes = dir.path().join("no-attributes");
         std::fs::write(&attributes, "").expect("attributes");
         run(&[
