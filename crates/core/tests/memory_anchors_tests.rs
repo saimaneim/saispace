@@ -698,7 +698,7 @@ async fn a_crlf_save_does_not_claim_the_lf_blob_when_git_keeps_line_endings() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_non_utf8_changed_name_does_not_mark_a_lookalike_stale() {
     use std::ffi::OsStr;
