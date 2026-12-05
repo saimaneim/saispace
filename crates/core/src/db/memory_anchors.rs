@@ -647,7 +647,7 @@ fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
 /// lookup itself fails, which must not count as clean.
 fn git_ignores_worktree(root: &Path, file: &str) -> Option<bool> {
     let flags = git(root, &["--literal-pathspecs", "ls-files", "-v", "--", file])?;
-    Some(flags.starts_with('h') || flags.starts_with('S'))
+    Some(flags.starts_with('h') || flags.starts_with('s') || flags.starts_with('S'))
 }
 
 fn oversized_clean(repo_root: &Path, commit: &str, file: &str) -> bool {
@@ -2196,6 +2196,18 @@ impl Db {
                     digest,
                 } => Some((*anchor, commit, blob, *baseline, digest)),
                 AnchorCheck::Missing | AnchorCheck::Inconclusive => None,
+            })
+            // The preparation read happened before the lock: only promote
+            // bytes that still match the observation it recorded.
+            .filter(|(anchor, _, _, baseline, digest)| {
+                *baseline == "symlink"
+                    || digest.as_ref().is_none_or(|digest| {
+                        read_anchor_file(&anchor.repo_root, &anchor.file_path)
+                            .bytes()
+                            .is_some_and(|bytes| {
+                                blake3::hash(&bytes).to_hex().to_string() == *digest
+                            })
+                    })
             })
             .collect();
         let digests: HashMap<(String, String), String> = refreshed

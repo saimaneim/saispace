@@ -1269,9 +1269,15 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
         // A file anchor alone may be the only reachable part of the memory.
         let cwd = std::env::current_dir()?.canonicalize();
         let inside = cwd.as_ref().is_ok_and(|cwd| {
+            let git_root = saispace_core::db::memory_anchors::repo_root(cwd);
             roots.iter().chain(file_roots.iter()).any(|root| {
                 let root = root.canonicalize().unwrap_or_else(|_| root.clone());
-                cwd.starts_with(root)
+                match &git_root {
+                    // A nested checkout has its own root; a prefix match
+                    // would let it refresh the parent's baselines.
+                    Some(git_root) => git_root == &root || cwd == &root,
+                    None => cwd.starts_with(&root),
+                }
             })
         });
         if !inside {
@@ -1517,6 +1523,19 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
                 Some(raw) => Some(db.resolve_memory_id(&raw).await?),
                 None => None,
             };
+            if let Some(old) = supersedes {
+                let previous = db.get_memory(old).await?;
+                let wanted = if personal {
+                    Visibility::Personal
+                } else {
+                    Visibility::Project
+                };
+                if previous.scope != wanted {
+                    return Err(CliError::Usage(
+                        "--supersedes needs the same visibility as the old memory".to_string(),
+                    ));
+                }
+            }
             let id = save(
                 &db,
                 SaveRequest {

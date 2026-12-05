@@ -616,7 +616,7 @@ async fn backfill_counts_a_bare_turbofish_call() {
 
     let db = db().await;
     index(&db, &repo, true).await;
-    let id = memory(&db, "run", "Call run::<u8>() before reset()").await;
+    let id = memory(&db, "Startup order", "Call run::<u8>() before reset()").await;
     legacy_anchor(&db, id, &repo, "src/lib.rs").await;
     assert_eq!(
         db.backfill_file_anchors().await.expect("backfill"),
@@ -656,7 +656,7 @@ async fn backfill_keeps_the_file_for_super_references() {
 
     let db = db().await;
     index(&db, &repo, true).await;
-    let id = memory(&db, "run", "Call super::run() before reset()").await;
+    let id = memory(&db, "Startup order", "Call super::run() before reset()").await;
     legacy_anchor(&db, id, &repo, "src/lib.rs").await;
     assert_eq!(
         db.backfill_file_anchors().await.expect("backfill"),
@@ -685,5 +685,30 @@ async fn a_promoted_symbol_removal_keeps_the_check_explanation() {
             .expect("explanation"),
         Some("runner".to_string()),
         "the promoted memory still explains its file after the symbol is gone"
+    );
+}
+
+#[tokio::test]
+async fn backfill_counts_a_qualified_turbofish_call() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "pub mod tools { pub fn run<T>() {} }\npub fn reset() {}\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(
+        &db,
+        "Startup order",
+        "Call tools::run::<u8>() before reset()",
+    )
+    .await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "a qualified turbofish names an existing function"
     );
 }

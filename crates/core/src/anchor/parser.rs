@@ -82,12 +82,10 @@ impl Lang {
             }
             Self::Python => "[(function_definition) (class_definition)] @symbol",
             Self::TypeScript | Self::Tsx => {
-                "[(function_declaration) (generator_function_declaration) (function_signature) (method_definition) (abstract_method_signature) (method_signature) (class_declaration) (abstract_class_declaration) (variable_declarator name: (identifier) value: (arrow_function))
- (variable_declarator name: (identifier) value: (parenthesized_expression (arrow_function)))] @symbol"
+                "[(function_declaration) (generator_function_declaration) (function_signature) (method_definition) (abstract_method_signature) (method_signature) (class_declaration) (abstract_class_declaration) (variable_declarator name: (identifier))] @symbol"
             }
             Self::JavaScript => {
-                "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration) (variable_declarator name: (identifier) value: (arrow_function))
- (variable_declarator name: (identifier) value: (parenthesized_expression (arrow_function)))] @symbol"
+                "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration) (variable_declarator name: (identifier))] @symbol"
             }
             Self::Go => {
                 "[(function_declaration) (method_declaration) (type_declaration (type_spec) @symbol)] @symbol"
@@ -136,7 +134,9 @@ pub fn decode_source_with_offsets(
                 // With a BOM CPython only accepts the canonical `utf-8`
                 // spellings; the bare `utf8` alias is rejected.
                 let canonical = canonical_encoding(&encoding);
-                if canonical != "utf-8" && !canonical.starts_with("utf-8-") {
+                // CPython only accepts the canonical spellings after a BOM;
+                // the decoder still accepts `utf8` without one.
+                if canonical != "utf-8" && canonical != "utf-8-sig" {
                     return None;
                 }
             }
@@ -666,10 +666,13 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
             Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
             "class_definition" | "class_declaration" | "abstract_class_declaration" | "class",
         ) => Some("class"),
-        (
-            Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go,
-            "function_declaration" | "variable_declarator",
-        )
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "variable_declarator") => {
+            // The query captures every named declarator; only an arrow value
+            // (through any number of parentheses) is a function symbol.
+            let value = unwrap_parenthesized(node.child_by_field_name("value")?);
+            (value.kind() == "arrow_function").then_some("function")
+        }
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go, "function_declaration")
         | (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "generator_function_declaration")
         | (Lang::TypeScript | Lang::Tsx, "function_signature") => Some("function"),
         (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "method_definition") => {
@@ -2680,6 +2683,22 @@ mod tools {
                 .iter()
                 .any(|symbol| symbol.qualified_name == "run" && symbol.kind == "function"),
             "{symbols:?}"
+        );
+        let symbols = parse_file(
+            "a.js",
+            "const run = ((x => x));\nconst value = 1;\n",
+            Lang::JavaScript,
+        )
+        .unwrap();
+        assert!(
+            symbols.iter().any(|symbol| symbol.qualified_name == "run"),
+            "any number of parentheses keeps the arrow: {symbols:?}"
+        );
+        assert!(
+            !symbols
+                .iter()
+                .any(|symbol| symbol.qualified_name == "value"),
+            "a plain declarator is not a function symbol: {symbols:?}"
         );
     }
 

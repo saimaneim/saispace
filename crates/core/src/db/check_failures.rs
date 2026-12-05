@@ -86,6 +86,7 @@ impl Db {
         .bind(&root)
         .fetch_all(self.pool())
         .await?;
+        let mut orphaned = None;
         let mut backfill = None;
         for (title, memory_id, file_match, backfill_match, symbol_match) in rows {
             // The candidate query and the status read are separate: a memory
@@ -116,9 +117,9 @@ impl Db {
                 return Ok(Some(title));
             }
             // A promoted symbol that is now orphaned keeps no backfill row;
-            // the memory still explains the file it was anchored to.
-            if symbol_match != 0 {
-                return Ok(Some(title));
+            // hold it as a fallback so a live symbol still wins.
+            if symbol_match != 0 && orphaned.is_none() {
+                orphaned = Some(title.clone());
             }
             // Status keeps a backfill row when its symbol is confirmed gone;
             // the file title is the only explanation left for that memory.
@@ -126,7 +127,7 @@ impl Db {
                 backfill = Some(title);
             }
         }
-        Ok(backfill)
+        Ok(orphaned.or(backfill))
     }
 
     /// The rules that fail most often, newest first.
