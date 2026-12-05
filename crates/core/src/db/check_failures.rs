@@ -56,13 +56,13 @@ impl Db {
         let title: Option<(String,)> = sqlx::query_as(
             "SELECT m.title FROM memories m
              WHERE m.superseded_by IS NULL
-               AND (
-                 EXISTS (SELECT 1 FROM memory_anchors a
-                         WHERE a.memory_id = m.id AND a.file_path = ?1 AND a.repo_root = ?2)
-                 OR EXISTS (SELECT 1 FROM symbol_anchors sa
-                            JOIN symbols s ON s.id = sa.symbol_id
-                            WHERE sa.memory_id = m.id AND s.file_path = ?1
-                              AND s.repo_root = ?2 AND s.removed_at IS NULL)
+               AND m.id IN (
+                 SELECT a.memory_id FROM memory_anchors a
+                 WHERE a.file_path = ?1 AND a.repo_root = ?2
+                 UNION
+                 SELECT sa.memory_id FROM symbol_anchors sa
+                 JOIN symbols s ON s.id = sa.symbol_id
+                 WHERE s.file_path = ?1 AND s.repo_root = ?2 AND s.removed_at IS NULL
                )
              ORDER BY m.updated_at DESC LIMIT 1",
         )

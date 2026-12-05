@@ -475,3 +475,50 @@ async fn root_key_migration_merges_duplicate_spellings() {
     expected.sort();
     assert_eq!(rows, expected);
 }
+
+#[tokio::test]
+async fn root_key_migration_keeps_a_selected_anchor_over_inferred() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate_to(Some(20_261_217_000_000))
+        .await
+        .expect("before root dedupe");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: saispace_core::MemoryKind::Note,
+            title: "root".to_string(),
+            content: "same checkout".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("memory");
+    for (root, origin, blob) in [
+        ("C:\\repo", "inferred", "older"),
+        ("C:/repo", "selected", "chosen"),
+    ] {
+        sqlx::query(
+            "INSERT INTO memory_anchors
+               (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
+                origin, staleness_state, created_at)
+             VALUES (?1, ?2, 'src/lib.rs', 'abc', ?3, 'commit', ?4, 'fresh', 'now')",
+        )
+        .bind(memory.id)
+        .bind(root)
+        .bind(blob)
+        .bind(origin)
+        .execute(db.pool())
+        .await
+        .expect("anchor");
+    }
+
+    db.migrate_to(None).await.expect("dedupe");
+    let (root, origin, blob): (String, String, Option<String>) =
+        sqlx::query_as("SELECT repo_root, origin, blob_sha FROM memory_anchors")
+            .fetch_one(db.pool())
+            .await
+            .expect("surviving anchor");
+    assert_eq!(root, "C:/repo");
+    assert_eq!(origin, "selected");
+    assert_eq!(blob.as_deref(), Some("chosen"));
+}

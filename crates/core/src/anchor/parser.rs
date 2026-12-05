@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-41";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-42";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -144,7 +144,7 @@ pub fn decode_source_with_offsets(
         if let Some(encoding) = python_encoding(bytes) {
             let encoding = canonical_encoding(&encoding);
             match encoding.as_str() {
-                "latin-1" | "latin1" | "iso-8859-1" => Some(bytes_decoded(bytes)),
+                "latin-1" | "latin1" | "iso-8859-1" | "iso-latin-1" => Some(bytes_decoded(bytes)),
                 "ascii" | "us-ascii" => bytes.is_ascii().then(|| (bytes_iter(bytes), None)),
                 name if is_utf8_name(name) => std::str::from_utf8(bytes)
                     .ok()
@@ -1666,7 +1666,24 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
     (!header.is_empty()).then_some(header)
 }
 
-fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Option<ParsedSymbol> {
+/// Comments are named children too; count only the declaration itself.
+fn single_variable_declarator(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    let mut declarators = node
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() == "variable_declarator");
+    declarators.next().is_some() && declarators.next().is_none()
+}
+
+fn build_symbol(
+    node: Node<'_>,
+    source: &str,
+    file_path: &str,
+    lang: Lang,
+    hashed: &mut usize,
+    budget: usize,
+    exhausted: &mut bool,
+) -> Option<ParsedSymbol> {
     if matches!(lang, Lang::TypeScript | Lang::Tsx) && absorbed_signature(node, source) {
         return None;
     }
@@ -1692,7 +1709,7 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
             (
                 Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
                 "lexical_declaration" | "variable_declaration",
-            ) => parent.named_child_count() == 1,
+            ) => single_variable_declarator(parent),
             _ => false,
         };
         if !wrapper {
@@ -1745,6 +1762,10 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     let mut body_tokens = Vec::new();
     if let Some(body) = body {
         collect_tokens(body, source, body.end_byte(), 0, &mut body_tokens, lang);
+    }
+    if !charge_tokens(&signature_tokens, &body_tokens, hashed, budget) {
+        *exhausted = true;
+        return None;
     }
     normalize_tokens(lang, &mut signature_tokens, &mut body_tokens);
     let signature_hash = signature_hash(&signature_tokens);
@@ -1831,9 +1852,10 @@ impl ParserCache {
         let mut incomplete = tree.root_node().has_error();
         let budget = hash_budget(source.len());
         let mut hashed = 0usize;
+        let mut exhausted = false;
         let mut seen = BTreeSet::new();
         let mut symbols = Vec::new();
-        while let Some(m) = matches.next() {
+        'captures: while let Some(m) = matches.next() {
             for capture in m.captures() {
                 let node = capture.node;
                 if !seen.insert((node.start_byte(), node.end_byte())) {
@@ -1842,14 +1864,20 @@ impl ParserCache {
                 // Nested symbols walk the same bytes again. Bound the total so
                 // one deeply nested file cannot multiply the work; callers
                 // keep the previous index instead of publishing a partial one.
-                let work = node.end_byte().saturating_sub(node.start_byte());
-                if hashed.saturating_add(work) > budget {
-                    incomplete = true;
-                    return Ok((symbols, incomplete));
-                }
-                hashed += work;
-                if let Some(symbol) = build_symbol(node, source, path, lang) {
+                if let Some(symbol) = build_symbol(
+                    node,
+                    source,
+                    path,
+                    lang,
+                    &mut hashed,
+                    budget,
+                    &mut exhausted,
+                ) {
                     symbols.push(symbol);
+                }
+                if exhausted {
+                    incomplete = true;
+                    break 'captures;
                 }
             }
         }
@@ -1871,6 +1899,20 @@ impl ParserCache {
         }
         Ok((symbols, incomplete))
     }
+}
+
+/// Charge normalized work, not raw spans: comments stay out of the budget.
+fn charge_tokens(signature: &[Token], body: &[Token], hashed: &mut usize, budget: usize) -> bool {
+    let work = signature
+        .iter()
+        .chain(body)
+        .map(|token| token.text.len())
+        .sum::<usize>();
+    if hashed.saturating_add(work) > budget {
+        return false;
+    }
+    *hashed += work;
+    true
 }
 
 /// Bounds repeated token walks in one file. Normal files stay far below it;
@@ -1967,6 +2009,15 @@ mod tools {
         assert_eq!(
             decode_source("a.py", b"# coding: latin-1\nx = '\xe9'\n"),
             Some("# coding: latin-1\nx = '\u{e9}'\n".to_string())
+        );
+        assert_eq!(
+            decode_source("a.py", b"# coding: iso-latin-1\nx = '\xe9'\n"),
+            Some("# coding: iso-latin-1\nx = '\u{e9}'\n".to_string())
+        );
+        assert_eq!(
+            decode_source("a.py", b"# coding: iso-8859-2\nx = '\xe9'\n"),
+            None,
+            "a codec we do not implement stays unverifiable"
         );
     }
 
@@ -2333,19 +2384,21 @@ mod tools {
             let inner = (0..300).fold(format!("const f = {arrow};"), |inner, _| {
                 format!("{{ {inner} }}")
             });
-            parse_file(
+            let (symbols, incomplete) = parse_file_checked(
                 "a.js",
                 &format!("function outer() {inner}\n"),
                 Lang::JavaScript,
             )
-            .unwrap()
-            .into_iter()
-            .find(|symbol| symbol.qualified_name == "outer")
-            .expect("outer")
-            .body_hash
+            .unwrap();
+            assert!(!incomplete, "the fixture must parse completely");
+            symbols
+                .into_iter()
+                .find(|symbol| symbol.qualified_name == "outer")
+                .expect("outer")
+                .body_hash
         };
         assert_eq!(body("x => x"), body("(x) => x"));
-        assert_ne!(body("x => x"), body("(x: number) => x"));
+        assert_ne!(body("x => x"), body("(x = 1) => x"));
     }
 
     #[test]
@@ -2399,6 +2452,58 @@ mod tools {
     }
 
     #[test]
+    fn comments_do_not_consume_the_hash_budget() {
+        let source = |comment: &str| {
+            let inner = (0..40).fold(format!("const f = {comment} x => x;"), |inner, _| {
+                format!("{{ {inner} }}")
+            });
+            parse_file_checked(
+                "a.js",
+                &format!("function outer() {inner}\n"),
+                Lang::JavaScript,
+            )
+            .unwrap()
+        };
+        let (thin, incomplete) = source("/* note */");
+        assert!(!incomplete);
+        let (fat, incomplete) = source(&format!("/* {} */", "x".repeat(16 * 1024)));
+        assert!(!incomplete, "a comment is trivia for the budget");
+        let body = |symbols: &[ParsedSymbol]| {
+            symbols
+                .iter()
+                .find(|symbol| symbol.qualified_name == "outer")
+                .expect("outer")
+                .body_hash
+                .clone()
+        };
+        assert_eq!(body(&thin), body(&fat));
+    }
+
+    #[test]
+    fn an_incomplete_parse_still_remaps_byte_offsets() {
+        let mut text = String::from("function first() { return 1; }\n");
+        for _ in 0..300 {
+            text.push_str("function f() { ");
+        }
+        text.push_str("return 1;");
+        for _ in 0..300 {
+            text.push('}');
+        }
+        let bytes = format!("\u{feff}{text}");
+        let (source, map) = decode_source_with_offsets("a.js", bytes.as_bytes()).unwrap();
+        let map = map.expect("a BOM produces an offset map");
+        let (symbols, incomplete) = ParserCache::default()
+            .parse_checked_mapped("a.js", &source, Lang::JavaScript, Some(&map))
+            .unwrap();
+        assert!(incomplete);
+        let first = symbols
+            .iter()
+            .find(|symbol| symbol.qualified_name == "first")
+            .expect("the first symbol was parsed before the budget ran out");
+        assert_eq!(first.start_byte, 3, "offsets point at the original file");
+    }
+
+    #[test]
     fn javascript_arrow_binding_modifiers_change_signature() {
         let signature = |source: &str| {
             parse_file("a.js", source, Lang::JavaScript)
@@ -2423,6 +2528,11 @@ mod tools {
         assert_ne!(
             signature("const run = x => x + 1;\n"),
             signature("let run = x => x + 1;\n")
+        );
+        assert_eq!(
+            signature("export const run = x => x;\n"),
+            signature("export const /* note */ run = x => x;\n"),
+            "a comment does not drop the binding"
         );
     }
 
