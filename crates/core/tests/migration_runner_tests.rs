@@ -485,6 +485,50 @@ async fn root_key_migration_merges_duplicate_spellings() {
 }
 
 #[tokio::test]
+async fn root_key_migration_invalidates_metadata_split_across_tables() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate_to(Some(20_261_217_000_000))
+        .await
+        .expect("before root dedupe");
+    sqlx::query(
+        "INSERT INTO symbols
+           (id, repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
+            start_line, end_line, content_hash, signature_hash, body_hash,
+            last_seen_commit, removed_at)
+         VALUES (1, '\\\\server\\share\\repo', 'src/lib.rs', 'rust', 'function', 'foo',
+                 0, 1, 1, 1, 'old', 'old', 'old', NULL, NULL)",
+    )
+    .execute(db.pool())
+    .await
+    .expect("symbol");
+    // Current metadata for the same file under the slash spelling, without
+    // `foo`: only the union across tables shows that both roots are aliases.
+    sqlx::query(
+        "INSERT INTO symbol_parse_meta (repo_root, file_path, blob_sha, parser_version, parsed_at)
+         VALUES ('//server/share/repo', 'src/lib.rs', 'new', 'parser', 'now')",
+    )
+    .execute(db.pool())
+    .await
+    .expect("metadata");
+
+    db.migrate_to(None).await.expect("dedupe");
+
+    let meta: Option<String> = sqlx::query_scalar(
+        "SELECT repo_root FROM symbol_parse_meta WHERE file_path = 'src/lib.rs'",
+    )
+    .fetch_optional(db.pool())
+    .await
+    .expect("metadata");
+    assert_eq!(meta, None, "the split snapshot must be reparsed");
+    let root: String =
+        sqlx::query_scalar("SELECT repo_root FROM symbols WHERE qualified_name = 'foo'")
+            .fetch_one(db.pool())
+            .await
+            .expect("symbol");
+    assert_eq!(root, "//server/share/repo");
+}
+
+#[tokio::test]
 async fn root_key_migration_keeps_a_selected_anchor_over_inferred() {
     let db = Db::connect_in_memory().await.expect("db");
     db.migrate_to(Some(20_261_217_000_000))

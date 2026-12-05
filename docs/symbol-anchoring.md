@@ -98,6 +98,11 @@ memory text. Rows migrated from v0.2.0 keep `origin = 'explicit'` and are not
 promoted automatically: the old schema cannot distinguish inferred attachments
 from explicit selections, so re-anchor those memories manually.
 
+The root-key migration keeps one legacy file anchor per memory, checkout and
+file. When two old spellings disagree on the commit or blob baseline, the
+newest explicit or selected attachment survives and the discarded baseline is
+not recoverable; re-anchor that memory if the survivor reports stale.
+
 ## Evaluation
 
 The 20-commit corpus in `crates/core/tests/anchor_corpus.rs` is **synthetic**:

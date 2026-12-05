@@ -1,6 +1,22 @@
 use saispace_core::Db;
-use saispace_core::models::{CreateProjectInput, MemoryKind};
+use saispace_core::models::{AnchorState, CreateProjectInput, MemoryKind, SaveMemoryInput};
 use std::process::Command;
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@e.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@e.com")
+        .status()
+        .expect("git");
+    assert!(status.success(), "git {args:?}");
+}
 
 fn commit(dir: &std::path::Path, message: &str, file: &str) {
     let path = dir.join(file);
@@ -8,23 +24,8 @@ fn commit(dir: &std::path::Path, message: &str, file: &str) {
         std::fs::create_dir_all(parent).expect("dirs");
     }
     std::fs::write(path, "x\n").expect("write");
-    let run = |args: &[&str]| {
-        let status = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@e.com")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@e.com")
-            .status()
-            .expect("git");
-        assert!(status.success(), "git {args:?}");
-    };
-    run(&["add", "."]);
-    run(&["commit", "-qm", message]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", message]);
 }
 
 fn repo() -> tempfile::TempDir {
@@ -150,6 +151,46 @@ async fn a_failing_rule_is_counted_and_explained_by_its_memory() {
             .expect("lookup")
             .as_deref(),
         Some("Unwrap panics on empty rows")
+    );
+}
+
+#[tokio::test]
+async fn a_git_captured_deletion_stays_deleted_when_the_file_returns() {
+    let repo = repo();
+    commit(repo.path(), "feat: add a", "a.rs");
+    git(repo.path(), &["rm", "-q", "a.rs"]);
+    git(repo.path(), &["commit", "-qm", "fix: delete a"]);
+    let deleted_at =
+        saispace_core::db::memory_anchors::head_commit(repo.path()).expect("deletion commit");
+    commit(repo.path(), "feat: restore a", "a.rs");
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Bugfix,
+            title: "The file is gone".to_string(),
+            content: "a.rs was deleted on purpose.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    db.set_memory_anchors_at_commit(memory.id, repo.path(), &["a.rs".to_string()], &deleted_at)
+        .await
+        .expect("capture anchor");
+
+    let anchors = db.memory_anchors(memory.id).await.expect("anchors");
+    assert_eq!(anchors.len(), 1, "{anchors:?}");
+    assert_eq!(anchors[0].baseline_kind, "commit");
+    assert_eq!(anchors[0].blob_sha, None);
+    let live = db.memory_anchors_live(memory.id).await.expect("live");
+    assert_ne!(
+        live[0].state,
+        AnchorState::Fresh,
+        "a recreated file must not make the captured deletion fresh"
     );
 }
 

@@ -988,6 +988,23 @@ fn current_file_blob(
     }
 }
 
+/// Whether an unreadable (oversized) file still matches the anchor's commit
+/// without loading its bytes.
+fn unreadable_matches_commit(
+    anchor: &Anchor,
+    root: &Path,
+    blob: &str,
+    changed: &HashMap<(String, String), Option<BTreeSet<String>>>,
+) -> bool {
+    let unchanged = matches!(
+        changed.get(&(anchor.repo_root.clone(), anchor.head.clone())),
+        Some(Some(paths)) if !paths.contains(&anchor.file_path)
+    );
+    anchor.baseline_kind == "commit"
+        && unchanged
+        && commit_blob(root, &anchor.head, &anchor.file_path).as_deref() == Some(blob)
+}
+
 /// The verdict for one explicit file anchor, from its recorded baseline.
 fn file_anchor_state(
     anchor: &Anchor,
@@ -1053,17 +1070,25 @@ fn file_anchor_state(
     });
     let current = &current;
     if let Some(blob) = &anchor.blob_sha {
+        let mode_changed = anchor.baseline_kind != "worktree"
+            && match changed.get(&(anchor.repo_root.clone(), anchor.head.clone())) {
+                Some(Some(paths)) => paths.contains(&anchor.file_path),
+                // A failed diff cannot prove the mode unchanged.
+                Some(None) => true,
+                None => false,
+            };
         return match current {
             FileBlob::Missing => AnchorState::Orphaned,
-            FileBlob::Unreadable => AnchorState::Stale,
+            FileBlob::Unreadable => {
+                // Oversized bytes cannot be compared here. Git can still prove
+                // the path holds the anchored commit's blob without loading it.
+                if unreadable_matches_commit(anchor, &root_path, blob, changed) {
+                    AnchorState::Fresh
+                } else {
+                    AnchorState::Stale
+                }
+            }
             FileBlob::Blob { raw, filtered } => {
-                let mode_changed = anchor.baseline_kind != "worktree"
-                    && match changed.get(&(anchor.repo_root.clone(), anchor.head.clone())) {
-                        Some(Some(paths)) => paths.contains(&anchor.file_path),
-                        // A failed diff cannot prove the mode unchanged.
-                        Some(None) => true,
-                        None => false,
-                    };
                 let matches = raw.as_ref() == Some(blob)
                     || (anchor.baseline_kind != "worktree" && filtered.as_ref() == Some(blob));
                 if matches && !mode_changed {
@@ -1179,14 +1204,19 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                 match head.clone() {
                     Some(commit) => {
                         let blob = commit_blob(&root, &commit, &anchor.file_path);
-                        match blob {
-                            Some(blob) => AnchorCheck::Refresh {
+                        // The live check can only use Git for an oversized
+                        // file; do not reset the baseline to a commit the
+                        // worktree does not currently match.
+                        let clean = changed_paths(&root, &commit)
+                            .is_some_and(|paths| !paths.contains(&anchor.file_path));
+                        match (blob, clean) {
+                            (Some(blob), true) => AnchorCheck::Refresh {
                                 commit,
                                 blob: Some(blob),
                                 baseline: "commit",
                                 digest: None,
                             },
-                            None => AnchorCheck::Inconclusive,
+                            _ => AnchorCheck::Inconclusive,
                         }
                     }
                     _ => AnchorCheck::Inconclusive,
@@ -1511,7 +1541,12 @@ impl Db {
         for file in files {
             // A committed blob is enough; reading the file under the write
             // lock is only needed when HEAD has no blob for it.
-            let (blob, baseline) = if has_symlink_component(&root, file) {
+            let (blob, baseline) = if origin == "explicit" {
+                // Git capture derives its baseline only from the captured
+                // commit: a path absent there, including a deleted symlink,
+                // must never take the current worktree bytes.
+                (commit_blob(repo_root, commit, file), "commit")
+            } else if has_symlink_component(&root, file) {
                 // Both the link target and the bytes behind it matter.
                 (symlink_baseline(&root, file), "symlink")
             } else if let Some(blob) = commit_blob(repo_root, commit, file) {
