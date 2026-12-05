@@ -124,6 +124,7 @@ struct LiveFile {
     hash: String,
     symbols: LiveSymbols,
     bytes: Option<Vec<u8>>,
+    digests: Option<(Option<String>, Option<String>)>,
 }
 
 enum FileSnapshot {
@@ -153,6 +154,19 @@ impl FileCache {
             map: FileCacheMap::new(),
             keep_bytes: files,
             retained_bytes: 0,
+        }
+    }
+
+    /// Take hashes for a file whose bytes exceeded the cache budget.
+    pub(crate) fn take_digests(
+        &mut self,
+        root: &str,
+        file: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let key = (root.to_string(), file.to_string());
+        match &mut self.map.get_mut(&key)?.1 {
+            FileSnapshot::Loaded(loaded) => loaded.digests.take(),
+            FileSnapshot::Missing | FileSnapshot::Unreadable => None,
         }
     }
 
@@ -230,14 +244,22 @@ impl FileCache {
                             None => LiveSymbols::Failed,
                         }
                     };
-                    let keep = keep && bytes.len() <= budget_left;
+                    let wanted = keep;
+                    let keep = wanted && bytes.len() <= budget_left;
                     if keep {
                         kept_len = bytes.len();
                     }
+                    let digests = (wanted && !keep).then(|| {
+                        (
+                            git_blob_hash(Path::new(root), &bytes),
+                            filtered_blob_hash(Path::new(root), file, &bytes),
+                        )
+                    });
                     FileSnapshot::Loaded(LiveFile {
                         hash,
                         symbols,
                         bytes: keep.then(|| bytes.clone()),
+                        digests,
                     })
                 }
             };

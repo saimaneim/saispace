@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-33";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-34";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -427,9 +427,10 @@ fn name_of(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
             "string" => {
                 let raw = text(name, source);
                 let inner = raw.get(1..raw.len().saturating_sub(1)).unwrap_or(raw);
-                if inner.starts_with('#') {
-                    // `"#run"` is a public member; `#run` is private.
-                    format!("\"{inner}\"")
+                if inner.starts_with('#') || inner.starts_with('"') || inner.starts_with('\'') {
+                    // A public key and a literal containing quotes must not
+                    // collapse into the same qualified name.
+                    format!("key:{inner}")
                 } else {
                     inner.to_string()
                 }
@@ -649,6 +650,18 @@ fn optional_comma_parent(parent: Node<'_>) -> bool {
     )
 }
 
+fn tuple_belongs_to_return(node: Node<'_>) -> bool {
+    let mut parent = node.parent();
+    while let Some(current) = parent {
+        match current.kind() {
+            "parenthesized_expression" => parent = current.parent(),
+            "return_statement" => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool {
     if node.kind() != "," {
         return false;
@@ -770,7 +783,7 @@ fn previous_is_item(node: Node<'_>) -> bool {
 /// A JavaScript or TypeScript statement may end with or without `;`, and Go
 /// separates the statements of one list the same way: `g(); h()` and a newline
 /// between the calls build the same program.
-fn is_optional_terminator(node: Node<'_>) -> bool {
+fn is_optional_terminator(node: Node<'_>, lang: Lang) -> bool {
     if node.kind() != ";" {
         return false;
     }
@@ -811,6 +824,9 @@ fn is_optional_terminator(node: Node<'_>) -> bool {
     );
     if !ends_statement {
         return false;
+    }
+    if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript) {
+        return true;
     }
     let mut root = parent;
     while let Some(above) = root.parent() {
@@ -1025,18 +1041,14 @@ fn collect_deep(
                 if current.start_byte() >= end_byte
                     || current.kind().contains("comment")
                     || is_optional_trailing_comma(current, source, lang)
-                    || is_optional_terminator(current)
+                    || is_optional_terminator(current, lang)
                 {
                     continue;
                 }
                 if skip_deep_trivia(current, source, end_byte, depth, out) {
                     continue;
                 }
-                if current.kind() == "tuple"
-                    && current
-                        .parent()
-                        .is_some_and(|parent| parent.kind() == "return_statement")
-                {
+                if current.kind() == "tuple" && tuple_belongs_to_return(current) {
                     out.push(Token::new("node_start", "expression_list"));
                     stack.push(DeepItem::End("expression_list"));
                     for item in deep_tuple_items(current).into_iter().rev() {
@@ -1178,7 +1190,7 @@ fn collect_tokens(
     }
     if node.start_byte() >= end_byte
         || is_optional_trailing_comma(node, source, lang)
-        || is_optional_terminator(node)
+        || is_optional_terminator(node, lang)
     {
         return;
     }
@@ -1192,11 +1204,7 @@ fn collect_tokens(
         return;
     }
     // `return a, b` and `return (a, b)` return the same tuple.
-    if node.kind() == "tuple"
-        && node
-            .parent()
-            .is_some_and(|parent| parent.kind() == "return_statement")
-    {
+    if node.kind() == "tuple" && tuple_belongs_to_return(node) {
         out.push(Token::new("node_start", "expression_list"));
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
@@ -2010,6 +2018,10 @@ mod tools {
             body("def f():\n    return a, b\n"),
             body("def f():\n    return (a, b)\n")
         );
+        assert_eq!(
+            body("def f():\n    return (a, b)\n"),
+            body("def f():\n    return ((a, b))\n")
+        );
         assert_ne!(
             body("def f():\n    return a\n"),
             body("def f():\n    return a,\n")
@@ -2067,6 +2079,22 @@ mod tools {
         };
         assert_eq!(name("impl<T> Foo<T> { fn run(&self) {} }"), "Foo<T>::run");
         assert_eq!(name("impl dyn A { fn go(&self) {} }"), "dyn A::go");
+    }
+
+    #[test]
+    fn javascript_public_keys_keep_quotes_distinct() {
+        let name = |source: &str| {
+            parse_file("a.js", source, Lang::JavaScript)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.kind == "method")
+                .expect("method")
+                .qualified_name
+        };
+        assert_ne!(
+            name("class A { \"#run\"() {} }"),
+            name("class A { '\"#run\"'() {} }")
+        );
     }
 
     #[test]
