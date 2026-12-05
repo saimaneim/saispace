@@ -164,15 +164,15 @@ impl FileCache {
         }
     }
 
-    /// Take hashes for a file whose bytes exceeded the cache budget.
-    pub(crate) fn take_digests(
-        &mut self,
+    /// Hashes for a file whose bytes exceeded the cache budget.
+    pub(crate) fn digests(
+        &self,
         root: &str,
         file: &str,
     ) -> Option<(Option<String>, Option<String>)> {
         let key = (root.to_string(), file.to_string());
-        match &mut self.map.get_mut(&key)?.1 {
-            FileSnapshot::Loaded(loaded) => loaded.digests.take(),
+        match &self.map.get(&key)?.1 {
+            FileSnapshot::Loaded(loaded) => loaded.digests.clone(),
             FileSnapshot::Missing | FileSnapshot::Unreadable => None,
         }
     }

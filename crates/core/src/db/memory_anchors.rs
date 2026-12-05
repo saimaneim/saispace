@@ -163,9 +163,13 @@ pub fn root_key(path: &Path) -> String {
     };
     #[cfg(windows)]
     {
-        text.strip_prefix(r"\\?\")
-            .unwrap_or(&text)
-            .replace('\\', "/")
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            format!("//{}", rest.replace('\\', "/"))
+        } else {
+            text.strip_prefix(r"\\?\")
+                .unwrap_or(&text)
+                .replace('\\', "/")
+        }
     }
     #[cfg(not(windows))]
     {
@@ -403,7 +407,9 @@ impl AnchorFile {
 
 #[must_use]
 pub fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
-    read_anchor_file_path(Path::new(root), file)
+    native_root(root).map_or(AnchorFile::Unreadable, |root| {
+        read_anchor_file_path(&root, file)
+    })
 }
 
 #[must_use]
@@ -565,7 +571,8 @@ fn disk_file(
                         .then(|| filtered_blob_hash(&root_path, file, &bytes))
                         .flatten(),
                     filter_attempted: filter_needed,
-                    bytes: (need_raw || need_filter).then(|| bytes.clone()),
+                    bytes: (need_raw || need_filter && bytes.len() <= 1024 * 1024)
+                        .then(|| bytes.clone()),
                 }
             }
         })
@@ -941,6 +948,12 @@ fn file_anchor_state(
                 let matches = raw.as_ref() == Some(blob)
                     || (anchor.baseline_kind != "worktree" && filtered.as_ref() == Some(blob));
                 if matches && !mode_changed {
+                    if anchor.baseline_kind == "commit" {
+                        let latest = changed_paths(Path::new(&anchor.repo_root), &anchor.head);
+                        if latest.is_none_or(|paths| paths.contains(&anchor.file_path)) {
+                            return AnchorState::Stale;
+                        }
+                    }
                     AnchorState::Fresh
                 } else {
                     AnchorState::Stale
@@ -2210,7 +2223,7 @@ impl Db {
             }
             let bytes = cache.take_bytes(root, file);
             let precomputed = cache
-                .take_digests(root, file)
+                .digests(root, file)
                 .map(|(raw, filtered)| FileBlob::Blob { raw, filtered });
             if needs_diff(blob.as_deref(), baseline) {
                 changed

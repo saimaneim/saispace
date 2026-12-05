@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-37";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-38";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -1064,8 +1064,11 @@ fn collect_deep(
             }
             DeepItem::End(kind) => out.push(Token::new("node_end", kind)),
             DeepItem::Enter(current) => {
+                if current.kind().contains("comment") {
+                    push_doc_comment(current, source, end_byte, depth, out, lang);
+                    continue;
+                }
                 if current.start_byte() >= end_byte
-                    || current.kind().contains("comment")
                     || is_optional_trailing_comma(current, source, lang)
                     || is_optional_terminator(current, lang)
                 {
@@ -1156,6 +1159,43 @@ fn macro_joint(current: Node<'_>, next: Node<'_>) -> bool {
         || (current.kind() == "'" && next.kind() == "identifier")
 }
 
+fn push_doc_comment(
+    node: Node<'_>,
+    source: &str,
+    end_byte: usize,
+    depth: usize,
+    out: &mut Vec<Token>,
+    lang: Lang,
+) {
+    if !macro_doc_comment(node, source, lang) {
+        return;
+    }
+    let range = node.byte_range();
+    let visible_end = range.end.min(end_byte);
+    if range.start < visible_end {
+        out.push(Token::new(
+            format!("macro_doc@{depth}"),
+            source[range.start..visible_end].to_string(),
+        ));
+    }
+}
+
+/// Rust doc comments are macro input; ordinary comments stay trivia.
+fn macro_doc_comment(node: Node<'_>, source: &str, lang: Lang) -> bool {
+    if lang != Lang::Rust
+        || node
+            .parent()
+            .is_none_or(|parent| parent.kind() != "token_tree")
+    {
+        return false;
+    }
+    let text = &source[node.byte_range()];
+    text.starts_with("///")
+        || text.starts_with("//!")
+        || text.starts_with("/**")
+        || text.starts_with("/*!")
+}
+
 /// One token of Rust punctuation (`+`, `+=`) can carry joint spacing.
 fn is_macro_punct(node: Node<'_>) -> bool {
     let kind = node.kind();
@@ -1228,6 +1268,7 @@ fn collect_tokens(
     // A comment may expose its `//` or `/*` marker as a child token. Drop the
     // whole subtree: a comment-only edit must keep every hash.
     if node.kind().contains("comment") {
+        push_doc_comment(node, source, end_byte, depth, out, lang);
         return;
     }
     // A JSX child with only a comment renders nothing.
@@ -1535,8 +1576,9 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
             (Lang::Python, "decorated_definition")
                 | (
                     Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
-                    "export_statement" | "ambient_declaration"
-                )
+                    "export_statement" | "ambient_declaration" | "lexical_declaration"
+                        | "variable_declaration"
+                ) if parent.named_child_count() == 1
         );
         if !wrapper {
             break;
@@ -2129,6 +2171,26 @@ mod tools {
     }
 
     #[test]
+    fn javascript_arrow_binding_modifiers_change_signature() {
+        let signature = |source: &str| {
+            parse_file("a.js", source, Lang::JavaScript)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.qualified_name == "run")
+                .expect("run")
+                .signature_hash
+        };
+        assert_ne!(
+            signature("export const run = x => x + 1;\n"),
+            signature("const run = x => x + 1;\n")
+        );
+        assert_ne!(
+            signature("const run = x => x + 1;\n"),
+            signature("let run = x => x + 1;\n")
+        );
+    }
+
+    #[test]
     fn javascript_template_line_endings_are_normalized() {
         let body = |source: &str| {
             parse_file("a.js", source, Lang::JavaScript).unwrap()[0]
@@ -2383,6 +2445,11 @@ mod tools {
             body("fn f() { probe!(r\"x\"); }"),
             body("fn f() { probe!(r#\"x\"#); }"),
             "macro input keeps raw-string delimiters"
+        );
+        assert_ne!(
+            body("fn f() { probe!(/** one */); }"),
+            body("fn f() { probe!(/** two */); }"),
+            "doc attributes are macro input"
         );
         assert_eq!(
             body("fn f() { joint!(++); }"),
