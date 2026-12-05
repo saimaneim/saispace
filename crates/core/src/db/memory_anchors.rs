@@ -175,7 +175,7 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
         path.parent().unwrap_or(path)
     };
     let out = git(start, &["rev-parse", "--show-toplevel"])?;
-    let line = out.lines().next()?.trim();
+    let line = out.lines().next()?.trim_end_matches('\r');
     (!line.is_empty()).then(|| {
         let root = PathBuf::from(line);
         // The canonical path is the key every table stores, so a checkout
@@ -188,18 +188,31 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
 #[must_use]
 pub fn relative_posix(root: &Path, file: &Path) -> Option<String> {
     let canonical_root = root.canonicalize().ok()?;
-    let name = file.file_name()?;
-    let parent = file.parent()?.canonicalize().ok()?;
-    let named = parent.join(name);
-    // Validate containment through the resolved target, but keep the name the
-    // memory used: retargeting a symlink must change the anchor.
-    let target = named.canonicalize().ok()?;
+    // Validate containment through the resolved target, but keep the path the
+    // memory used: retargeting a directory symlink must change the anchor.
+    let target = file.canonicalize().ok()?;
     if !target.starts_with(&canonical_root) {
         return None;
     }
-    let relative = named.strip_prefix(&canonical_root).ok()?;
+    let named = file
+        .strip_prefix(root)
+        .ok()
+        .filter(|path| {
+            !path
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+        })
+        .map_or_else(
+            || {
+                target
+                    .strip_prefix(&canonical_root)
+                    .ok()
+                    .map(Path::to_path_buf)
+            },
+            |path| Some(path.to_path_buf()),
+        )?;
     let mut parts = Vec::new();
-    for component in relative.components() {
+    for component in named.components() {
         parts.push(component.as_os_str().to_str()?.to_string());
     }
     Some(parts.join("/"))

@@ -155,7 +155,11 @@ impl FileCache {
     pub(crate) fn take_bytes(&mut self, root: &str, file: &str) -> Option<Vec<u8>> {
         let key = (root.to_string(), file.to_string());
         if !self.map.contains_key(&key) {
-            self.snapshot(root, file, None, None);
+            // File-only anchors need bytes, not a parse.
+            return match read_anchor_file(root, file) {
+                AnchorFile::Bytes(bytes) => Some(bytes),
+                AnchorFile::Missing | AnchorFile::Unreadable => None,
+            };
         }
         match &mut self.map.get_mut(&key)?.1 {
             FileSnapshot::Loaded(loaded) => loaded.bytes.take(),

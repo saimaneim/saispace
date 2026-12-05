@@ -5,20 +5,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 struct Sandbox {
+    _dir: tempfile::TempDir,
     root: PathBuf,
 }
 
 impl Sandbox {
     fn new(tag: &str) -> Self {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let n = format!(
-            "{nanos}-{}",
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        let root = std::env::temp_dir().join(format!("sai-anchor-{tag}-{n}"));
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("sai-anchor-{tag}-"))
+            .tempdir()
+            .expect("tempdir");
+        let root = dir.path().to_path_buf();
         fs::create_dir_all(root.join("repo")).expect("repo");
         let mut init = Command::new("git");
         init.args(["init", "-q"]).current_dir(root.join("repo"));
@@ -37,7 +34,7 @@ impl Sandbox {
             config.env_remove(var);
         }
         assert!(config.status().expect("git config").success());
-        Self { root }
+        Self { _dir: dir, root }
     }
 
     fn repo(&self) -> PathBuf {
@@ -88,12 +85,6 @@ impl Sandbox {
             .env("SAISPACE_AGENT_NAME", "anchor-test")
             .output()
             .expect("sai")
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

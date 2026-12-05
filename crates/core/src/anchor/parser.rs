@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-28";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-29";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -732,12 +732,16 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
 /// `(1,)` must keep its comma to stay a tuple.
 fn tuple_has_earlier_comma(node: Node<'_>) -> bool {
     let mut previous = node.prev_sibling();
-    while previous.is_some_and(|sibling| sibling.kind().contains("comment")) {
+    while previous.is_some_and(|sibling| {
+        sibling.kind().contains("comment") || sibling.kind().starts_with("line_continuation")
+    }) {
         previous = previous.and_then(|sibling| sibling.prev_sibling());
     }
     previous.is_some_and(|element| {
         let mut before = element.prev_sibling();
-        while before.is_some_and(|sibling| sibling.kind().contains("comment")) {
+        while before.is_some_and(|sibling| {
+            sibling.kind().contains("comment") || sibling.kind().starts_with("line_continuation")
+        }) {
             before = before.and_then(|sibling| sibling.prev_sibling());
         }
         before.is_some_and(|sibling| sibling.kind() == ",")
@@ -746,7 +750,9 @@ fn tuple_has_earlier_comma(node: Node<'_>) -> bool {
 
 fn previous_is_item(node: Node<'_>) -> bool {
     let mut previous = node.prev_sibling();
-    while previous.is_some_and(|sibling| sibling.kind().contains("comment")) {
+    while previous.is_some_and(|sibling| {
+        sibling.kind().contains("comment") || sibling.kind().starts_with("line_continuation")
+    }) {
         previous = previous.and_then(|sibling| sibling.prev_sibling());
     }
     previous.is_some_and(|sibling| !matches!(sibling.kind(), "[" | ","))
@@ -865,6 +871,31 @@ fn collect_parenthesized(
 
 /// The same token walk without recursion, for subtrees past the depth cap:
 /// comments are still dropped and structure still keeps its markers.
+/// Deep-walk equivalents of the empty JSX and raw string-content rules.
+fn skip_deep_trivia(
+    node: Node<'_>,
+    source: &str,
+    end_byte: usize,
+    depth: usize,
+    out: &mut Vec<Token>,
+) -> bool {
+    if node.kind() == "jsx_expression" && jsx_expression_is_empty(node) {
+        return true;
+    }
+    if node.kind() == "string_content" {
+        let range = node.byte_range();
+        let visible_end = range.end.min(end_byte);
+        if range.start < visible_end {
+            out.push(Token::new(
+                format!("{}@{depth}", node.kind()),
+                source[range.start..visible_end].to_string(),
+            ));
+        }
+        return true;
+    }
+    false
+}
+
 enum DeepItem<'t> {
     Enter(Node<'t>),
     Exit(Node<'t>),
@@ -894,6 +925,9 @@ fn collect_deep(
                     || is_optional_trailing_comma(current, source, lang)
                     || is_optional_terminator(current)
                 {
+                    continue;
+                }
+                if skip_deep_trivia(current, source, end_byte, depth, out) {
                     continue;
                 }
                 if lang == Lang::Python && current.kind() == "parenthesized_expression" {
