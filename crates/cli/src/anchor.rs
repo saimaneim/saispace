@@ -136,6 +136,7 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
         }
         super::AnchorCommand::Backfill => {
             let db = runtime.block_on(Db::open(&db_path))?;
+            runtime.block_on(index_recorded_checkouts(&db))?;
             let moved = runtime.block_on(db.backfill_file_anchors())?;
             out!("resolved {moved} legacy file anchor(s)");
         }
@@ -192,6 +193,21 @@ fn normalized_gone_file(root: &std::path::Path, file: &str) -> CliResult<String>
         .map(|component| component.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/"))
+}
+
+/// Legacy rows need a current index before they can be promoted.
+async fn index_recorded_checkouts(db: &Db) -> CliResult<()> {
+    let roots: Vec<String> = sqlx::query_scalar("SELECT DISTINCT repo_root FROM memory_anchors")
+        .fetch_all(db.pool())
+        .await
+        .map_err(|err| CliError::Core(err.into()))?;
+    for root in roots {
+        let path = std::path::Path::new(&root);
+        if path.is_dir() {
+            let _ = index_repo(db, path, false).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {

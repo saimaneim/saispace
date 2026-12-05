@@ -11,6 +11,7 @@ use crate::error::CoreResult;
 use crate::models::AnchorState;
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -152,7 +153,6 @@ pub fn root_key(path: &Path) -> String {
     let text = if let Some(text) = canonical.to_str() {
         text.to_string()
     } else {
-        use std::fmt::Write as _;
         let mut key = String::from("non-utf8:");
         for byte in canonical.as_os_str().as_encoded_bytes() {
             let _ = write!(key, "{byte:02x}");
@@ -254,13 +254,31 @@ pub(crate) fn symlink_baseline(root: &str, file: &str) -> Option<String> {
     Some(parts.join("|"))
 }
 
+fn path_component_text(part: &std::ffi::OsStr) -> String {
+    if let Some(text) = part.to_str() {
+        return text.to_string();
+    }
+    let mut text = String::from("bytes:");
+    for byte in part.as_encoded_bytes() {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
 fn path_link_hashes(root: &str, file: &str) -> Option<Vec<String>> {
     let mut current = PathBuf::from(root);
+    let mut relative = PathBuf::new();
     let mut hashes = Vec::new();
     for component in Path::new(file).components() {
         current.push(component);
+        relative.push(component);
         if is_symlink(&current) {
-            hashes.push(symlink_hash(&current)?);
+            let position = relative
+                .components()
+                .map(|part| path_component_text(part.as_os_str()))
+                .collect::<Vec<_>>()
+                .join("/");
+            hashes.push(format!("{position}:{}", symlink_hash(&current)?));
         }
     }
     Some(hashes)
@@ -693,6 +711,27 @@ fn commit_is_symlink(root: &str, commit: &str, file: &str) -> bool {
         .is_some_and(|mode| mode == "120000")
 }
 
+/// Decode a stored checkout key back to a native path.
+fn native_root(key: &str) -> Option<PathBuf> {
+    let Some(hex) = key.strip_prefix("non-utf8:") else {
+        return Some(PathBuf::from(key));
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt as _;
+        let bytes: Option<Vec<u8>> = (0..hex.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(hex.get(index..index + 2)?, 16).ok())
+            .collect();
+        Some(PathBuf::from(std::ffi::OsString::from_vec(bytes?)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = hex;
+        None
+    }
+}
+
 /// Bounded read of an anchored file, exposed for the history oracle.
 #[must_use]
 pub fn read_anchor_bytes(root: &str, file: &str) -> Option<Vec<u8>> {
@@ -729,7 +768,7 @@ fn current_file_blob(
                 raw: raw.clone(),
                 raw_attempted: true,
                 filtered: filtered.clone(),
-                filter_attempted: true,
+                filter_attempted: filter_needed,
             },
         );
         return FileBlob::Blob { raw, filtered };
@@ -754,6 +793,7 @@ fn file_anchor_state(
     changed: &HashMap<(String, String), Option<BTreeSet<String>>>,
     blobs: &mut HashMap<(String, String), DiskFile>,
     cached: Option<&[u8]>,
+    precomputed: Option<FileBlob>,
 ) -> AnchorState {
     if anchor.baseline_kind == "symlink" {
         let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
@@ -789,13 +829,15 @@ fn file_anchor_state(
         };
     }
     let need_filter = anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree";
-    let current = current_file_blob(
-        anchor,
-        need_filter,
-        blobs,
-        cached,
-        anchor.blob_sha.as_deref(),
-    );
+    let current = precomputed.unwrap_or_else(|| {
+        current_file_blob(
+            anchor,
+            need_filter,
+            blobs,
+            cached,
+            anchor.blob_sha.as_deref(),
+        )
+    });
     let current = &current;
     if let Some(blob) = &anchor.blob_sha {
         return match current {
@@ -857,6 +899,10 @@ enum AnchorCheck {
 /// replaced it and the regular-file path should decide.
 fn symlink_check(anchor: &MemoryAnchor, head: Option<String>) -> AnchorCheck {
     let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
+    if is_symlink(&path) && !path.exists() {
+        // The link itself remains; only its target is unavailable.
+        return AnchorCheck::Inconclusive;
+    }
     match std::fs::metadata(&path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorCheck::Missing,
         Err(_) => AnchorCheck::Inconclusive,
@@ -1430,7 +1476,7 @@ impl Db {
         Ok(anchors
             .into_iter()
             .map(|anchor| {
-                let state = file_anchor_state(&anchor, &changed, &mut blobs, None);
+                let state = file_anchor_state(&anchor, &changed, &mut blobs, None, None);
                 MemoryAnchor {
                     repo_root: anchor.repo_root,
                     file_path: anchor.file_path,
@@ -1506,7 +1552,7 @@ impl Db {
             {
                 continue;
             }
-            let state = file_anchor_state(&anchor, &changed, &mut hashes, None);
+            let state = file_anchor_state(&anchor, &changed, &mut hashes, None, None);
             states
                 .entry(anchor.memory_id)
                 .and_modify(|current| *current = current.worst(state))
@@ -1834,7 +1880,8 @@ impl Db {
 /// blake3 of a file the index must describe, read the same bounded way search
 /// does. `None` when it cannot be read.
 pub(crate) fn current_blob(root: &str, file: &str) -> Option<String> {
-    match read_anchor_file(root, file) {
+    let root = native_root(root)?;
+    match read_anchor_file_path(&root, file) {
         AnchorFile::Bytes(bytes) => Some(blake3::hash(&bytes).to_hex().to_string()),
         AnchorFile::Missing | AnchorFile::Unreadable => None,
     }
@@ -2038,6 +2085,9 @@ impl Db {
                 continue;
             }
             let bytes = cache.take_bytes(root, file);
+            let precomputed = cache
+                .take_digests(root, file)
+                .map(|(raw, filtered)| FileBlob::Blob { raw, filtered });
             if needs_diff(blob.as_deref(), baseline) {
                 changed
                     .entry((root.clone(), commit.clone()))
@@ -2056,6 +2106,7 @@ impl Db {
                 &changed,
                 &mut hashes,
                 bytes.as_deref(),
+                precomputed,
             );
             if state != AnchorState::Fresh {
                 Self::remember_stale(
