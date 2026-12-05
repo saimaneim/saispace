@@ -242,10 +242,7 @@ impl FileCache {
         let keep = self
             .keep_bytes
             .contains(&(root.to_string(), file.to_string()));
-        let wanted = self
-            .request
-            .get(&(root.to_string(), file.to_string()))
-            .cloned();
+        let wanted_key = (root.to_string(), file.to_string());
         let mut kept_len = 0usize;
         let entry = self.map.entry(key).or_insert_with(|| {
             let snapshot = match read_anchor_file(root, file) {
@@ -268,7 +265,7 @@ impl FileCache {
                             Some(symbols) => {
                                 let mut lookup = HashMap::new();
                                 for symbol in symbols {
-                                    if wanted.as_ref().is_none_or(|wanted| {
+                                    if self.request.get(&wanted_key).is_none_or(|wanted| {
                                         wanted.contains(&(
                                             symbol.qualified_name.clone(),
                                             symbol.kind.clone(),
