@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-42";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-43";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -1502,22 +1502,16 @@ fn absorbed_signature(node: Node<'_>, source: &str) -> bool {
         }
         let declaration = declaration_node(sibling);
         match declaration.kind() {
-            "function_signature" => {
+            "function_signature" | "function_declaration" | "generator_function_declaration"
                 if declaration
                     .child_by_field_name("name")
-                    .is_some_and(|other| text(other, source) == name)
-                {
-                    // A later overload and its implementation both describe
-                    // this name; the last row collects the earlier signatures.
-                    return true;
-                }
+                    .is_some_and(|other| text(other, source) == name) =>
+            {
+                // A later overload and its implementation both describe this
+                // name; the last row collects the earlier signatures.
+                return true;
             }
-            "function_declaration" | "generator_function_declaration" => {
-                return declaration
-                    .child_by_field_name("name")
-                    .is_some_and(|other| text(other, source) == name);
-            }
-            _ => return false,
+            _ => {}
         }
         next = sibling.next_sibling();
     }
@@ -1569,16 +1563,13 @@ fn collect_typescript_overloads(
             continue;
         }
         let declaration = declaration_node(sibling);
-        if declaration.kind() != "function_signature" {
-            break;
+        let same_name = declaration.kind() == "function_signature"
+            && declaration
+                .child_by_field_name("name")
+                .is_some_and(|name_node| text(name_node, source) == name);
+        if same_name {
+            collect_tokens(sibling, source, sibling.end_byte(), 0, out, lang);
         }
-        let same_name = declaration
-            .child_by_field_name("name")
-            .is_some_and(|name_node| text(name_node, source) == name);
-        if !same_name {
-            break;
-        }
-        collect_tokens(sibling, source, sibling.end_byte(), 0, out, lang);
         previous = sibling.prev_sibling();
     }
 }
@@ -1666,13 +1657,42 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
     (!header.is_empty()).then_some(header)
 }
 
-/// Comments are named children too; count only the declaration itself.
-fn single_variable_declarator(node: Node<'_>) -> bool {
+fn collect_arrow_binding_header(node: Node<'_>, source: &str, lang: Lang, out: &mut Vec<Token>) {
+    if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript)
+        && node.kind() == "variable_declarator"
+    {
+        collect_binding_header(node, source, lang, out);
+    }
+}
+
+/// The `export`/`const` wrapper of an arrow declarator, without its siblings.
+fn collect_binding_header(node: Node<'_>, source: &str, lang: Lang, out: &mut Vec<Token>) {
+    let Some(parent) = node.parent() else {
+        return;
+    };
+    if !matches!(
+        parent.kind(),
+        "lexical_declaration" | "variable_declaration"
+    ) {
+        return;
+    }
+    if let Some(export) = parent
+        .parent()
+        .filter(|parent| parent.kind() == "export_statement")
+        && let Some(keyword) = first_token(export)
+    {
+        collect_tokens(keyword, source, keyword.end_byte(), 0, out, lang);
+    }
+    if let Some(keyword) = first_token(parent) {
+        collect_tokens(keyword, source, keyword.end_byte(), 0, out, lang);
+    }
+}
+
+/// The first child that is not a comment.
+fn first_token(node: Node<'_>) -> Option<Node<'_>> {
     let mut cursor = node.walk();
-    let mut declarators = node
-        .named_children(&mut cursor)
-        .filter(|child| child.kind() == "variable_declarator");
-    declarators.next().is_some() && declarators.next().is_none()
+    node.children(&mut cursor)
+        .find(|child| !child.kind().contains("comment"))
 }
 
 fn build_symbol(
@@ -1700,24 +1720,20 @@ fn build_symbol(
     // Declarations keep syntax on wrappers: `export`, `declare`, decorators.
     let mut signature_root = node;
     while let Some(parent) = signature_root.parent() {
-        let wrapper = match (lang, parent.kind()) {
+        if !matches!(
+            (lang, parent.kind()),
             (Lang::Python, "decorated_definition")
-            | (
-                Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
-                "export_statement" | "ambient_declaration",
-            ) => true,
-            (
-                Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
-                "lexical_declaration" | "variable_declaration",
-            ) => single_variable_declarator(parent),
-            _ => false,
-        };
-        if !wrapper {
+                | (
+                    Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+                    "export_statement" | "ambient_declaration"
+                )
+        ) {
             break;
         }
         signature_root = parent;
     }
     let mut signature_tokens = Vec::new();
+    collect_arrow_binding_header(node, source, lang, &mut signature_tokens);
     for attribute in attributes_before(node) {
         collect_tokens(
             attribute,
@@ -2435,6 +2451,27 @@ mod tools {
     }
 
     #[test]
+    fn interleaved_ambient_overloads_stay_in_the_signature() {
+        let signature = |first: &str| {
+            let source = format!(
+                "declare function f({first}): void;\ndeclare function g(): void;\ndeclare function f(x: unknown): void;\n"
+            );
+            let mut symbols = parse_file("api.d.ts", &source, Lang::TypeScript)
+                .unwrap()
+                .into_iter()
+                .filter(|symbol| symbol.qualified_name == "f");
+            let f = symbols.next().expect("f");
+            assert!(symbols.next().is_none(), "one row per overloaded name");
+            f.signature_hash
+        };
+        assert_ne!(
+            signature("x: string"),
+            signature("x: number"),
+            "an overload before another declaration still counts"
+        );
+    }
+
+    #[test]
     fn a_file_past_its_hash_budget_is_incomplete() {
         let mut source = String::new();
         for _ in 0..300 {
@@ -2533,6 +2570,26 @@ mod tools {
             signature("export const run = x => x;\n"),
             signature("export const /* note */ run = x => x;\n"),
             "a comment does not drop the binding"
+        );
+        assert_eq!(
+            signature("export const run = x => x, other = 1;\n"),
+            signature("export const run = x => x, other = 2;\n"),
+            "a sibling initializer is not part of run"
+        );
+        assert_eq!(
+            signature("export const other = 1, run = x => x;\n"),
+            signature("export const other = 2, run = x => x;\n"),
+            "an earlier sibling initializer is not part of run"
+        );
+        assert_ne!(
+            signature("export const run = x => x, other = 1;\n"),
+            signature("const run = x => x, other = 1;\n"),
+            "export stays in the signature with several declarators"
+        );
+        assert_ne!(
+            signature("const run = x => x, other = 1;\n"),
+            signature("let run = x => x, other = 1;\n"),
+            "the declaration kind stays in the signature"
         );
     }
 

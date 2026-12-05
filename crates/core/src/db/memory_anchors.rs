@@ -2225,7 +2225,12 @@ impl Db {
         let mut merged: StaleMap = HashMap::new();
         Self::merge_symbol_stale(&mut merged, &memories, statuses);
         let mut remaining: HashMap<(String, String), usize> = HashMap::new();
-        for (_, _, root, file, _, _, _, _, _) in &rows {
+        for (memory_id, _, root, file, _, _, _, _, origin) in &rows {
+            if origin == "backfill"
+                && symbol_files.contains(&(*memory_id, root.clone(), file.clone()))
+            {
+                continue;
+            }
             *remaining.entry((root.clone(), file.clone())).or_insert(0) += 1;
         }
         let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -2290,6 +2295,7 @@ impl Db {
                 *key = key.saturating_sub(1);
                 if *key == 0 {
                     cache.forget(root, file);
+                    hashes.remove(&(root.clone(), file.clone()));
                 }
             }
             if let Some(cutoff) = &cutoff
