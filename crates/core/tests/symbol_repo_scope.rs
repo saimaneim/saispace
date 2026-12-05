@@ -208,6 +208,11 @@ async fn an_untracked_file_anchor_compares_the_recorded_blob() {
         db.anchor_states(&[id]).await.expect("states").get(&id),
         Some(&saispace_core::models::AnchorState::Fresh)
     );
+    repo.write("notes.txt", "two\n");
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&saispace_core::models::AnchorState::Stale)
+    );
     db.reanchor_memory(id).await.expect("reanchor");
     assert_eq!(
         db.anchor_states(&[id]).await.expect("states").get(&id),
@@ -215,7 +220,7 @@ async fn an_untracked_file_anchor_compares_the_recorded_blob() {
         "reanchor installs a fresh baseline"
     );
 
-    repo.write("notes.txt", "two\n");
+    repo.write("notes.txt", "three\n");
     assert_eq!(
         db.anchor_states(&[id]).await.expect("states").get(&id),
         Some(&saispace_core::models::AnchorState::Stale),

@@ -1302,12 +1302,14 @@ async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> Cl
     if let Some(raw) = refresh {
         let id = db.resolve_memory_id(&raw).await?;
         index_anchored_repo(db, id).await?;
-        let files = db.reanchor_memory(id).await?;
+        let (files, symbols) = db.reanchor_memory_counts(id).await?;
         crate::out!(
-            "{} re-anchored · {} file{}",
+            "{} re-anchored · {} file{} · {} symbol anchor{}",
             short_id(id),
             files,
-            if files == 1 { "" } else { "s" }
+            if files == 1 { "" } else { "s" },
+            symbols,
+            if symbols == 1 { "" } else { "s" }
         );
         return Ok(());
     }
