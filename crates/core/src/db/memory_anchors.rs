@@ -148,12 +148,17 @@ pub fn head_commit(path: &Path) -> Option<String> {
 /// extended-length prefix, so old and new rows share one key.
 #[must_use]
 pub fn root_key(path: &Path) -> String {
-    let text = path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        // sai-ignore: anchor-checkout-key
-        .to_string_lossy()
-        .to_string();
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let text = if let Some(text) = canonical.to_str() {
+        text.to_string()
+    } else {
+        use std::fmt::Write as _;
+        let mut key = String::from("non-utf8:");
+        for byte in canonical.as_os_str().as_encoded_bytes() {
+            let _ = write!(key, "{byte:02x}");
+        }
+        key
+    };
     #[cfg(windows)]
     {
         text.strip_prefix(r"\\?\")
@@ -1058,6 +1063,16 @@ async fn delete_refreshed_rows(
         if matches!(check, AnchorCheck::Inconclusive) {
             continue;
         }
+        if let AnchorCheck::Refresh {
+            baseline, digest, ..
+        } = check
+            && matches!(*baseline, "worktree" | "symlink")
+            && let Some(expected) = digest
+            && replacement_digest(anchor, baseline).as_deref() != Some(expected.as_str())
+        {
+            // The file changed since the snapshot: keep the original row.
+            continue;
+        }
         if matches!(check, AnchorCheck::Missing)
             && !matches!(
                 read_anchor_file(&anchor.repo_root, &anchor.file_path),
@@ -1581,6 +1596,17 @@ impl Db {
     ///
     /// Returns an error when the memory has no anchors or the repo is gone.
     pub async fn reanchor_memory(&self, memory_id: Uuid) -> CoreResult<usize> {
+        Ok(self.reanchor_memory_counts(memory_id).await?.0)
+    }
+
+    /// File and symbol anchors updated by one re-anchor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the memory has no anchors or no checkout is
+    /// reachable.
+    #[allow(clippy::too_many_lines)] // one linear refresh pipeline.
+    pub async fn reanchor_memory_counts(&self, memory_id: Uuid) -> CoreResult<(usize, usize)> {
         let anchors = self.memory_anchors(memory_id).await?;
         let symbol_anchors: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM symbol_anchors WHERE memory_id = ?1")
@@ -1635,6 +1661,7 @@ impl Db {
             ));
         }
         let now = Utc::now();
+        let mut symbols_updated = 0usize;
         let mut tx = self.pool.begin().await?;
         // Take the write lock before reading anything: otherwise a concurrent
         // writer makes the later upgrade fail with a busy snapshot.
@@ -1666,6 +1693,7 @@ impl Db {
             .collect();
             let updated =
                 Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots, &digests).await?;
+            symbols_updated = updated;
             if updated == 0
                 && (inserted == 0
                     || only_suppressed(&mut tx, memory_id, &refreshed, &advanced).await?)
@@ -1681,7 +1709,7 @@ impl Db {
             ));
         }
         tx.commit().await?;
-        Ok(inserted)
+        Ok((inserted, symbols_updated))
     }
 
     /// Refreshes only repositories this refresh actually reached: an
@@ -1911,6 +1939,36 @@ impl Db {
         Ok((rows, symbol_files, statuses, memories, cache))
     }
 
+    fn remember_stale(
+        merged: &mut StaleMap,
+        memory_id: Uuid,
+        title: &str,
+        repo_root: &str,
+        file_path: &str,
+        updated_at: &str,
+        state: AnchorState,
+    ) {
+        let key = (memory_id, repo_root.to_string(), file_path.to_string());
+        merged
+            .entry(key)
+            .and_modify(|(seen, row)| {
+                row.state = row.state.worst(state);
+                if updated_at > seen.as_str() {
+                    *seen = updated_at.to_string();
+                }
+            })
+            .or_insert((
+                updated_at.to_string(),
+                StaleAnchor {
+                    memory_id,
+                    title: title.to_string(),
+                    repo_root: repo_root.to_string(),
+                    file_path: file_path.to_string(),
+                    state,
+                },
+            ));
+    }
+
     /// Memories whose anchored files changed since the commit, newest first.
     ///
     /// # Errors
@@ -1919,43 +1977,19 @@ impl Db {
     pub async fn stale_anchors(&self, limit: i64) -> CoreResult<Vec<StaleAnchor>> {
         let (rows, symbol_files, statuses, memories, mut cache) =
             self.stale_anchor_inputs().await?;
-        // One Git call per commit, only for anchors without a blob.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
-        for (_, _, root, _, commit, _, blob, baseline, _) in &rows {
-            if needs_diff(blob.as_deref(), baseline) {
-                changed
-                    .entry((root.clone(), commit.clone()))
-                    .or_insert_with(|| changed_paths(Path::new(root), commit));
-            }
-        }
         let mut hashes: HashMap<(String, String), DiskFile> = HashMap::new();
         let mut merged: StaleMap = HashMap::new();
-        let mut remember = |memory_id: Uuid,
-                            title: &str,
-                            repo_root: &str,
-                            file_path: &str,
-                            updated_at: &str,
-                            state: AnchorState| {
-            let key = (memory_id, repo_root.to_string(), file_path.to_string());
-            merged
-                .entry(key)
-                .and_modify(|(seen, row)| {
-                    row.state = row.state.worst(state);
-                    if updated_at > seen.as_str() {
-                        *seen = updated_at.to_string();
-                    }
-                })
-                .or_insert((
-                    updated_at.to_string(),
-                    StaleAnchor {
-                        memory_id,
-                        title: title.to_string(),
-                        repo_root: repo_root.to_string(),
-                        file_path: file_path.to_string(),
-                        state,
-                    },
-                ));
-        };
+        Self::merge_symbol_stale(&mut merged, &memories, statuses);
+        let mut rows = rows;
+        rows.sort_by(|left, right| {
+            right
+                .5
+                .cmp(&left.5)
+                .then_with(|| left.0.cmp(&right.0))
+                .then_with(|| left.2.cmp(&right.2))
+                .then_with(|| left.3.cmp(&right.3))
+        });
         for (memory_id, title, root, file, commit, updated_at, blob, baseline, origin) in &rows {
             if origin == "backfill"
                 && symbol_files.contains(&(*memory_id, root.clone(), file.clone()))
@@ -1964,6 +1998,11 @@ impl Db {
                 continue;
             }
             let bytes = cache.take_bytes(root, file);
+            if needs_diff(blob.as_deref(), baseline) {
+                changed
+                    .entry((root.clone(), commit.clone()))
+                    .or_insert_with(|| changed_paths(Path::new(root), commit));
+            }
             let state = file_anchor_state(
                 &Anchor {
                     memory_id: *memory_id,
@@ -1979,10 +2018,24 @@ impl Db {
                 bytes.as_deref(),
             );
             if state != AnchorState::Fresh {
-                remember(*memory_id, title, root, file, updated_at, state);
+                Self::remember_stale(
+                    &mut merged,
+                    *memory_id,
+                    title,
+                    root,
+                    file,
+                    updated_at,
+                    state,
+                );
+            }
+            if limit > 0
+                && merged.len() >= usize::try_from(limit).unwrap_or(usize::MAX)
+                && let Some(cutoff) = merged.values().map(|(seen, _)| seen).min()
+                && updated_at < cutoff
+            {
+                break;
             }
         }
-        Self::merge_symbol_stale(&mut merged, &memories, statuses);
         let mut sorted: Vec<(String, StaleAnchor)> = merged.into_values().collect();
         sorted.sort_by(|left, right| {
             right

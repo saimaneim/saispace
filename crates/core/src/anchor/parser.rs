@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-31";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-32";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -901,7 +901,86 @@ fn skip_deep_trivia(
 enum DeepItem<'t> {
     Enter(Node<'t>),
     Exit(Node<'t>),
+    End(&'static str),
     Marker(Token),
+}
+
+fn deep_debug_items<'t>(
+    node: Node<'t>,
+    source: &str,
+    end_byte: usize,
+    depth: usize,
+) -> Option<Vec<DeepItem<'t>>> {
+    let visible_end = debug_prefix_end(node)?.min(end_byte);
+    let mut items = Vec::new();
+    if node.start_byte() < visible_end {
+        items.push(DeepItem::Marker(Token::new(
+            format!("debug_prefix@{depth}"),
+            source[node.start_byte()..visible_end].to_string(),
+        )));
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.start_byte() >= visible_end {
+            items.push(DeepItem::Enter(child));
+        }
+    }
+    Some(items)
+}
+
+fn deep_token_items(node: Node<'_>) -> Vec<DeepItem<'_>> {
+    let mut cursor = node.walk();
+    let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+    let mut items = Vec::new();
+    for (index, child) in children.iter().enumerate() {
+        if children
+            .get(index + 1)
+            .is_some_and(|next| macro_joint(*child, *next))
+        {
+            items.push(DeepItem::Marker(Token::new("punct_joint", child.kind())));
+        }
+        items.push(DeepItem::Enter(*child));
+    }
+    items
+}
+
+fn deep_tuple_items(node: Node<'_>) -> Vec<DeepItem<'_>> {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .filter(|child| !matches!(child.kind(), "(" | ")"))
+        .map(DeepItem::Enter)
+        .collect()
+}
+
+fn deep_format_items<'t>(
+    node: Node<'t>,
+    source: &str,
+    end_byte: usize,
+    depth: usize,
+) -> Vec<DeepItem<'t>> {
+    let mut cursor = node.walk();
+    let children: Vec<Node<'t>> = node.named_children(&mut cursor).collect();
+    let mut literal_start = node.start_byte();
+    let mut items = Vec::new();
+    for child in children {
+        let start = child.start_byte().min(end_byte);
+        if start > literal_start {
+            items.push(DeepItem::Marker(Token::new(
+                format!("format_literal@{depth}"),
+                source[literal_start..start].to_string(),
+            )));
+        }
+        items.push(DeepItem::Enter(child));
+        literal_start = child.end_byte().max(literal_start);
+    }
+    let end = node.end_byte().min(end_byte);
+    if end > literal_start {
+        items.push(DeepItem::Marker(Token::new(
+            format!("format_literal@{depth}"),
+            source[literal_start..end].to_string(),
+        )));
+    }
+    items
 }
 
 fn collect_deep(
@@ -921,6 +1000,7 @@ fn collect_deep(
                     out.push(Token::new("node_end", current.kind()));
                 }
             }
+            DeepItem::End(kind) => out.push(Token::new("node_end", kind)),
             DeepItem::Enter(current) => {
                 if current.start_byte() >= end_byte
                     || current.kind().contains("comment")
@@ -932,10 +1012,25 @@ fn collect_deep(
                 if skip_deep_trivia(current, source, end_byte, depth, out) {
                     continue;
                 }
+                if current.kind() == "tuple"
+                    && current
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == "return_statement")
+                {
+                    out.push(Token::new("node_start", "expression_list"));
+                    stack.push(DeepItem::End("expression_list"));
+                    for item in deep_tuple_items(current).into_iter().rev() {
+                        stack.push(item);
+                    }
+                    continue;
+                }
                 if lang == Lang::Python && current.kind() == "parenthesized_expression" {
-                    // Push the unwrapped child; never re-enter this function.
+                    // Push the unwrapped expression; never re-enter this function.
                     let mut cursor = current.walk();
-                    if let Some(child) = current.named_children(&mut cursor).next() {
+                    if let Some(child) = current.named_children(&mut cursor).find(|child| {
+                        !child.kind().contains("comment")
+                            && !child.kind().starts_with("line_continuation")
+                    }) {
                         stack.push(DeepItem::Enter(child));
                     }
                     continue;
@@ -943,40 +1038,25 @@ fn collect_deep(
                 if current.kind() == "token_tree" {
                     out.push(Token::new("node_start", current.kind()));
                     stack.push(DeepItem::Exit(current));
-                    let mut cursor = current.walk();
-                    let children: Vec<Node<'_>> = current.children(&mut cursor).collect();
-                    for (index, child) in children.iter().enumerate().rev() {
-                        stack.push(DeepItem::Enter(*child));
-                        if lang == Lang::Rust
-                            && children
-                                .get(index + 1)
-                                .is_some_and(|next| macro_joint(*child, *next))
-                        {
-                            stack.push(DeepItem::Marker(Token::new("punct_joint", child.kind())));
-                        }
+                    for item in deep_token_items(current).into_iter().rev() {
+                        stack.push(item);
                     }
                     continue;
                 }
                 if current.kind() == "format_specifier" {
-                    collect_format_specifier(current, source, end_byte, depth, out, lang);
+                    for item in deep_format_items(current, source, end_byte, depth)
+                        .into_iter()
+                        .rev()
+                    {
+                        stack.push(item);
+                    }
                     continue;
                 }
                 if matches!(current.kind(), "interpolation" | "format_expression")
-                    && let Some(boundary) = debug_prefix_end(current)
+                    && let Some(items) = deep_debug_items(current, source, end_byte, depth)
                 {
-                    let visible_end = boundary.min(end_byte);
-                    if current.start_byte() < visible_end {
-                        out.push(Token::new(
-                            format!("debug_prefix@{depth}"),
-                            source[current.start_byte()..visible_end].to_string(),
-                        ));
-                    }
-                    let mut cursor = current.walk();
-                    let children: Vec<Node<'_>> = current.children(&mut cursor).collect();
-                    for child in children.into_iter().rev() {
-                        if child.start_byte() >= visible_end {
-                            stack.push(DeepItem::Enter(child));
-                        }
+                    for item in items.into_iter().rev() {
+                        stack.push(item);
                     }
                     continue;
                 }

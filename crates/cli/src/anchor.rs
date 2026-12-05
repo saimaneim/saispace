@@ -217,7 +217,18 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
         let _ = index_repo(db, root, false).await?;
         let repo = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let repo_root = saispace_core::db::memory_anchors::root_key(&repo);
-        let Some(symbol_id) = db.symbol_id(&repo_root, &file, &args.symbol).await? else {
+        let lookup_file = std::path::Path::new(&repo_root)
+            .join(&file)
+            .canonicalize()
+            .ok()
+            .and_then(|target| {
+                saispace_core::db::memory_anchors::relative_posix(
+                    std::path::Path::new(&repo_root),
+                    &target,
+                )
+            })
+            .unwrap_or_else(|| file.clone());
+        let Some(symbol_id) = db.symbol_id(&repo_root, &lookup_file, &args.symbol).await? else {
             return Err(CliError::Usage(format!(
                 "symbol '{}' not found in {}; run `sai anchor index` first",
                 args.symbol, file

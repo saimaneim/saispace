@@ -802,6 +802,10 @@ impl Db {
     ) -> CoreResult<usize> {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
+        // The file may have returned after the caller's last filesystem check.
+        if std::path::Path::new(repo_root).join(file_path).is_file() {
+            return Ok(0);
+        }
         // A newer index may have restored and re-indexed the file since this
         // run queued it for retirement; only retire the state it observed.
         let current: Option<(String, String)> = sqlx::query_as(
