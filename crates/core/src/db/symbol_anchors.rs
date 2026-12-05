@@ -1336,6 +1336,9 @@ impl Db {
     /// edited only in a comment is re-analyzed instead of called stale.
     fn checked_status(row: &AnchorDbRow, cache: &mut FileCache) -> AnchorStatus {
         let mut status = row.status();
+        if row.removed_at.is_some() {
+            status.observed_hash = "unavailable".to_string();
+        }
         if row.repo_root.is_empty() {
             // An unknown checkout is unverifiable, whatever the tombstone says.
             status.verdict = "stale".to_string();
@@ -1408,7 +1411,9 @@ impl Db {
         );
         status.verdict = verdict.as_str().to_string();
         status.reason = verdict.reason().map(|reason| reason.as_str().to_string());
-        status.observed_hash = if policy == AnchorKind::Signature {
+        status.observed_hash = if removed {
+            "unavailable".to_string()
+        } else if policy == AnchorKind::Signature {
             signature_hash
         } else {
             body_hash
@@ -1528,7 +1533,7 @@ impl Db {
 
     /// Explicit selections and worktree/symlink attachments are not legacy rows.
     fn legacy_anchor_convertible(origin: &str, baseline: &str) -> bool {
-        origin != "selected" && !matches!(baseline, "worktree" | "symlink")
+        origin == "inferred" && !matches!(baseline, "worktree" | "symlink")
     }
 
     /// Backfills legacy file anchors by matching a unique symbol name in the

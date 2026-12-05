@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-29";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-30";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -942,10 +942,9 @@ fn collect_deep(
                     for (index, child) in children.iter().enumerate().rev() {
                         stack.push(DeepItem::Enter(*child));
                         if lang == Lang::Rust
-                            && is_macro_punct(*child)
-                            && children.get(index + 1).is_some_and(|next| {
-                                next.start_byte() == child.end_byte() && is_macro_punct(*next)
-                            })
+                            && children
+                                .get(index + 1)
+                                .is_some_and(|next| macro_joint(*child, *next))
                         {
                             stack.push(DeepItem::Marker(Token::new("punct_joint", child.kind())));
                         }
@@ -1004,6 +1003,15 @@ fn collect_deep(
             }
         }
     }
+}
+
+/// Whether these two adjacent token-tree children are joint for a macro.
+fn macro_joint(current: Node<'_>, next: Node<'_>) -> bool {
+    if next.start_byte() != current.end_byte() {
+        return false;
+    }
+    (is_macro_punct(current) && is_macro_punct(next))
+        || (current.kind() == "'" && next.kind() == "identifier")
 }
 
 /// One token of Rust punctuation (`+`, `+=`) can carry joint spacing.
@@ -1196,10 +1204,9 @@ fn collect_children(
         // once instead of rescanning siblings per token.
         if lang == Lang::Rust
             && node.kind() == "token_tree"
-            && is_macro_punct(*child)
             && children
                 .get(index + 1)
-                .is_some_and(|next| next.start_byte() == child.end_byte() && is_macro_punct(*next))
+                .is_some_and(|next| macro_joint(*child, *next))
         {
             out.push(Token::new("punct_joint", child.kind()));
         }
@@ -1317,7 +1324,10 @@ fn typescript_container_header(node: Node<'_>, source: &str, lang: Lang) -> Opti
 fn collect_inner_attributes(node: Node<'_>, source: &str, header: &mut Vec<Token>) {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        if matches!(child.kind(), "{" | "}") || child.kind().contains("comment") {
+        if matches!(child.kind(), "{" | "}")
+            || child.kind().contains("comment")
+            || child.kind().contains("shebang")
+        {
             continue;
         }
         if child.kind() != "inner_attribute_item" {
@@ -1422,6 +1432,11 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
         let mut combined = header;
         combined.extend(signature_tokens);
         signature_tokens = combined;
+    }
+    if lang == Lang::Rust
+        && let Some(body) = body
+    {
+        collect_inner_attributes(body, source, &mut signature_tokens);
     }
     if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript)
         && kind == "method"
@@ -1860,6 +1875,19 @@ mod tools {
             run("#![cfg(unix)]\npub fn run() {}\n"),
             run("#![cfg(windows)]\npub fn run() {}\n")
         );
+        assert_ne!(
+            run("#!/usr/bin/env rustx\n#![cfg(unix)]\npub fn run() {}\n"),
+            run("#!/usr/bin/env rustx\n#![cfg(windows)]\npub fn run() {}\n")
+        );
+        assert_ne!(
+            run("fn run() { #![cfg(unix)] }\n"),
+            run("fn run() { #![cfg(windows)] }\n")
+        );
+        assert_eq!(
+            run("fn run() { #![cfg(unix)] let x = 1; }\n"),
+            run("fn run() { #![cfg(unix)] let x = 2; }\n"),
+            "executable statements stay out of the signature"
+        );
         assert_eq!(
             run("mod api { #[cfg(unix)] fn helper() {} pub fn run() {} }\n"),
             run("mod api { #[cfg(windows)] fn helper() {} pub fn run() {} }\n"),
@@ -2129,6 +2157,11 @@ mod tools {
             body("fn f() { probe!(+=+); }"),
             body("fn f() { probe!(+= +); }"),
             "a compound token keeps its spacing boundary"
+        );
+        assert_ne!(
+            body("fn f() { probe!('a); }"),
+            body("fn f() { probe!(' a); }"),
+            "a lifetime quote carries joint spacing"
         );
         assert_eq!(
             body("fn f() { joint!(++); }"),

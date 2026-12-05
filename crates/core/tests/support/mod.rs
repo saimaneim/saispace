@@ -39,6 +39,13 @@ impl Repo {
             "core.excludesFile",
             excludes.to_str().expect("utf8"),
         ]);
+        let attributes = dir.path().join("no-attributes");
+        std::fs::write(&attributes, "").expect("attributes");
+        run(&[
+            "config",
+            "core.attributesFile",
+            attributes.to_str().expect("utf8"),
+        ]);
         Self { dir }
     }
 

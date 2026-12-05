@@ -34,6 +34,17 @@ impl Sandbox {
             config.env_remove(var);
         }
         assert!(config.status().expect("git config").success());
+        let attributes = root.join("no-attributes");
+        fs::write(&attributes, "").expect("attributes");
+        let mut attributes_config = Command::new("git");
+        attributes_config
+            .args(["config", "core.attributesFile"])
+            .arg(&attributes)
+            .current_dir(root.join("repo"));
+        for var in saispace_core::git_history::REPO_ENV_VARS {
+            attributes_config.env_remove(var);
+        }
+        assert!(attributes_config.status().expect("git config").success());
         Self { _dir: dir, root }
     }
 

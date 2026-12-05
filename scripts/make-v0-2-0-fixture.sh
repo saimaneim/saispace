@@ -15,7 +15,7 @@ trap 'git -C "$root" worktree remove --force "$work/repo" >/dev/null 2>&1 || tru
 
 mkdir -p "$work/no-hooks"
 git -C "$root" -c core.hooksPath="$work/no-hooks" \
-  worktree add --detach "$work/repo" v0.2.0 >/dev/null
+  worktree add --detach "$work/repo" refs/tags/v0.2.0 >/dev/null
 sai=$(cd "$work/repo" && CARGO_TARGET_DIR="$work/target" \
   cargo build --message-format=json -q -p saispace-cli --bin sai |
   python3 -c 'import json, sys
@@ -67,6 +67,8 @@ sqlite3 "$SAISPACE_DB_PATH" \
   "UPDATE projects SET path='/fixture/repo' WHERE name='fixture';
    PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
 mkdir -p "$root/tests/fixtures/db"
-cp "$SAISPACE_DB_PATH" "$root/tests/fixtures/db/v0_2_0.sqlite"
+tmp="$root/tests/fixtures/db/.v0_2_0.sqlite.tmp"
+cp "$SAISPACE_DB_PATH" "$tmp"
+mv "$tmp" "$root/tests/fixtures/db/v0_2_0.sqlite"
 
 echo "wrote tests/fixtures/db/v0_2_0.sqlite"

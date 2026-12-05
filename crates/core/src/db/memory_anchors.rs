@@ -1144,7 +1144,7 @@ impl Db {
         files: &[String],
         commit: &str,
     ) -> CoreResult<()> {
-        self.set_memory_anchors_with_origin(memory_id, repo_root, files, commit, "explicit")
+        self.set_memory_anchors_with_origin(memory_id, repo_root, files, commit, "inferred")
             .await
     }
 
@@ -1881,15 +1881,31 @@ impl Db {
         let statuses = self
             .all_symbol_anchor_status_cached(&mut tx, &mut cache)
             .await?;
-        let memories: HashMap<Uuid, (String, String)> =
-            sqlx::query_as::<_, (Uuid, String, String)>(
-                "SELECT id, title, updated_at FROM memories WHERE superseded_by IS NULL",
-            )
-            .fetch_all(&mut *tx)
-            .await?
-            .into_iter()
-            .map(|(id, title, updated_at)| (id, (title, updated_at)))
+        let needed: BTreeSet<Uuid> = statuses
+            .iter()
+            .filter(|status| status.verdict != "fresh")
+            .map(|status| status.memory_id)
             .collect();
+        let memories: HashMap<Uuid, (String, String)> = if needed.is_empty() {
+            HashMap::new()
+        } else {
+            let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT id, title, updated_at FROM memories
+                 WHERE superseded_by IS NULL AND id IN (",
+            );
+            let mut separated = query.separated(", ");
+            for id in needed {
+                separated.push_bind(id);
+            }
+            separated.push_unseparated(")");
+            query
+                .build_query_as::<(Uuid, String, String)>()
+                .fetch_all(&mut *tx)
+                .await?
+                .into_iter()
+                .map(|(id, title, updated_at)| (id, (title, updated_at)))
+                .collect()
+        };
         Ok((rows, symbol_files, statuses, memories, cache))
     }
 
