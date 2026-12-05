@@ -993,18 +993,12 @@ impl Db {
     pub async fn mark_file_symbols_removed(
         &self,
         repo_root: &str,
-        root_path: &std::path::Path,
         file_path: &str,
         commit: Option<&str>,
         expected: Option<(&str, &str)>,
-        still_eligible: bool,
     ) -> CoreResult<usize> {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
-        // A file that returned is kept unless the index walk also excludes it.
-        if root_path.join(file_path).is_file() && still_eligible {
-            return Ok(0);
-        }
         // A newer index may have restored and re-indexed the file since this
         // run queued it for retirement; only retire the state it observed.
         let current: Option<(String, String)> = sqlx::query_as(

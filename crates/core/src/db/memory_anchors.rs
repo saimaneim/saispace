@@ -163,6 +163,11 @@ fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
 /// A symlink's tree entry at `commit`: its blob is the link text. Capture can
 /// verify the link without reading the checkout, which reports a directory
 /// target as a missing file.
+///
+/// A submodule is a `commit` tree entry (gitlink), not a blob: capture records
+/// no baseline for it, and live status reports the directory as orphaned.
+/// Comparing the checked-out submodule revision would need a repository walk.
+///
 fn commit_symlink_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
     let literal = format!(":(literal){file}");
     let entry = git(root, &["ls-tree", commit, "--", &literal])?;
@@ -927,7 +932,22 @@ fn parse_symbols(
 
 /// Whether a file anchor needs a checkout-wide diff.
 fn needs_diff(blob: Option<&str>, baseline: &str) -> bool {
-    blob.is_none() || !matches!(baseline, "worktree" | "symlink")
+    // A symlink needs the diff too: its link text can match while the index
+    // already holds a retarget that the next commit would apply.
+    blob.is_none() || !matches!(baseline, "worktree")
+}
+
+/// Whether the saved commit's path differs in the worktree or the index.
+fn changed_since(
+    anchor: &Anchor,
+    changed: &HashMap<(String, String), Option<BTreeSet<String>>>,
+) -> bool {
+    match changed.get(&(anchor.repo_root.clone(), anchor.head.clone())) {
+        Some(Some(paths)) => paths.contains(&anchor.file_path),
+        // A failed diff cannot prove the path unchanged.
+        Some(None) => true,
+        None => false,
+    }
 }
 
 /// Whether the saved commit knows this path at all.
@@ -1076,6 +1096,7 @@ fn file_anchor_state(
                     symlink_baseline(&anchor.repo_root, &anchor.file_path),
                     anchor.blob_sha.as_ref(),
                 ) && &current == saved
+                    && !changed_since(anchor, changed)
                 {
                     AnchorState::Fresh
                 } else {
@@ -1096,7 +1117,7 @@ fn file_anchor_state(
             legacy_symlink_blob(&anchor.repo_root, &path),
         )
     {
-        return if &link_blob == blob {
+        return if &link_blob == blob && !changed_since(anchor, changed) {
             AnchorState::Fresh
         } else {
             AnchorState::Stale
@@ -1114,13 +1135,7 @@ fn file_anchor_state(
     });
     let current = &current;
     if let Some(blob) = &anchor.blob_sha {
-        let mode_changed = anchor.baseline_kind != "worktree"
-            && match changed.get(&(anchor.repo_root.clone(), anchor.head.clone())) {
-                Some(Some(paths)) => paths.contains(&anchor.file_path),
-                // A failed diff cannot prove the mode unchanged.
-                Some(None) => true,
-                None => false,
-            };
+        let mode_changed = anchor.baseline_kind != "worktree" && changed_since(anchor, changed);
         return match current {
             FileBlob::Missing => AnchorState::Orphaned,
             FileBlob::Unreadable => {
