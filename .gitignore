@@ -2,3 +2,6 @@
 *.db*
 **/node_modules/
 /apps/desktop/src-tauri/gen/schemas
+
+# Local agent working notes
+docs/notes/
