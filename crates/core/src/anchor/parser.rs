@@ -582,6 +582,19 @@ fn go_receiver(node: Node<'_>, source: &str) -> Option<String> {
         .named_children(&mut receiver_cursor)
         .find(|child| child.kind() == "parameter_declaration");
     if let Some(ty) = parameter.and_then(|parameter| parameter.child_by_field_name("type")) {
+        // `func (t T)`, `func (t (T))` and either pointer form name one type.
+        let mut ty = ty;
+        loop {
+            ty = unwrap_parenthesized(ty);
+            if ty.kind() != "pointer_type" {
+                break;
+            }
+            let mut pointer_cursor = ty.walk();
+            let Some(inner) = ty.named_children(&mut pointer_cursor).next() else {
+                break;
+            };
+            ty = inner;
+        }
         let text = normalized_text(ty, source, Lang::Go);
         let text = text.split('[').next().unwrap_or(&text);
         return Some(
@@ -3531,6 +3544,20 @@ mod tools {
         let names: Vec<_> = grouped.iter().map(|s| s.qualified_name.as_str()).collect();
         assert!(names.contains(&"B"), "{names:?}");
         assert!(!names.contains(&"A::B"), "{names:?}");
+    }
+
+    #[test]
+    fn go_receiver_unwraps_parenthesized_and_pointer_types() {
+        for receiver in ["(t T)", "(t (T))", "(t (*T))", "(t *(T))"] {
+            let source = format!("package p\ntype T struct{{}}\nfunc {receiver} Run() {{}}\n");
+            let symbols = parse_file("a.go", &source, Lang::Go).expect("parse");
+            assert!(
+                symbols
+                    .iter()
+                    .any(|symbol| symbol.qualified_name == "T::Run"),
+                "{receiver}: {symbols:?}"
+            );
+        }
     }
 
     #[test]

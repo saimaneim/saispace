@@ -83,7 +83,11 @@ impl Db {
                 return Ok(Some(title));
             }
             // A symbol row survives its deletion until the next index: only a
-            // live orphaned verdict proves the explanation is gone.
+            // live orphaned verdict proves the explanation is gone. This
+            // evaluates every anchor of the candidate memory, including other
+            // checkouts, before filtering for this file; the reader bounds and
+            // caches each read. Keep the correctness check and profile before
+            // narrowing it with a per-file query.
             let statuses = self.symbol_anchor_status(memory_id).await?;
             if statuses.iter().any(|status| {
                 status.repo_root == root

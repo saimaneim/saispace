@@ -582,8 +582,10 @@ fn crate_mentions(text: &str, name: &str, crate_root: bool) -> Vec<std::ops::Ran
             let left = &text[..range.start];
             let left_ok = !left.chars().next_back().is_some_and(identifier_continue);
             let right = &text[range.end..];
-            // A terminal turbofish is still the same function.
-            let right_ok = !right.starts_with("::") || right.starts_with("::<");
+            // The name must end at an identifier boundary, and a turbofish is
+            // still the same function; any other `::` is a longer path.
+            let right_ok = !right.chars().next().is_some_and(identifier_continue)
+                && (!right.starts_with("::") || right.starts_with("::<"));
             left_ok && right_ok
         })
         .collect()
@@ -2043,6 +2045,11 @@ mod tests {
             backfill_match("Call crate::run()", &symbols, "src/other.rs"),
             None,
             "a crate path does not name a symbol outside the crate root"
+        );
+        assert_eq!(
+            backfill_match("Call crate::runner()", &symbols, "src/lib.rs"),
+            None,
+            "a longer identifier after the name is a different symbol"
         );
     }
 

@@ -18,30 +18,30 @@ FROM (
     SELECT repo_root FROM memory_anchors
 );
 
+-- Union the raw roots by file first: an old symbol and current metadata can
+-- sit under different spellings without either table duplicating the file
+-- on its own. Its parse cache is then discarded so the merged root reparses.
 CREATE TEMP TABLE duplicate_keys AS
-SELECT m.new_root AS root, s.file_path
-FROM symbols s
-JOIN root_map m ON m.old_root = s.repo_root
-GROUP BY m.new_root, s.file_path
-HAVING COUNT(DISTINCT s.repo_root) > 1
-UNION
-SELECT m.new_root, p.file_path
-FROM symbol_parse_meta p
-JOIN root_map m ON m.old_root = p.repo_root
-GROUP BY m.new_root, p.file_path
-HAVING COUNT(DISTINCT p.repo_root) > 1
-UNION
-SELECT m.new_root, a.file_path
-FROM memory_anchors a
-JOIN root_map m ON m.old_root = a.repo_root
-GROUP BY m.new_root, a.file_path
-HAVING COUNT(DISTINCT a.repo_root) > 1;
+SELECT m.new_root AS root, f.file_path
+FROM (
+    SELECT repo_root, file_path FROM symbols
+    UNION
+    SELECT repo_root, file_path FROM symbol_parse_meta
+    UNION
+    SELECT repo_root, file_path FROM memory_anchors
+) f
+JOIN root_map m ON m.old_root = f.repo_root
+GROUP BY m.new_root, f.file_path
+HAVING COUNT(DISTINCT f.repo_root) > 1;
 
--- Same logical symbol under two spellings. Fill missing provenance from any
--- duplicate that has it before rows collapse (a parser upgrade needs it).
+-- Same logical symbol under two spellings. Fill missing provenance from the
+-- duplicates that have it before rows collapse (a parser upgrade needs it).
+-- When complete duplicates disagree, keep the empty value: the group stays a
+-- conflict, and picking one capture would make the result order-dependent.
 UPDATE symbol_anchors AS a1
 SET file_blob = COALESCE((
-        SELECT a2.file_blob
+        SELECT CASE WHEN COUNT(DISTINCT a2.file_blob) = 1
+                    THEN MIN(a2.file_blob) END
         FROM symbol_anchors a2
         JOIN symbols s2 ON s2.id = a2.symbol_id
         JOIN root_map m2 ON m2.old_root = s2.repo_root
@@ -55,11 +55,10 @@ SET file_blob = COALESCE((
           AND s2.file_path = s1.file_path
           AND s2.qualified_name = s1.qualified_name
           AND s2.kind = s1.kind
-        ORDER BY a2.rowid
-        LIMIT 1
     ), a1.file_blob),
     parser_version = COALESCE((
-        SELECT a2.parser_version
+        SELECT CASE WHEN COUNT(DISTINCT a2.parser_version) = 1
+                    THEN MIN(a2.parser_version) END
         FROM symbol_anchors a2
         JOIN symbols s2 ON s2.id = a2.symbol_id
         JOIN root_map m2 ON m2.old_root = s2.repo_root
@@ -73,8 +72,6 @@ SET file_blob = COALESCE((
           AND s2.file_path = s1.file_path
           AND s2.qualified_name = s1.qualified_name
           AND s2.kind = s1.kind
-        ORDER BY a2.rowid
-        LIMIT 1
     ), a1.parser_version)
 WHERE a1.file_blob = '' AND a1.parser_version = '';
 
@@ -151,6 +148,10 @@ WHERE rowid NOT IN (
     GROUP BY (SELECT new_root FROM root_map WHERE old_root = repo_root), file_path
 );
 
+-- One legacy file anchor survives per memory, checkout and file. A recent
+-- explicit/selected attachment wins over inferred rows; a baseline in the
+-- discarded row cannot be reconstructed, so re-anchor that memory if the
+-- survivor reads stale.
 DELETE FROM memory_anchors
 WHERE rowid NOT IN (
     SELECT COALESCE(

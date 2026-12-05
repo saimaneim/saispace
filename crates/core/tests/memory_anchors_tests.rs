@@ -123,6 +123,36 @@ async fn a_deleted_file_is_orphaned_and_a_reanchor_clears_it() {
 }
 
 #[tokio::test]
+async fn an_oversized_commit_anchor_stays_fresh_through_git() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let oversized = usize::try_from(saispace_core::db::memory_anchors::MAX_ANCHOR_FILE_BYTES)
+        .expect("limit")
+        + 1;
+
+    std::fs::write(repo.path().join("big.rs"), vec![0_u8; oversized]).expect("write");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "big"]);
+    let id = save_with_file(repo.path(), &db, "big.rs", "Big file").await;
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Fresh), "{states:?}");
+
+    // A committed replacement is verifiable through Git without reading the
+    // whole file again; the old baseline must not outlive it.
+    std::fs::write(repo.path().join("big.rs"), vec![1_u8; oversized + 1]).expect("write");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "bigger"]);
+    let refreshed = db.reanchor_memory(id).await.expect("reanchor");
+    assert_eq!(refreshed, 1);
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Fresh), "{states:?}");
+}
+
+#[tokio::test]
 async fn paths_in_the_text_are_found_and_absolute_ones_ignored() {
     let repo = tempfile::tempdir().expect("tempdir");
     init_repo(repo.path());
