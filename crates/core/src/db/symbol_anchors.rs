@@ -116,7 +116,9 @@ enum LiveSymbols {
     NotNeeded,
     /// The file could not be parsed: unverifiable, not absent.
     Failed,
-    Ready(Vec<(String, String, String, String)>),
+    Ready {
+        lookup: HashMap<(String, String), (String, String)>,
+    },
 }
 
 /// The symbols of one file parsed from the checkout, without writing them.
@@ -228,19 +230,16 @@ impl FileCache {
                                 .ok()
                                 .and_then(|(symbols, broken)| (!broken).then_some(symbols))
                         }) {
-                            Some(symbols) => LiveSymbols::Ready(
-                                symbols
-                                    .into_iter()
-                                    .map(|symbol| {
-                                        (
-                                            symbol.qualified_name,
-                                            symbol.kind,
-                                            symbol.body_hash,
-                                            symbol.signature_hash,
-                                        )
-                                    })
-                                    .collect(),
-                            ),
+                            Some(symbols) => {
+                                let mut lookup = HashMap::new();
+                                for symbol in symbols {
+                                    lookup.insert(
+                                        (symbol.qualified_name, symbol.kind),
+                                        (symbol.body_hash, symbol.signature_hash),
+                                    );
+                                }
+                                LiveSymbols::Ready { lookup }
+                            }
                             None => LiveSymbols::Failed,
                         }
                     };
@@ -1421,8 +1420,13 @@ impl Db {
         {
             return status;
         }
-        let parsed = match &file.symbols {
-            LiveSymbols::Ready(symbols) => symbols,
+        let (body_hash, signature_hash, removed) = match &file.symbols {
+            LiveSymbols::Ready { lookup, .. } => lookup
+                .get(&(row.qualified_name.clone(), row.kind.clone()))
+                .map_or_else(
+                    || (String::new(), String::new(), true),
+                    |(body, signature)| (body.clone(), signature.clone(), false),
+                ),
             LiveSymbols::Failed | LiveSymbols::NotNeeded => {
                 // Unverifiable is not proof that the symbol is gone.
                 status.verdict = "stale".to_string();
@@ -1431,14 +1435,6 @@ impl Db {
                 return status;
             }
         };
-        let live = parsed
-            .iter()
-            .rev()
-            .find(|(qualified, kind, _, _)| qualified == &row.qualified_name && kind == &row.kind);
-        let (body_hash, signature_hash, removed) = live.map_or_else(
-            || (String::new(), String::new(), true),
-            |(_, _, body, signature)| (body.clone(), signature.clone(), false),
-        );
         let verdict = evaluate_staleness(
             &AnchorSnapshot {
                 kind: policy,

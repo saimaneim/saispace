@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-34";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-35";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -260,22 +260,30 @@ fn is_utf8_name(name: &str) -> bool {
 
 fn encoding_in_line(line: &str) -> Option<String> {
     let rest = line.trim_start().strip_prefix('#')?;
-    let mut best: Option<(usize, String)> = None;
-    for marker in ["coding:", "coding=", "fileencoding="] {
-        if let Some(position) = rest.find(marker) {
-            let name: String = rest[position + marker.len()..]
-                .trim_start_matches([' ', '\t'])
-                .trim_end_matches("-*-")
-                .trim_end_matches([' ', '\t'])
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                .collect();
-            if !name.is_empty() && best.as_ref().is_none_or(|(seen, _)| position < *seen) {
-                best = Some((position, name));
-            }
+    let mut start = 0usize;
+    while start < rest.len() {
+        let next = ["coding:", "coding=", "fileencoding="]
+            .iter()
+            .filter_map(|marker| {
+                rest[start..]
+                    .find(marker)
+                    .map(|position| (start + position, *marker))
+            })
+            .min_by_key(|(position, _)| *position)?;
+        let (position, marker) = next;
+        let name: String = rest[position + marker.len()..]
+            .trim_start_matches([' ', '\t'])
+            .trim_end_matches("-*-")
+            .trim_end_matches([' ', '\t'])
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect();
+        if !name.is_empty() {
+            return Some(name);
         }
+        start = position + marker.len();
     }
-    best.map(|(_, name)| name)
+    None
 }
 
 /// Python honors the cookie on line one, or on line two when line one is
@@ -423,17 +431,11 @@ fn name_of(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
         // `[ "run" ]` and `["run"]` name the same method, and `"run"` and
         // `'run'` name the same property.
         match name.kind() {
-            "computed_property_name" => computed_name(name, source, lang),
+            "computed_property_name" => format!("computed:{}", computed_name(name, source, lang)),
             "string" => {
                 let raw = text(name, source);
                 let inner = raw.get(1..raw.len().saturating_sub(1)).unwrap_or(raw);
-                if inner.starts_with('#') || inner.starts_with('"') || inner.starts_with('\'') {
-                    // A public key and a literal containing quotes must not
-                    // collapse into the same qualified name.
-                    format!("key:{inner}")
-                } else {
-                    inner.to_string()
-                }
+                format!("key:{inner}")
             }
             _ => {
                 let raw = text(name, source);
@@ -2111,6 +2113,10 @@ mod tools {
             name("class A { [\"run\"]() {} }\n"),
             name("class A { [ \"run\" ]() {} }\n")
         );
+        assert_ne!(
+            name("class A { ['run']() { return 1; } }\n"),
+            name("class A { \"[ ' run ' ]\"() { return 1; } }\n")
+        );
     }
 
     #[test]
@@ -2211,6 +2217,15 @@ mod tools {
         assert_eq!(
             body("class A {\n  x = 1\n  y = 2\n}\n", Lang::JavaScript),
             body("class A {\n  x = 1;\n  y = 2\n}\n", Lang::JavaScript)
+        );
+    }
+
+    #[test]
+    fn a_python_marker_can_be_repeated_after_an_empty_one() {
+        let bytes = b"# coding: ! coding: latin-1\nx = '\xe9'\n";
+        assert_eq!(
+            decode_source("a.py", bytes),
+            Some("# coding: ! coding: latin-1\nx = '\u{e9}'\n".to_string())
         );
     }
 
