@@ -140,7 +140,10 @@ type FileCacheMap = HashMap<(String, String), (IndexedKey, FileSnapshot)>;
 pub(crate) struct FileCache {
     map: FileCacheMap,
     keep_bytes: BTreeSet<(String, String)>,
+    retained_bytes: usize,
 }
+
+const MAX_RETAINED_BYTES: usize = 16 * 1024 * 1024;
 
 impl FileCache {
     /// Keep bytes only for files that also have a file anchor.
@@ -148,6 +151,7 @@ impl FileCache {
         Self {
             map: FileCacheMap::new(),
             keep_bytes: files,
+            retained_bytes: 0,
         }
     }
 
@@ -155,16 +159,16 @@ impl FileCache {
     pub(crate) fn take_bytes(&mut self, root: &str, file: &str) -> Option<Vec<u8>> {
         let key = (root.to_string(), file.to_string());
         if !self.map.contains_key(&key) {
-            // File-only anchors need bytes, not a parse.
-            return match read_anchor_file(root, file) {
-                AnchorFile::Bytes(bytes) => Some(bytes),
-                AnchorFile::Missing | AnchorFile::Unreadable => None,
-            };
+            return None;
         }
-        match &mut self.map.get_mut(&key)?.1 {
+        let bytes = match &mut self.map.get_mut(&key)?.1 {
             FileSnapshot::Loaded(loaded) => loaded.bytes.take(),
             FileSnapshot::Missing | FileSnapshot::Unreadable => None,
+        };
+        if let Some(bytes) = &bytes {
+            self.retained_bytes = self.retained_bytes.saturating_sub(bytes.len());
         }
+        bytes
     }
 
     fn snapshot(
@@ -180,59 +184,68 @@ impl FileCache {
             .map
             .get(&key)
             .is_some_and(|(cached, _)| cached != &indexed)
+            && let Some((_, FileSnapshot::Loaded(loaded))) = self.map.remove(&key)
+            && let Some(bytes) = loaded.bytes
         {
-            self.map.remove(&key);
+            self.retained_bytes = self.retained_bytes.saturating_sub(bytes.len());
         }
+        let fresh = !self.map.contains_key(&key);
+        let budget_left = MAX_RETAINED_BYTES.saturating_sub(self.retained_bytes);
         let keep = self
             .keep_bytes
             .contains(&(root.to_string(), file.to_string()));
-        &self
-            .map
-            .entry(key)
-            .or_insert_with(|| {
-                let snapshot = match read_anchor_file(root, file) {
-                    AnchorFile::Missing => FileSnapshot::Missing,
-                    AnchorFile::Unreadable => FileSnapshot::Unreadable,
-                    AnchorFile::Bytes(bytes) => {
-                        let hash = blake3::hash(&bytes).to_hex().to_string();
-                        // A clean file needs no parse: the index verdict stands.
-                        let symbols = if indexed.as_ref().is_some_and(|(blob, version)| {
-                            blob == &hash && version == crate::anchor::PARSER_VERSION
+        let mut kept_len = 0usize;
+        let entry = self.map.entry(key).or_insert_with(|| {
+            let snapshot = match read_anchor_file(root, file) {
+                AnchorFile::Missing => FileSnapshot::Missing,
+                AnchorFile::Unreadable => FileSnapshot::Unreadable,
+                AnchorFile::Bytes(bytes) => {
+                    let hash = blake3::hash(&bytes).to_hex().to_string();
+                    // A clean file needs no parse: the index verdict stands.
+                    let symbols = if indexed.as_ref().is_some_and(|(blob, version)| {
+                        blob == &hash && version == crate::anchor::PARSER_VERSION
+                    }) {
+                        LiveSymbols::NotNeeded
+                    } else {
+                        match Lang::from_path(Path::new(file)).and_then(|lang| {
+                            let source = crate::anchor::decode_source(file, &bytes)?;
+                            crate::anchor::parse_file_checked(file, &source, lang)
+                                .ok()
+                                .and_then(|(symbols, broken)| (!broken).then_some(symbols))
                         }) {
-                            LiveSymbols::NotNeeded
-                        } else {
-                            match Lang::from_path(Path::new(file)).and_then(|lang| {
-                                let source = crate::anchor::decode_source(file, &bytes)?;
-                                crate::anchor::parse_file_checked(file, &source, lang)
-                                    .ok()
-                                    .and_then(|(symbols, broken)| (!broken).then_some(symbols))
-                            }) {
-                                Some(symbols) => LiveSymbols::Ready(
-                                    symbols
-                                        .into_iter()
-                                        .map(|symbol| {
-                                            (
-                                                symbol.qualified_name,
-                                                symbol.kind,
-                                                symbol.body_hash,
-                                                symbol.signature_hash,
-                                            )
-                                        })
-                                        .collect(),
-                                ),
-                                None => LiveSymbols::Failed,
-                            }
-                        };
-                        FileSnapshot::Loaded(LiveFile {
-                            hash,
-                            symbols,
-                            bytes: keep.then(|| bytes.clone()),
-                        })
+                            Some(symbols) => LiveSymbols::Ready(
+                                symbols
+                                    .into_iter()
+                                    .map(|symbol| {
+                                        (
+                                            symbol.qualified_name,
+                                            symbol.kind,
+                                            symbol.body_hash,
+                                            symbol.signature_hash,
+                                        )
+                                    })
+                                    .collect(),
+                            ),
+                            None => LiveSymbols::Failed,
+                        }
+                    };
+                    let keep = keep && bytes.len() <= budget_left;
+                    if keep {
+                        kept_len = bytes.len();
                     }
-                };
-                (indexed, snapshot)
-            })
-            .1
+                    FileSnapshot::Loaded(LiveFile {
+                        hash,
+                        symbols,
+                        bytes: keep.then(|| bytes.clone()),
+                    })
+                }
+            };
+            (indexed, snapshot)
+        });
+        if fresh {
+            self.retained_bytes += kept_len;
+        }
+        &entry.1
     }
 
     /// Drops a memoized read so a retry sees what changed since the first try.

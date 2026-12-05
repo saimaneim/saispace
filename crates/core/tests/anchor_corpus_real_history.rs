@@ -80,10 +80,10 @@ async fn anchor_corpus_real_history() {
         .take(20)
         .map(str::to_string)
         .collect();
-    if changed.is_empty() {
-        println!("real-history corpus: no supported files changed in HEAD");
-        return;
-    }
+    assert!(
+        !changed.is_empty(),
+        "real-history corpus: no supported files changed in HEAD"
+    );
 
     git(&repo, &["checkout", "--quiet", "HEAD~1"]);
     let db = Db::connect_in_memory().await.expect("db");
@@ -94,10 +94,9 @@ async fn anchor_corpus_real_history() {
     let mut old: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
     let mut eligible = Vec::new();
     for file in &changed {
-        let Some(bytes) = saispace_core::db::memory_anchors::read_anchor_bytes(
-            repo.to_str().expect("utf8"),
-            file,
-        ) else {
+        let saispace_core::db::memory_anchors::AnchorFile::Bytes(bytes) =
+            saispace_core::db::memory_anchors::read_anchor_file(repo.to_str().expect("utf8"), file)
+        else {
             continue;
         };
         let Some(source) = saispace_core::anchor::decode_source(file, &bytes) else {
@@ -117,10 +116,10 @@ async fn anchor_corpus_real_history() {
         }
     }
     let changed = eligible;
-    if changed.is_empty() {
-        println!("real-history corpus: no anchorable files changed in HEAD");
-        return;
-    }
+    assert!(
+        !changed.is_empty(),
+        "real-history corpus: no anchorable files changed in HEAD"
+    );
 
     let mut anchored = Vec::new();
     for ((file, qualified, _), symbol) in &old {
@@ -161,12 +160,17 @@ async fn anchor_corpus_real_history() {
     let mut new: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
     let mut broken = std::collections::HashSet::new();
     for file in &changed {
-        let Some(bytes) = saispace_core::db::memory_anchors::read_anchor_bytes(
+        let bytes = match saispace_core::db::memory_anchors::read_anchor_file(
             repo.to_str().expect("utf8"),
             file,
-        ) else {
-            broken.insert(file.clone());
-            continue;
+        ) {
+            saispace_core::db::memory_anchors::AnchorFile::Bytes(bytes) => bytes,
+            // A confirmed deletion is expected to be orphaned, not stale.
+            saispace_core::db::memory_anchors::AnchorFile::Missing => continue,
+            saispace_core::db::memory_anchors::AnchorFile::Unreadable => {
+                broken.insert(file.clone());
+                continue;
+            }
         };
         let Some(source) = saispace_core::anchor::decode_source(file, &bytes) else {
             broken.insert(file.clone());

@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-30";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-31";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -160,10 +160,12 @@ pub fn decode_source_with_offsets(
                 .map(|text| (text.to_string(), None))
         }
     } else {
-        Some(match std::str::from_utf8(bytes) {
-            Ok(text) => (text.to_string(), None),
-            Err(_) => bytes_decoded(bytes),
-        })
+        // Rust, Go and TS/JS sources are UTF-8; never guess an encoding.
+        Some(
+            std::str::from_utf8(bytes)
+                .ok()
+                .map(|text| (text.to_string(), None)),
+        )?
     }?;
     let (text, map) = decoded;
     let map = if offset == 0 {
@@ -931,7 +933,11 @@ fn collect_deep(
                     continue;
                 }
                 if lang == Lang::Python && current.kind() == "parenthesized_expression" {
-                    collect_parenthesized(current, source, end_byte, depth, out, lang);
+                    // Push the unwrapped child; never re-enter this function.
+                    let mut cursor = current.walk();
+                    if let Some(child) = current.named_children(&mut cursor).next() {
+                        stack.push(DeepItem::Enter(child));
+                    }
                     continue;
                 }
                 if current.kind() == "token_tree" {
@@ -1363,9 +1369,7 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
                 );
             }
             collect_tokens(parent, source, end, 0, &mut header, Lang::Rust);
-            if parent.kind() == "mod_item"
-                && let Some(body) = body
-            {
+            if let Some(body) = body {
                 collect_inner_attributes(body, source, &mut header);
             }
         }
@@ -1883,6 +1887,10 @@ mod tools {
             run("fn run() { #![cfg(unix)] }\n"),
             run("fn run() { #![cfg(windows)] }\n")
         );
+        assert_ne!(
+            run("impl S { #![cfg(unix)] fn run(&self) {} }\n"),
+            run("impl S { #![cfg(windows)] fn run(&self) {} }\n")
+        );
         assert_eq!(
             run("fn run() { #![cfg(unix)] let x = 1; }\n"),
             run("fn run() { #![cfg(unix)] let x = 2; }\n"),
@@ -2104,18 +2112,9 @@ mod tools {
     }
 
     #[test]
-    fn a_latin1_symbol_keeps_original_byte_offsets() {
+    fn invalid_utf8_rust_has_no_offsets() {
         let bytes = b"// caf\xe9\npub fn f() {}\n";
-        let (source, map) = decode_source_with_offsets("a.rs", bytes).unwrap();
-        let symbols = ParserCache::default()
-            .parse_checked_mapped("a.rs", &source, Lang::Rust, map.as_deref())
-            .unwrap()
-            .0;
-        let symbol = symbols
-            .iter()
-            .find(|symbol| symbol.qualified_name == "f")
-            .expect("function");
-        assert_eq!(symbol.start_byte, 8, "the expanded byte is counted once");
+        assert!(decode_source_with_offsets("a.rs", bytes).is_none());
     }
 
     #[test]
@@ -2241,6 +2240,12 @@ mod tools {
                 .clone()
         };
         assert_eq!(grouped("x"), grouped("(x)"));
+    }
+
+    #[test]
+    fn invalid_utf8_is_rejected_outside_python() {
+        assert_eq!(decode_source("a.rs", b"fn f() { let s = \"\xe9\"; }"), None);
+        assert!(decode_source("a.py", b"# coding: latin-1\nx = '\xe9'\n").is_some());
     }
 
     #[test]

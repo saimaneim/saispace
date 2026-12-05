@@ -305,7 +305,7 @@ enum DiskFile {
 /// Reads an anchored file without leaving the checkout: the canonical path
 /// must stay under the canonical root, the entry must be a small regular file,
 /// and every caller that needs the bytes uses this same read.
-pub(crate) enum AnchorFile {
+pub enum AnchorFile {
     Missing,
     Unreadable,
     Bytes(Vec<u8>),
@@ -320,7 +320,8 @@ impl AnchorFile {
     }
 }
 
-pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
+#[must_use]
+pub fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
     let joined = Path::new(root).join(file);
     let Ok(canonical_root) = Path::new(root).canonicalize() else {
         // A missing or unmounted checkout is unverifiable, not a deleted file.
@@ -1886,26 +1887,27 @@ impl Db {
             .filter(|status| status.verdict != "fresh")
             .map(|status| status.memory_id)
             .collect();
-        let memories: HashMap<Uuid, (String, String)> = if needed.is_empty() {
-            HashMap::new()
-        } else {
+        let mut memories: HashMap<Uuid, (String, String)> = HashMap::new();
+        let ids: Vec<Uuid> = needed.into_iter().collect();
+        for chunk in ids.chunks(500) {
             let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
                 "SELECT id, title, updated_at FROM memories
                  WHERE superseded_by IS NULL AND id IN (",
             );
             let mut separated = query.separated(", ");
-            for id in needed {
-                separated.push_bind(id);
+            for id in chunk {
+                separated.push_bind(*id);
             }
             separated.push_unseparated(")");
-            query
-                .build_query_as::<(Uuid, String, String)>()
-                .fetch_all(&mut *tx)
-                .await?
-                .into_iter()
-                .map(|(id, title, updated_at)| (id, (title, updated_at)))
-                .collect()
-        };
+            memories.extend(
+                query
+                    .build_query_as::<(Uuid, String, String)>()
+                    .fetch_all(&mut *tx)
+                    .await?
+                    .into_iter()
+                    .map(|(id, title, updated_at)| (id, (title, updated_at))),
+            );
+        }
         Ok((rows, symbol_files, statuses, memories, cache))
     }
 
