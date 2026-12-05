@@ -105,6 +105,8 @@ A complete flow on a throwaway repo. IDs and hashes vary; the verdicts do not.
 
 ```sh
 set -e
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 cd "$(mktemp -d)"
 git init
 printf 'fn add(a: i32, b: i32) -> i32 { a + b }\n' > lib.rs

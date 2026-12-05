@@ -390,3 +390,29 @@ async fn backfill_rejects_a_mode_changed_file() {
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
     assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
 }
+
+#[tokio::test]
+async fn backfill_skips_migrated_explicit_rows() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn run() {}\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "runner", "run starts the job.").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    // v0.2.0 rows were migrated with origin 'explicit'.
+    sqlx::query("UPDATE memory_anchors SET origin = 'explicit' WHERE memory_id = ?1")
+        .bind(id)
+        .execute(db.pool())
+        .await
+        .expect("migrate origin");
+    let origin: String =
+        sqlx::query_scalar("SELECT origin FROM memory_anchors WHERE memory_id = ?1")
+            .bind(id)
+            .fetch_one(db.pool())
+            .await
+            .expect("origin");
+    assert_eq!(origin, "explicit");
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}
