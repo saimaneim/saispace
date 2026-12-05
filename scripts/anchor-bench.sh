@@ -37,9 +37,6 @@ GIT_COMMITTER_NAME=bench GIT_COMMITTER_EMAIL=bench@example.com \
   mid10=$(SAISPACE_DB_PATH="$db" "$sai" memory save --title "bench body" --content "target_10" | head -1 | awk '{print $1}')
   SAISPACE_DB_PATH="$db" "$sai" anchor add "$mid10" --symbol target_10 --file src/f10.rs >/dev/null
 )
-SAISPACE_DB_PATH="$db" "$sai" anchor refresh > "$work/check.txt"
-grep -q "fresh" "$work/check.txt"
-grep -q "stale" "$work/check.txt"
 sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
 cp "$db" "$work/base.db"
 cd "$repo"
@@ -58,6 +55,12 @@ for i in $(seq 0 19); do
   GIT_COMMITTER_NAME=bench GIT_COMMITTER_EMAIL=bench@example.com \
     git -C "$repo" commit -qm "$msg"
 done
+
+cp "$work/base.db" "$work/check.db"
+rm -f "$work/check.db-wal" "$work/check.db-shm"
+SAISPACE_DB_PATH="$work/check.db" "$sai" anchor refresh > "$work/check.txt"
+grep -q "fresh" "$work/check.txt"
+grep -q "stale" "$work/check.txt"
 
 for run in $(seq 1 "$runs"); do
   cp "$work/base.db" "$work/run.db"

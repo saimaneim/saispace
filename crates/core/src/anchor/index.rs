@@ -222,7 +222,10 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
                 continue;
             }
             Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
-                // Grew past the index limit after the walk.
+                if root.join(&relative).is_dir() {
+                    // Became a directory after the walk: retire its symbols.
+                    to_retire.push(relative.clone());
+                }
                 report.skipped += 1;
                 continue;
             }
@@ -286,12 +289,16 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     report.parsed = stored;
     report.removed += removed;
     report.symbols = symbols;
-    let walked: BTreeSet<PathBuf> = WalkBuilder::new(root)
-        .build()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-        .map(|entry| entry.path().to_path_buf())
-        .collect();
+    let walked: BTreeSet<PathBuf> = if to_retire.is_empty() {
+        BTreeSet::new()
+    } else {
+        WalkBuilder::new(root)
+            .build()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+            .map(|entry| entry.path().to_path_buf())
+            .collect()
+    };
     for path in to_retire {
         let target = root.join(&path);
         match std::fs::metadata(&target) {
@@ -304,9 +311,15 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
                 ) => {}
             Err(_) => continue,
             Ok(metadata) if metadata.is_file() => {
-                // A file restored after the walk stays live, but an ignored
-                // one still retires: walk again with the same rules.
-                if Lang::from_path(Path::new(&path)).is_some() && walked.contains(&target) {
+                // A file restored after the batch walk stays live; an ignored
+                // one still retires under the same eligibility rules.
+                if Lang::from_path(Path::new(&path)).is_some()
+                    && (walked.contains(&target)
+                        || WalkBuilder::new(root)
+                            .build()
+                            .filter_map(Result::ok)
+                            .any(|entry| entry.path() == target))
+                {
                     continue;
                 }
             }
