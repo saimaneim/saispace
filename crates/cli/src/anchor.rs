@@ -266,16 +266,26 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
                 Some(id) => Some(id),
                 None => db.symbol_id_any(&repo_root, &old_file, old_symbol).await?,
             };
-            // The new anchor resolves a symlink alias to its target; the old
-            // row may only exist under that canonical path.
-            if old_id.is_none() && lookup_file != old_file {
+            // A symlink alias stores its target path; retry only the old
+            // file's canonical path, never the new anchor's file, or an
+            // unrelated binding there would be replaced.
+            let old_lookup = native_repo
+                .as_deref()
+                .and_then(|repo| repo.join(&old_file).canonicalize().ok())
+                .and_then(|target| {
+                    native_repo.as_deref().and_then(|repo| {
+                        saispace_core::db::memory_anchors::relative_posix(repo, &target)
+                    })
+                })
+                .unwrap_or_else(|| old_file.clone());
+            if old_id.is_none() && old_lookup != old_file {
                 old_id = match db
-                    .symbol_id_anywhere(memory_id, &repo_root, &lookup_file, old_symbol)
+                    .symbol_id_anywhere(memory_id, &repo_root, &old_lookup, old_symbol)
                     .await?
                 {
                     Some(id) => Some(id),
                     None => {
-                        db.symbol_id_any(&repo_root, &lookup_file, old_symbol)
+                        db.symbol_id_any(&repo_root, &old_lookup, old_symbol)
                             .await?
                     }
                 };

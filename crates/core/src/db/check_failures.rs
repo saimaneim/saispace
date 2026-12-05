@@ -84,6 +84,16 @@ impl Db {
         .await?;
         let mut backfill = None;
         for (title, memory_id, file_match, backfill_match) in rows {
+            // The candidate query and the status read are separate: a memory
+            // superseded in between must not explain the finding.
+            let active: Option<bool> =
+                sqlx::query_scalar("SELECT superseded_by IS NULL FROM memories WHERE id = ?1")
+                    .bind(memory_id)
+                    .fetch_optional(self.pool())
+                    .await?;
+            if active != Some(true) {
+                continue;
+            }
             if file_match != 0 {
                 return Ok(Some(title));
             }

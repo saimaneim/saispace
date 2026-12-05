@@ -392,10 +392,14 @@ async fn call_references_separated_by_slashes_keep_the_file_anchor() {
 
     let db = db().await;
     index(&db, &repo, true).await;
-    let id = memory(&db, "io", "Call read()/write() or reset().").await;
-    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    for (index, text) in ["Call read()/reset().", "Call write()/reset()."]
+        .into_iter()
+        .enumerate()
+    {
+        let id = memory(&db, &format!("io {index}"), text).await;
+        legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    }
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
-    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
 }
 
 #[cfg(unix)]
@@ -556,4 +560,24 @@ async fn backfill_keeps_the_file_for_a_field_after_a_turbofish() {
         "a longer path after the generic arguments is another declaration"
     );
     assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}
+
+#[tokio::test]
+async fn backfill_does_not_match_a_rust_raw_spelling_on_python() {
+    let repo = Repo::new();
+    repo.write(
+        "client.py",
+        "class Client:\n    def run(self):\n        pass\n\ndef reset():\n    pass\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "client", "Call Client::r#run() before reset()").await;
+    legacy_anchor(&db, id, &repo, "client.py").await;
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "a Rust raw spelling cannot select a Python method"
+    );
 }

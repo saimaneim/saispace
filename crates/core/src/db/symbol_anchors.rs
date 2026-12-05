@@ -457,7 +457,7 @@ fn backfill_match(
     let crate_root = matches!(file_path, "src/lib.rs" | "src/main.rs");
     // A `crate::` or `self::` path can only be resolved inside Rust; a memory
     // naming one cannot select a Python or JS symbol, so keep its file anchor.
-    if (text.contains("crate::") || text.contains("self::"))
+    if (text.contains("crate::") || text.contains("self::") || text.contains("r#"))
         && !symbols.iter().any(|(_, _, _, lang)| lang == "rust")
     {
         return None;
@@ -465,7 +465,12 @@ fn backfill_match(
     let mut rest = text.to_string();
     for (_, qualified, _, lang) in symbols {
         for name in backfill_aliases(qualified) {
-            for spelling in name_spellings(&name) {
+            let spellings = if lang.as_str() == "rust" {
+                name_spellings(&name)
+            } else {
+                vec![name.clone()]
+            };
+            for spelling in spellings {
                 for range in qualified_mentions(text, &spelling) {
                     let blank = " ".repeat(range.len());
                     rest.replace_range(range, &blank);
@@ -502,7 +507,12 @@ fn backfill_match(
             let aliases = backfill_aliases(qualified);
             let is_rust = lang.as_str() == "rust";
             aliases.iter().any(|name| {
-                name_spellings(name).into_iter().any(|spelling| {
+                let spellings = if is_rust {
+                    name_spellings(name)
+                } else {
+                    vec![name.clone()]
+                };
+                spellings.into_iter().any(|spelling| {
                     !qualified_mentions(text, &spelling).is_empty()
                         || (is_rust
                             && (!crate_mentions(text, &spelling, crate_root).is_empty()

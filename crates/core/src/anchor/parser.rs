@@ -559,8 +559,12 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
             (
                 Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
                 "class_definition" | "class_declaration" | "abstract_class_declaration" | "class",
-            )
-            | (Lang::Python | Lang::Rust, "function_definition" | "function_item") => {
+            ) => {
+                // The owning class decides the method name even when it is
+                // anonymous: never borrow an outer class's key.
+                return name_of(parent, source, lang);
+            }
+            (Lang::Python | Lang::Rust, "function_definition" | "function_item") => {
                 name_of(parent, source, lang)
             }
             // A Go `type_spec` is named by itself: siblings in a grouped
@@ -3642,6 +3646,22 @@ mod tools {
             runs.len(),
             1,
             "only the class member is A::run: {symbols:?}"
+        );
+    }
+
+    #[test]
+    fn anonymous_class_methods_do_not_borrow_the_outer_class_name() {
+        let symbols = parse_file(
+            "a.js",
+            "class A { make() { return class { run() {} }; } }\n",
+            Lang::JavaScript,
+        )
+        .unwrap();
+        assert!(
+            !symbols
+                .iter()
+                .any(|symbol| symbol.qualified_name == "A::run"),
+            "{symbols:?}"
         );
     }
 
