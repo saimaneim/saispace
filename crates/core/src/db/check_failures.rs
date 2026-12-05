@@ -70,29 +70,7 @@ impl Db {
         .bind(crate::db::memory_anchors::root_key(repo_root))
         .fetch_optional(self.pool())
         .await?;
-        if let Some((title,)) = title {
-            return Ok(Some(title));
-        }
-        // v0.2.0 stored the checkout argument as-is, often relative; re-key it
-        // when that relative path still resolves to this checkout.
-        let candidates: Vec<(String, String)> = sqlx::query_as(
-            "SELECT m.title, a.repo_root FROM memories m
-             JOIN memory_anchors a ON a.memory_id = m.id
-             WHERE a.file_path = ?1 AND m.superseded_by IS NULL
-             ORDER BY m.updated_at DESC LIMIT 20",
-        )
-        .bind(file_path)
-        .fetch_all(self.pool())
-        .await?;
-        let canonical_root = repo_root.canonicalize().ok();
-        for (title, stored) in candidates {
-            if !stored.starts_with('/')
-                && std::path::Path::new(&stored).canonicalize().ok() == canonical_root
-            {
-                return Ok(Some(title));
-            }
-        }
-        Ok(None)
+        Ok(title.map(|(title,)| title))
     }
 
     /// The rules that fail most often, newest first.

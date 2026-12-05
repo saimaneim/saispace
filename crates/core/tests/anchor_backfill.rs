@@ -367,14 +367,12 @@ async fn backfill_rejects_a_mode_changed_file() {
     permissions.set_mode(0o755);
     std::fs::set_permissions(repo.path().join("src/lib.rs"), permissions).expect("chmod");
     let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(repo.path())
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .output()
-            .expect("git");
+        let mut command = std::process::Command::new("git");
+        command.args(args).current_dir(repo.path());
+        for var in saispace_core::git_history::REPO_ENV_VARS {
+            command.env_remove(var);
+        }
+        let output = command.output().expect("git");
         assert!(output.status.success(), "git {args:?}");
         String::from_utf8_lossy(&output.stdout).to_string()
     };

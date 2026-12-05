@@ -210,7 +210,12 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         }
         let bytes = match read_inside(root, &path) {
             Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
                 // Disappeared after the walk: retire its indexed symbols.
                 to_retire.push(relative.clone());
                 report.skipped += 1;
