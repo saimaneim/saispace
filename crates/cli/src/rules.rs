@@ -184,8 +184,13 @@ fn explain_findings(findings: &[Finding], root: &Path) {
         let absolute = absolute(root, Path::new(&finding.path));
         let repo = saispace_core::db::memory_anchors::repo_root(&absolute)
             .unwrap_or_else(|| root.to_path_buf());
-        if let Ok(Some(title)) = runtime.block_on(db.memory_for_file(&repo, &finding.path)) {
-            let _ = root;
+        // A nested checkout stores paths relative to itself, not to `root`.
+        let relative = absolute
+            .strip_prefix(&repo)
+            .ok()
+            .and_then(Path::to_str)
+            .unwrap_or(&finding.path);
+        if let Ok(Some(title)) = runtime.block_on(db.memory_for_file(&repo, relative)) {
             crate::out!(
                 "    why: {} {}",
                 title,

@@ -10,5 +10,5 @@ files = [
 [check]
 kind = "forbid"
 multiline = true
-unless_line = '^\s*(//|/\*|\*/|\*\s)'
+unless_line = '^\s*(//.*|/\*.*\*/\s*|/\*([^*]|\*[^/])*|\*([^/]([^*]|\*[^/])*)?|\*/\s*)$'
 pattern = '\b(?:std\s*::\s*)?fs\s*::\s*read(_to_string)?\b|\buse\s+(std::)?fs::\{?[^;\n]*\bread(_to_string)?\b'

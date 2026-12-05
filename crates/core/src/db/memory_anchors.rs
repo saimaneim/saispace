@@ -110,17 +110,33 @@ fn git_bytes(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
 /// which counts as stale rather than fresh.
 pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String>> {
     let root = root.to_str().and_then(native_root)?;
-    let diff = git(
+    let diff = git_bytes(
         &root,
         &["diff", "--name-only", "--no-renames", "-z", commit, "--"],
     )?;
+    // Split raw bytes first: lossy decoding would fold an undecodable name
+    // into the `\u{FFFD}` name of a different, unchanged file.
     // Compare against the commit the anchor saved, never HEAD: restoring the
     // old content must read as unchanged even when HEAD moved on.
     Some(
-        diff.split('\0')
+        diff.split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
-            .map(str::to_string)
+            .map(path_key)
             .collect(),
+    )
+}
+
+/// The identity of a repository-relative path, matching [`root_key`].
+fn path_key(bytes: &[u8]) -> String {
+    std::str::from_utf8(bytes).map_or_else(
+        |_| {
+            let mut key = String::from("non-utf8:");
+            for byte in bytes {
+                let _ = write!(key, "{byte:02x}");
+            }
+            key
+        },
+        str::to_string,
     )
 }
 
@@ -1386,8 +1402,7 @@ impl Db {
                         .and_then(|bytes| git_blob_hash(repo_root, bytes));
                     let clean = raw.as_deref() == Some(blob.as_str())
                         || current.as_deref().is_some_and(|bytes| {
-                            git_blob_hash(repo_root, &crate::db::symbol_anchors::crlf_to_lf(bytes))
-                                .as_deref()
+                            filtered_blob_hash(repo_root, file, bytes).as_deref()
                                 == Some(blob.as_str())
                         });
                     if clean {

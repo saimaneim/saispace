@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-40";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-41";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -82,7 +82,7 @@ impl Lang {
             }
             Self::Python => "[(function_definition) (class_definition)] @symbol",
             Self::TypeScript | Self::Tsx => {
-                "[(function_declaration) (generator_function_declaration) (method_definition) (abstract_method_signature) (class_declaration) (abstract_class_declaration) (variable_declarator name: (identifier) value: (arrow_function))] @symbol"
+                "[(function_declaration) (generator_function_declaration) (function_signature) (method_definition) (abstract_method_signature) (class_declaration) (abstract_class_declaration) (variable_declarator name: (identifier) value: (arrow_function))] @symbol"
             }
             Self::JavaScript => {
                 "[(function_declaration) (generator_function_declaration) (method_definition) (class_declaration) (variable_declarator name: (identifier) value: (arrow_function))] @symbol"
@@ -604,9 +604,8 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
             Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go,
             "function_declaration" | "variable_declarator",
         )
-        | (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "generator_function_declaration") => {
-            Some("function")
-        }
+        | (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "generator_function_declaration")
+        | (Lang::TypeScript | Lang::Tsx, "function_signature") => Some("function"),
         (
             Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go,
             "method_definition" | "method_declaration",
@@ -684,6 +683,15 @@ fn single_arrow_parameter(node: Node<'_>) -> Option<Node<'_>> {
         .collect();
     match children.as_slice() {
         [child] if child.kind() == "identifier" => Some(*child),
+        [child]
+            if child.kind() == "required_parameter"
+                && child.child_by_field_name("type").is_none()
+                && child.child_by_field_name("value").is_none() =>
+        {
+            child
+                .child_by_field_name("pattern")
+                .filter(|pattern| pattern.kind() == "identifier")
+        }
         _ => None,
     }
 }
@@ -1057,6 +1065,18 @@ fn leaf_text(node: Node<'_>, text: &str, lang: Lang) -> String {
     text.to_string()
 }
 
+fn deep_arrow_parameter(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
+    if !matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript)
+        || node.kind() != "formal_parameters"
+        || node
+            .parent()
+            .is_none_or(|parent| parent.kind() != "arrow_function")
+    {
+        return None;
+    }
+    single_arrow_parameter(node)
+}
+
 fn collect_deep(
     node: Node<'_>,
     source: &str,
@@ -1087,6 +1107,10 @@ fn collect_deep(
                     continue;
                 }
                 if skip_deep_trivia(current, source, end_byte, depth, out) {
+                    continue;
+                }
+                if let Some(child) = deep_arrow_parameter(current, lang) {
+                    stack.push(DeepItem::Enter(child));
                     continue;
                 }
                 if current.kind() == "tuple" && tuple_belongs_to_return(current) {
@@ -1457,6 +1481,76 @@ fn collect_format_specifier(
     }
 }
 
+/// A declaration without a body is a symbol only when no implementation
+/// follows it. An overload before the implementation joins that signature.
+fn absorbed_signature(node: Node<'_>, source: &str) -> bool {
+    if node.kind() != "function_signature" {
+        return false;
+    }
+    let Some(name) = node
+        .child_by_field_name("name")
+        .map(|name| text(name, source))
+    else {
+        return false;
+    };
+    let anchor = declaration_wrapper(node);
+    let mut next = anchor.next_sibling();
+    while let Some(sibling) = next {
+        if sibling.kind().contains("comment") {
+            next = sibling.next_sibling();
+            continue;
+        }
+        let declaration = declaration_node(sibling);
+        match declaration.kind() {
+            "function_signature" => {
+                if declaration
+                    .child_by_field_name("name")
+                    .is_some_and(|other| text(other, source) == name)
+                {
+                    // A later overload and its implementation both describe
+                    // this name; the last row collects the earlier signatures.
+                    return true;
+                }
+            }
+            "function_declaration" | "generator_function_declaration" => {
+                return declaration
+                    .child_by_field_name("name")
+                    .is_some_and(|other| text(other, source) == name);
+            }
+            _ => return false,
+        }
+        next = sibling.next_sibling();
+    }
+    false
+}
+
+/// The outermost `export` or `declare` wrapper around a declaration.
+fn declaration_wrapper(node: Node<'_>) -> Node<'_> {
+    let mut anchor = node;
+    while let Some(parent) = anchor.parent() {
+        if !matches!(
+            parent.kind(),
+            "export_statement" | "ambient_declaration" | "class_body"
+        ) {
+            break;
+        }
+        anchor = parent;
+    }
+    anchor
+}
+
+/// Unwraps `export` and `declare` to the declaration they carry.
+fn declaration_node(node: Node<'_>) -> Node<'_> {
+    let mut node = node;
+    while matches!(node.kind(), "export_statement" | "ambient_declaration") {
+        let Some(child) = node.named_child(0) else {
+            break;
+        };
+        node = child;
+    }
+    node
+}
+
 /// TypeScript overloads precede their implementation as siblings; their
 /// declarations decide which calls type-check, so they belong to its
 /// signature without becoming symbols of their own.
@@ -1467,25 +1561,17 @@ fn collect_typescript_overloads(
     out: &mut Vec<Token>,
     lang: Lang,
 ) {
-    let anchor = node
-        .parent()
-        .filter(|parent| matches!(parent.kind(), "export_statement" | "class_body"))
-        .unwrap_or(node);
+    let anchor = declaration_wrapper(node);
     let mut previous = anchor.prev_sibling();
     while let Some(sibling) = previous {
         if sibling.kind().contains("comment") {
             previous = sibling.prev_sibling();
             continue;
         }
-        let declaration = if sibling.kind() == "export_statement" {
-            sibling.named_child(0)
-        } else {
-            Some(sibling)
-        };
-        let Some(declaration) = declaration.filter(|node| node.kind() == "function_signature")
-        else {
+        let declaration = declaration_node(sibling);
+        if declaration.kind() != "function_signature" {
             break;
-        };
+        }
         let same_name = declaration
             .child_by_field_name("name")
             .is_some_and(|name_node| text(name_node, source) == name);
@@ -1581,6 +1667,9 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
 }
 
 fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Option<ParsedSymbol> {
+    if matches!(lang, Lang::TypeScript | Lang::Tsx) && absorbed_signature(node, source) {
+        return None;
+    }
     let kind = symbol_kind(node, lang)?;
     let name = name_of(node, source, lang)?;
     let body = body_node(node, lang);
@@ -1692,7 +1781,7 @@ impl ParserCache {
     }
 
     /// Parses and reports whether the tree contains syntax errors: a partial
-    /// tree can omit a symbol without that symbol being gone.
+    /// tree or the hash budget can omit a symbol without it being gone.
     ///
     /// # Errors
     ///
@@ -1739,7 +1828,9 @@ impl ParserCache {
             .ok_or_else(|| CoreError::Validation(format!("tree-sitter cannot parse {path}")))?;
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
-        let broken = tree.root_node().has_error();
+        let mut incomplete = tree.root_node().has_error();
+        let budget = hash_budget(source.len());
+        let mut hashed = 0usize;
         let mut seen = BTreeSet::new();
         let mut symbols = Vec::new();
         while let Some(m) = matches.next() {
@@ -1748,6 +1839,15 @@ impl ParserCache {
                 if !seen.insert((node.start_byte(), node.end_byte())) {
                     continue;
                 }
+                // Nested symbols walk the same bytes again. Bound the total so
+                // one deeply nested file cannot multiply the work; callers
+                // keep the previous index instead of publishing a partial one.
+                let work = node.end_byte().saturating_sub(node.start_byte());
+                if hashed.saturating_add(work) > budget {
+                    incomplete = true;
+                    return Ok((symbols, incomplete));
+                }
+                hashed += work;
                 if let Some(symbol) = build_symbol(node, source, path, lang) {
                     symbols.push(symbol);
                 }
@@ -1769,8 +1869,16 @@ impl ParserCache {
                 }
             }
         }
-        Ok((symbols, broken))
+        Ok((symbols, incomplete))
     }
+}
+
+/// Bounds repeated token walks in one file. Normal files stay far below it;
+/// deep nesting that would walk the same subtree many times is skipped whole.
+fn hash_budget(source_len: usize) -> usize {
+    source_len
+        .saturating_mul(32)
+        .clamp(64 * 1024, 64 * 1024 * 1024)
 }
 
 /// Parses one file and returns its symbols in source order.
@@ -2194,6 +2302,100 @@ mod tools {
                 .any(|symbol| symbol.qualified_name == "run" && symbol.kind == "function"),
             "{symbols:?}"
         );
+    }
+
+    #[test]
+    fn typescript_single_arrow_parameters_normalize() {
+        for lang in [Lang::TypeScript, Lang::Tsx] {
+            let signature = |source: &str| {
+                parse_file("a.ts", source, lang)
+                    .unwrap()
+                    .into_iter()
+                    .find(|symbol| symbol.qualified_name == "run")
+                    .expect("run")
+                    .signature_hash
+            };
+            assert_eq!(
+                signature("const run = x => x;\n"),
+                signature("const run = (x) => x;\n")
+            );
+            assert_ne!(
+                signature("const run = x => x;\n"),
+                signature("const run = (x: number) => x;\n"),
+                "an annotation is not formatting"
+            );
+        }
+    }
+
+    #[test]
+    fn deep_javascript_arrows_keep_the_parameter_wrapper_rule() {
+        let body = |arrow: &str| {
+            let inner = (0..300).fold(format!("const f = {arrow};"), |inner, _| {
+                format!("{{ {inner} }}")
+            });
+            parse_file(
+                "a.js",
+                &format!("function outer() {inner}\n"),
+                Lang::JavaScript,
+            )
+            .unwrap()
+            .into_iter()
+            .find(|symbol| symbol.qualified_name == "outer")
+            .expect("outer")
+            .body_hash
+        };
+        assert_eq!(body("x => x"), body("(x) => x"));
+        assert_ne!(body("x => x"), body("(x: number) => x"));
+    }
+
+    #[test]
+    fn typescript_declarations_are_symbols() {
+        let symbols = parse_file(
+            "api.d.ts",
+            "export declare function run(x: number): void;\n",
+            Lang::TypeScript,
+        )
+        .unwrap();
+        assert!(
+            symbols
+                .iter()
+                .any(|symbol| symbol.qualified_name == "run" && symbol.kind == "function"),
+            "{symbols:?}"
+        );
+    }
+
+    #[test]
+    fn typescript_declaration_overloads_share_one_row() {
+        let signature = |first: &str| {
+            let source = format!(
+                "declare function run({first}): void;\ndeclare function run(x: unknown): void;\n"
+            );
+            let mut runs = parse_file("api.d.ts", &source, Lang::TypeScript)
+                .unwrap()
+                .into_iter()
+                .filter(|symbol| symbol.qualified_name == "run");
+            let first = runs.next().expect("run");
+            assert!(runs.next().is_none(), "one row per declared name");
+            first.signature_hash
+        };
+        assert_ne!(signature("x: string"), signature("x: number"));
+    }
+
+    #[test]
+    fn a_file_past_its_hash_budget_is_incomplete() {
+        let mut source = String::new();
+        for _ in 0..300 {
+            source.push_str("function f() { ");
+        }
+        source.push_str("return 1;");
+        for _ in 0..300 {
+            source.push('}');
+        }
+        let (_, incomplete) = parse_file_checked("a.js", &source, Lang::JavaScript).unwrap();
+        assert!(incomplete, "nested bodies stop at the per-file budget");
+        let (_, incomplete) =
+            parse_file_checked("a.js", "function f() { return 1; }\n", Lang::JavaScript).unwrap();
+        assert!(!incomplete);
     }
 
     #[test]

@@ -10,5 +10,5 @@ files = [
 [check]
 kind = "forbid"
 multiline = true
-within = '(?s)(\.bind\([^;]*|INSERT[^;]*|UPDATE[^;]*|let\s+(?:repo_root|checkout_key)\s*=[^;]*)'
+within = '(?s)(\.bind\s*\([^;]*|INSERT[^;]*|UPDATE[^;]*|let\s+(?:repo_root|checkout_key)\s*=[^;]*)'
 pattern = '(to_string_lossy\(\)|display\(\)\s*\.\s*to_string\(\))'
