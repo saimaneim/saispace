@@ -108,8 +108,9 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Option<String> {
 /// `None` when Git cannot tell (a rewritten or garbage-collected commit),
 /// which counts as stale rather than fresh.
 pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String>> {
+    let root = root.to_str().and_then(native_root)?;
     let diff = git(
-        root,
+        &root,
         &["diff", "--name-only", "--no-renames", "-z", commit, "--"],
     )?;
     // Compare against the commit the anchor saved, never HEAD: restoring the
@@ -240,6 +241,8 @@ pub(crate) fn symlink_hash(path: &Path) -> Option<String> {
 /// Link identity plus the bytes it currently resolves to, so both a retarget
 /// and an edit behind the link change the anchor.
 pub(crate) fn symlink_baseline(root: &str, file: &str) -> Option<String> {
+    let root = native_root(root)?;
+    let root = root.to_str()?;
     // Read every link component and the target twice: a retarget between the
     // reads must not produce a mixed baseline.
     let first_links = path_link_hashes(root, file)?;
@@ -289,7 +292,7 @@ fn dangling_directory_symlink(root: &str, file: &str) -> bool {
 }
 
 fn path_link_hashes(root: &str, file: &str) -> Option<Vec<String>> {
-    let mut current = PathBuf::from(root);
+    let mut current = native_root(root)?;
     let mut relative = PathBuf::new();
     let mut hashes = Vec::new();
     for component in Path::new(file).components() {
@@ -495,6 +498,9 @@ fn disk_file(
     need_filter: bool,
     expected: Option<&str>,
 ) -> DiskFile {
+    let Some(root_path) = native_root(root) else {
+        return DiskFile::Unreadable;
+    };
     let key = (root.to_string(), file.to_string());
     if let Some(DiskFile::Loaded {
         raw_attempted,
@@ -507,12 +513,13 @@ fn disk_file(
     }
     cache
         .entry(key)
-        .or_insert_with(|| match read_anchor_file(root, file) {
+        .or_insert_with(|| match read_anchor_file_path(&root_path, file) {
             AnchorFile::Missing => DiskFile::Missing,
             AnchorFile::Unreadable => DiskFile::Unreadable,
             AnchorFile::Bytes(bytes) => {
-                let root_path = Path::new(root);
-                let raw = need_raw.then(|| git_blob_hash(root_path, &bytes)).flatten();
+                let raw = need_raw
+                    .then(|| git_blob_hash(&root_path, &bytes))
+                    .flatten();
                 let filter_needed = need_filter && raw.as_deref() != expected;
                 DiskFile::Loaded {
                     blake3: blake3::hash(&bytes).to_hex().to_string(),
@@ -520,7 +527,7 @@ fn disk_file(
                     raw_attempted: need_raw,
                     // An unchanged raw hash needs no clean filter.
                     filtered: filter_needed
-                        .then(|| filtered_blob_hash(root_path, file, &bytes))
+                        .then(|| filtered_blob_hash(&root_path, file, &bytes))
                         .flatten(),
                     filter_attempted: filter_needed,
                 }
@@ -729,13 +736,18 @@ fn commit_contains(root: &str, commit: &str, file: &str) -> bool {
 /// Whether the saved commit records a symlink at this path.
 fn commit_is_symlink(root: &str, commit: &str, file: &str) -> bool {
     let literal = format!(":(literal){file}");
-    git(Path::new(root), &["ls-tree", commit, "--", &literal])
+    let Some(root) = native_root(root) else {
+        return false;
+    };
+    git(&root, &["ls-tree", commit, "--", &literal])
         .and_then(|entry| entry.split_whitespace().next().map(str::to_string))
         .is_some_and(|mode| mode == "120000")
 }
 
 /// Decode a stored checkout key back to a native path.
-fn native_root(key: &str) -> Option<PathBuf> {
+/// Decode a stored checkout key back to a native path.
+#[must_use]
+pub fn native_root(key: &str) -> Option<PathBuf> {
     let Some(hex) = key.strip_prefix("non-utf8:") else {
         return Some(PathBuf::from(key));
     };
@@ -767,7 +779,7 @@ pub fn read_anchor_bytes(root: &str, file: &str) -> Option<Vec<u8>> {
 /// The Git blob of the link text an old writer saved.
 fn legacy_symlink_blob(root: &str, path: &Path) -> Option<String> {
     let target = std::fs::read_link(path).ok()?;
-    git_blob_hash(Path::new(root), target.as_os_str().as_encoded_bytes())
+    git_blob_hash(&native_root(root)?, target.as_os_str().as_encoded_bytes())
 }
 
 /// The file bytes from this request's cache, or one bounded disk read.
@@ -778,11 +790,14 @@ fn current_file_blob(
     cached: Option<&[u8]>,
     expected: Option<&str>,
 ) -> FileBlob {
+    let Some(root_path) = native_root(&anchor.repo_root) else {
+        return FileBlob::Unreadable;
+    };
     if let Some(bytes) = cached {
-        let raw = git_blob_hash(Path::new(&anchor.repo_root), bytes);
+        let raw = git_blob_hash(&root_path, bytes);
         let filter_needed = need_filter && raw.as_deref() != expected;
         let filtered = filter_needed
-            .then(|| filtered_blob_hash(Path::new(&anchor.repo_root), &anchor.file_path, bytes))
+            .then(|| filtered_blob_hash(&root_path, &anchor.file_path, bytes))
             .flatten();
         blobs.insert(
             (anchor.repo_root.clone(), anchor.file_path.clone()),
@@ -819,7 +834,10 @@ fn file_anchor_state(
     precomputed: Option<FileBlob>,
 ) -> AnchorState {
     if anchor.baseline_kind == "symlink" {
-        let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
+        let Some(root_path) = native_root(&anchor.repo_root) else {
+            return AnchorState::Stale;
+        };
+        let path = root_path.join(&anchor.file_path);
         return match std::fs::metadata(&path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 if dangling_directory_symlink(&anchor.repo_root, &anchor.file_path) {
@@ -842,7 +860,10 @@ fn file_anchor_state(
             }
         };
     }
-    let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
+    let Some(root_path) = native_root(&anchor.repo_root) else {
+        return AnchorState::Stale;
+    };
+    let path = root_path.join(&anchor.file_path);
     if anchor.baseline_kind == "commit"
         && is_symlink(&path)
         && commit_is_symlink(&anchor.repo_root, &anchor.head, &anchor.file_path)
@@ -959,10 +980,13 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
     for anchor in anchors {
         heads
             .entry(anchor.repo_root.clone())
-            .or_insert_with(|| head_commit(Path::new(&anchor.repo_root)));
+            .or_insert_with(|| native_root(&anchor.repo_root).and_then(|path| head_commit(&path)));
     }
     for anchor in anchors {
-        let root = Path::new(&anchor.repo_root);
+        let Some(root) = native_root(&anchor.repo_root) else {
+            checks.push((anchor, AnchorCheck::Inconclusive));
+            continue;
+        };
         if !root.is_dir() {
             checks.push((anchor, AnchorCheck::Inconclusive));
             continue;
@@ -991,7 +1015,7 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                 }
                 match head.clone() {
                     Some(commit) => {
-                        let blob = commit_blob(root, &commit, &anchor.file_path);
+                        let blob = commit_blob(&root, &commit, &anchor.file_path);
                         match blob {
                             Some(blob) => AnchorCheck::Refresh {
                                 commit,
@@ -1011,8 +1035,8 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                     checks.push((anchor, AnchorCheck::Inconclusive));
                     continue;
                 };
-                let raw = git_blob_hash(root, &bytes);
-                let committed = commit_blob(root, &commit, &anchor.file_path);
+                let raw = git_blob_hash(&root, &bytes);
+                let committed = commit_blob(&root, &commit, &anchor.file_path);
                 // Keep the anchor's baseline mode: a working-tree anchor stays
                 // on raw bytes even when the file has uncommitted edits.
                 let baseline = if anchor.baseline_kind == "worktree" {
@@ -2016,7 +2040,14 @@ impl Db {
             .iter()
             .map(|(_, _, root, file, _, _, _, _, _)| (root.clone(), file.clone()))
             .collect();
-        let mut cache = FileCache::with_bytes_for(keep);
+        let filtered: BTreeSet<(String, String)> = rows
+            .iter()
+            .filter(|(_, _, _, _, _, _, blob, baseline, _)| {
+                blob.is_some() && !matches!(baseline.as_str(), "worktree" | "symlink")
+            })
+            .map(|(_, _, root, file, _, _, _, _, _)| (root.clone(), file.clone()))
+            .collect();
+        let mut cache = FileCache::with_bytes_for(keep, filtered);
         let statuses = self
             .all_symbol_anchor_status_cached(&mut tx, &mut cache)
             .await?;

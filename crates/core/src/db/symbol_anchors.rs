@@ -10,6 +10,7 @@ use crate::db::memory_anchors::{
 };
 use crate::error::{CoreError, CoreResult};
 use chrono::Utc;
+use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -144,6 +145,7 @@ type FileCacheMap = HashMap<(String, String), (IndexedKey, FileSnapshot)>;
 pub(crate) struct FileCache {
     map: FileCacheMap,
     keep_bytes: BTreeSet<(String, String)>,
+    filtered: BTreeSet<(String, String)>,
     retained_bytes: usize,
 }
 
@@ -151,10 +153,14 @@ const MAX_RETAINED_BYTES: usize = 16 * 1024 * 1024;
 
 impl FileCache {
     /// Keep bytes only for files that also have a file anchor.
-    pub(crate) fn with_bytes_for(files: BTreeSet<(String, String)>) -> Self {
+    pub(crate) fn with_bytes_for(
+        files: BTreeSet<(String, String)>,
+        filtered: BTreeSet<(String, String)>,
+    ) -> Self {
         Self {
             map: FileCacheMap::new(),
             keep_bytes: files,
+            filtered,
             retained_bytes: 0,
         }
     }
@@ -251,7 +257,10 @@ impl FileCache {
                     let digests = (wanted && !keep).then(|| {
                         (
                             git_blob_hash(Path::new(root), &bytes),
-                            filtered_blob_hash(Path::new(root), file, &bytes),
+                            self.filtered
+                                .contains(&(root.to_string(), file.to_string()))
+                                .then(|| filtered_blob_hash(Path::new(root), file, &bytes))
+                                .flatten(),
                         )
                     });
                     FileSnapshot::Loaded(LiveFile {
@@ -522,23 +531,51 @@ fn unchanged_snapshot(
     if repo_root.is_empty() {
         return false;
     }
-    let root = std::path::Path::new(repo_root);
+    let Some(root) = crate::db::memory_anchors::native_root(repo_root) else {
+        return false;
+    };
     let Some(blob) = blob else {
         // No saved blob: a rename or a parent-directory entry can hide an
         // edit, so there is no baseline worth promoting.
         return false;
     };
-    // The Git clean filter respects `text`/`-text` and line endings; raw
-    // bytes alone would accept a CRLF edit in a `-text` file.
-    if filtered_blob_hash(root, file, bytes).is_none_or(|current| current != blob) {
-        return false;
+    // Raw bytes match, or only the checkout line endings were converted.
+    if git_blob_hash(&root, bytes).is_none_or(|current| current != blob) {
+        let normalized = crlf_to_lf(bytes);
+        if normalized == bytes || git_blob_hash(&root, &normalized).is_none_or(|hash| hash != blob)
+        {
+            return false;
+        }
     }
     // A mode-only change leaves the bytes equal but is still a real edit.
     git(
-        root,
-        &["diff", "--quiet", "--no-renames", commit, "--", file],
+        &root,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "--quiet",
+            "--no-renames",
+            commit,
+            "--",
+            file,
+        ],
     )
     .is_some()
+}
+
+fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+            out.push(b'\n');
+            index += 2;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    out
 }
 
 /// Stores one parsed symbol for a file in the index.
@@ -813,6 +850,25 @@ impl Db {
         Ok(removed)
     }
 
+    /// Whether the index walk still sees this path.
+    fn walked_file(root: &Path, file: &str) -> bool {
+        let target = root.join(file);
+        let mut errored = false;
+        for entry in WalkBuilder::new(root).build() {
+            match entry {
+                Ok(entry) => {
+                    if entry.path() == target
+                        && entry.file_type().is_some_and(|kind| kind.is_file())
+                    {
+                        return true;
+                    }
+                }
+                Err(_) => errored = true,
+            }
+        }
+        errored
+    }
+
     /// Marks every live symbol of a file as removed.
     ///
     /// # Errors
@@ -829,10 +885,8 @@ impl Db {
     ) -> CoreResult<usize> {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
-        // A file that returned is kept unless it is now ignored.
-        if root_path.join(file_path).is_file()
-            && git(root_path, &["check-ignore", "-q", "--", file_path]).is_none()
-        {
+        // A file that returned is kept unless the index walk also excludes it.
+        if root_path.join(file_path).is_file() && Self::walked_file(root_path, file_path) {
             return Ok(0);
         }
         // A newer index may have restored and re-indexed the file since this
@@ -1788,7 +1842,6 @@ impl Db {
         )
         .fetch_all(self.pool())
         .await?;
-        let now = Utc::now().to_rfc3339();
         let mut cache = FileCache::default();
         let mut results = Vec::with_capacity(rows.len());
         let mut unwritten = 0usize;
@@ -1807,6 +1860,7 @@ impl Db {
             // A re-anchor or reindex between the read and this write changes
             // what the verdict was computed from; retry against the current row.
             for attempt in 0..3 {
+                let now = Utc::now().to_rfc3339();
                 if self.write_verdict(&row, &status, &now).await? {
                     written = true;
                     break;

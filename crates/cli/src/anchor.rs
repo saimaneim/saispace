@@ -202,9 +202,11 @@ async fn index_recorded_checkouts(db: &Db) -> CliResult<()> {
         .await
         .map_err(|err| CliError::Core(err.into()))?;
     for root in roots {
-        let path = std::path::Path::new(&root);
+        let Some(path) = saispace_core::db::memory_anchors::native_root(&root) else {
+            continue;
+        };
         if path.is_dir() {
-            let _ = index_repo(db, path, false).await?;
+            let _ = index_repo(db, &path, false).await?;
         }
     }
     Ok(())
