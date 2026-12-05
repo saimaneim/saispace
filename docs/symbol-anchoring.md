@@ -62,9 +62,11 @@ without a topic needs `--supersedes <memory>` on the replacement save, with
 takes the scope before superseding. The original then leaves search together
 with its file anchor, but its symbol anchor is not transferred. Add it to the
 replacement from the repository root with
-`sai anchor add <replacement> --symbol foo --file src/b.rs`, and include every
-other file the memory should keep tracking: saving again replaces all of its
-file anchors. Phase 2's call-graph work will resolve moves on their own.
+`sai anchor add <replacement> --symbol foo --file src/b.rs`, pass `--kind` to
+match the old policy, and include every other file the memory should keep
+tracking: saving again replaces all of its file anchors. Superseding does not
+move symbol anchors, so recreate each other symbol anchor on the replacement
+with its original kind. Phase 2's call-graph work will resolve moves on their own.
 
 ## Index
 

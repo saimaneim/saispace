@@ -443,6 +443,33 @@ async fn index_matches(
     )
 }
 
+/// A body anchor cannot see a signature-only change in a declaration without
+/// a body (`trait Read { fn read(&self) -> u8; }`). Keep its file attachment.
+async fn symbol_has_no_body(
+    tx: &mut sqlx::SqliteConnection,
+    symbol_id: i64,
+    file: &str,
+    bytes: &[u8],
+) -> CoreResult<bool> {
+    let Some((start, end)): Option<(i64, i64)> =
+        sqlx::query_as("SELECT start_byte, end_byte FROM symbols WHERE id = ?1")
+            .bind(symbol_id)
+            .fetch_optional(&mut *tx)
+            .await?
+    else {
+        return Ok(false);
+    };
+    let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+        return Ok(false);
+    };
+    let Some(source) = crate::anchor::decode_source(file, bytes) else {
+        return Ok(false);
+    };
+    Ok(source
+        .get(start..end)
+        .is_some_and(|slice| slice.trim_end().ends_with(';')))
+}
+
 /// The languages that spell a qualified path with a dot.
 fn dotted_paths(lang: &str) -> bool {
     matches!(lang, "python" | "typescript" | "tsx" | "javascript" | "go")
@@ -457,6 +484,11 @@ fn backfill_match(
     let crate_root = matches!(file_path, "src/lib.rs" | "src/main.rs");
     // A `crate::` or `self::` path can only be resolved inside Rust; a memory
     // naming one cannot select a Python or JS symbol, so keep its file anchor.
+    if text.contains("super::") {
+        // Without the module path of this file, `super::` cannot be resolved;
+        // keep the file attachment rather than selecting a same-named item.
+        return None;
+    }
     if (text.contains("crate::") || text.contains("self::") || text.contains("r#"))
         && !symbols.iter().any(|(_, _, _, lang)| lang == "rust")
     {
@@ -533,7 +565,7 @@ fn backfill_match(
                 };
                 spellings
                     .iter()
-                    .any(|spelling| mentions_identifier(&rest, spelling))
+                    .any(|spelling| mentions_identifier(&rest, spelling, is_rust))
             })
         })
         .collect();
@@ -578,6 +610,10 @@ fn backfill_aliases(qualified: &str) -> Vec<String> {
 /// Whether the span sits inside a longer identifier or a `Type::name` path.
 /// A single prose colon (`stable: returns one`) is still a boundary.
 fn inside_identifier(text: &str, start: usize, end: usize) -> bool {
+    inside_identifier_at(text, start, end, false)
+}
+
+fn inside_identifier_at(text: &str, start: usize, end: usize, turbofish: bool) -> bool {
     let left = &text[..start];
     let right = &text[end..];
     left.chars().next_back().is_some_and(identifier_continue)
@@ -587,7 +623,7 @@ fn inside_identifier(text: &str, start: usize, end: usize) -> bool {
         || left.trim_end().ends_with("::")
         || left.ends_with('.')
         || right.chars().next().is_some_and(identifier_continue)
-        || right.starts_with("::")
+        || (right.starts_with("::") && !turbofish)
 }
 
 /// Byte ranges where `text` names the full `name`, not part of a longer one.
@@ -646,8 +682,10 @@ fn path_mentions(text: &str, prefix: &str, name: &str) -> Vec<std::ops::Range<us
 /// to the name (`run::<u8>()`), but a path after its arguments
 /// (`Pair::<u8>::LEN`) names another declaration.
 fn path_ends(right: &str) -> bool {
-    let Some(rest) = right.strip_prefix("::<") else {
-        return !right.starts_with("::");
+    // `Pair :: LEN` is still a longer path; whitespace around `::` is legal.
+    let trimmed = right.trim_start();
+    let Some(rest) = trimmed.strip_prefix("::<") else {
+        return !trimmed.starts_with("::");
     };
     let mut depth = 1usize;
     for (index, character) in rest.char_indices() {
@@ -656,7 +694,7 @@ fn path_ends(right: &str) -> bool {
             '>' => {
                 depth -= 1;
                 if depth == 0 {
-                    let after = &rest[index + 1..];
+                    let after = rest[index + 1..].trim_start();
                     return !after.starts_with("::")
                         && !after.chars().next().is_some_and(identifier_continue);
                 }
@@ -699,14 +737,18 @@ fn inside_path(text: &str, start: usize, end: usize) -> bool {
 }
 
 /// A bare `name`, never part of a longer identifier or of `Other::name`.
-fn mentions_identifier(text: &str, name: &str) -> bool {
+fn mentions_identifier(text: &str, name: &str, rust: bool) -> bool {
     text.match_indices(name).any(|(start, found)| {
         let end = start + found.len();
-        let dotted = text[end..]
+        let right = &text[end..];
+        let dotted = right
             .strip_prefix('.')
             .and_then(|rest| rest.chars().next())
             .is_some_and(identifier_continue);
-        !dotted && !inside_identifier(text, start, end) && !inside_path(text, start, end)
+        let turbofish = rust && right.starts_with("::<") && path_ends(right);
+        !dotted
+            && !inside_identifier_at(text, start, end, turbofish)
+            && !inside_path(text, start, end)
     })
 }
 
@@ -1393,6 +1435,47 @@ impl Db {
     /// # Errors
     ///
     /// Returns an error if more than one symbol matches.
+    /// The memory's anchor on this checkout and file, without leaving it for
+    /// another checkout that happens to use the same relative path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when several local symbols share the key, or when the
+    /// anchors cannot be read.
+    pub async fn symbol_id_local(
+        &self,
+        memory_id: Uuid,
+        repo_root: &str,
+        file_path: &str,
+        qualified_name: &str,
+    ) -> CoreResult<Option<i64>> {
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT s.id FROM symbols s
+             WHERE s.repo_root = ?2 AND s.file_path = ?3 AND s.qualified_name = ?4
+               AND s.id IN (SELECT symbol_id FROM symbol_anchors WHERE memory_id = ?1)
+             ORDER BY s.id LIMIT 2",
+        )
+        .bind(memory_id)
+        .bind(repo_root)
+        .bind(file_path)
+        .bind(qualified_name)
+        .fetch_all(self.pool())
+        .await?;
+        match ids.as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some(*id)),
+            _ => Err(CoreError::Validation(format!(
+                "symbol '{qualified_name}' in {file_path} is ambiguous; rename one of them"
+            ))),
+        }
+    }
+
+    /// The memory's binding for `qualified_name`, preferring this checkout.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the symbol is ambiguous across checkouts or the
+    /// database cannot be read.
     pub async fn symbol_id_anywhere(
         &self,
         memory_id: Uuid,
@@ -1937,6 +2020,9 @@ impl Db {
             let Some((symbol_id, body_hash)) = backfill_match(&text, &symbols, &file_path) else {
                 continue;
             };
+            if symbol_has_no_body(&mut tx, symbol_id, &file_path, &current).await? {
+                continue;
+            }
             let inserted = sqlx::query(
                 "INSERT OR IGNORE INTO symbol_anchors
                  (memory_id, symbol_id, anchor_kind, anchor_hash, parser_version,

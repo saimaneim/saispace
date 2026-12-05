@@ -909,3 +909,36 @@ async fn an_unstaged_symlink_retarget_can_be_anchored() {
         Some(&AnchorState::Fresh)
     );
 }
+
+#[tokio::test]
+async fn an_assume_unchanged_oversized_file_is_not_fresh() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    let oversized = usize::try_from(saispace_core::db::memory_anchors::MAX_ANCHOR_FILE_BYTES)
+        .expect("limit")
+        + 1;
+    std::fs::write(repo.path().join("big.rs"), vec![0_u8; oversized]).expect("write");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "big"]);
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, "big.rs", "Big file").await;
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Fresh)
+    );
+
+    // Git now hides worktree edits for this path; the commit diff is empty.
+    git(
+        repo.path(),
+        &["update-index", "--assume-unchanged", "big.rs"],
+    );
+    std::fs::write(repo.path().join("big.rs"), vec![1_u8; oversized]).expect("edit");
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Stale),
+        "an index flag may not verify the committed blob"
+    );
+}

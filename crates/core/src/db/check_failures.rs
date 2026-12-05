@@ -55,7 +55,7 @@ impl Db {
     ) -> CoreResult<Option<String>> {
         // Anchors are repository-relative: two repos can name the same file.
         let root = crate::db::memory_anchors::root_key(repo_root);
-        let rows: Vec<(String, Uuid, i64, i64)> = sqlx::query_as(
+        let rows: Vec<(String, Uuid, i64, i64, i64)> = sqlx::query_as(
             "SELECT m.title, m.id,
                     EXISTS (SELECT 1 FROM memory_anchors a
                             WHERE a.memory_id = m.id AND a.file_path = ?1
@@ -64,7 +64,11 @@ impl Db {
                     EXISTS (SELECT 1 FROM memory_anchors a
                             WHERE a.memory_id = m.id AND a.file_path = ?1
                               AND a.repo_root = ?2
-                              AND a.origin = 'backfill') AS backfill_match
+                              AND a.origin = 'backfill') AS backfill_match,
+                    EXISTS (SELECT 1 FROM symbol_anchors sa
+                            JOIN symbols s ON s.id = sa.symbol_id
+                            WHERE sa.memory_id = m.id AND s.file_path = ?1
+                              AND s.repo_root = ?2) AS symbol_match
              FROM memories m
              WHERE m.superseded_by IS NULL
                AND (
@@ -83,7 +87,7 @@ impl Db {
         .fetch_all(self.pool())
         .await?;
         let mut backfill = None;
-        for (title, memory_id, file_match, backfill_match) in rows {
+        for (title, memory_id, file_match, backfill_match, symbol_match) in rows {
             // The candidate query and the status read are separate: a memory
             // superseded in between must not explain the finding.
             let active: Option<bool> =
@@ -109,6 +113,11 @@ impl Db {
                     && status.file_path == file_path
                     && status.verdict != "orphaned"
             }) {
+                return Ok(Some(title));
+            }
+            // A promoted symbol that is now orphaned keeps no backfill row;
+            // the memory still explains the file it was anchored to.
+            if symbol_match != 0 {
                 return Ok(Some(title));
             }
             // Status keeps a backfill row when its symbol is confirmed gone;

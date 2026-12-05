@@ -2061,6 +2061,15 @@ impl ParserCache {
                 "tree-sitter parser cache lost its entry".to_string(),
             ));
         };
+        // The pinned Go grammar wants a final terminator after a grouped
+        // declaration; add one for parsing only, never to the stored ranges.
+        let original_len = i64::try_from(source.len()).ok();
+        let parse_source = if lang == Lang::Go && !source.ends_with('\n') {
+            std::borrow::Cow::Owned(format!("{source}\n"))
+        } else {
+            std::borrow::Cow::Borrowed(source)
+        };
+        let source = parse_source.as_ref();
         let tree = parser
             .parse(source, None)
             .ok_or_else(|| CoreError::Validation(format!("tree-sitter cannot parse {path}")))?;
@@ -2090,8 +2099,15 @@ impl ParserCache {
             // Nested symbols walk the same bytes again. Bound the total so one
             // deeply nested file cannot multiply the work; callers keep the
             // previous index instead of publishing a partial one.
-            if let Some(symbol) = build_symbol(node, source, path, lang, &mut budget, &declarations)
+            if let Some(mut symbol) =
+                build_symbol(node, source, path, lang, &mut budget, &declarations)
             {
+                if lang == Lang::Go
+                    && let Some(limit) = original_len
+                    && symbol.end_byte > limit
+                {
+                    symbol.end_byte = limit;
+                }
                 symbols.push(symbol);
             }
             if budget.exhausted {
@@ -3677,6 +3693,31 @@ mod tools {
                 .iter()
                 .any(|symbol| symbol.qualified_name == "A::run"),
             "{symbols:?}"
+        );
+    }
+
+    #[test]
+    fn grouped_go_types_without_a_final_newline_hash_the_same() {
+        let parse = |source: &str| {
+            let symbols = parse_file("a.go", source, Lang::Go).unwrap();
+            let b = symbols
+                .iter()
+                .find(|symbol| symbol.qualified_name == "B")
+                .expect("B");
+            (
+                b.body_hash.clone(),
+                b.signature_hash.clone(),
+                b.start_byte,
+                b.end_byte,
+            )
+        };
+        let with_lf = parse("package p\ntype (A struct{}; B struct{ X int })\n");
+        let source = "package p\ntype (A struct{}; B struct{ X int })";
+        let without = parse(source);
+        assert_eq!(with_lf, without);
+        assert!(
+            without.3 <= i64::try_from(source.len()).expect("length"),
+            "ranges stay inside the original file"
         );
     }
 
