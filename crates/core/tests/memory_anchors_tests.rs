@@ -725,3 +725,33 @@ async fn a_non_utf8_changed_name_does_not_mark_a_lookalike_stale() {
         Some(&AnchorState::Fresh)
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retargeting_an_intermediate_symlink_is_stale() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::fs::write(repo.path().join("v1.rs"), "fn same() {}\n").expect("v1");
+    std::fs::write(repo.path().join("v2.rs"), "fn same() {}\n").expect("v2");
+    std::os::unix::fs::symlink("v1.rs", repo.path().join("selected.rs")).expect("selected");
+    std::os::unix::fs::symlink("selected.rs", repo.path().join("current.rs")).expect("current");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "links"]);
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, "current.rs", "Current").await;
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Fresh)
+    );
+
+    std::fs::remove_file(repo.path().join("selected.rs")).expect("unlink");
+    std::os::unix::fs::symlink("v2.rs", repo.path().join("selected.rs")).expect("retarget");
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Stale),
+        "identical bytes through a retargeted intermediate link are stale"
+    );
+}

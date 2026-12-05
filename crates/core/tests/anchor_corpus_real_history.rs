@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn git(repo: &Path, args: &[&str]) -> String {
+fn git_bytes(repo: &Path, args: &[&str]) -> Vec<u8> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -31,7 +31,11 @@ fn git(repo: &Path, args: &[&str]) -> String {
         "git {args:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    out.stdout
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    String::from_utf8_lossy(&git_bytes(repo, args)).into_owned()
 }
 
 fn key(file: &str, symbol: &ParsedSymbol) -> (String, String, String) {
@@ -73,8 +77,11 @@ async fn anchor_corpus_real_history() {
     );
 
     let original = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
-    let changed: Vec<String> = git(&repo, &["diff", "--name-only", "-z", "HEAD~1", "HEAD"])
-        .split('\0')
+    let diff = git_bytes(&repo, &["diff", "--name-only", "-z", "HEAD~1", "HEAD"]);
+    let changed: Vec<String> = diff
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok())
         .filter(|path| Lang::from_path(Path::new(path)).is_some())
         .take(20)
         .map(str::to_string)

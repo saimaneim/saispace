@@ -522,3 +522,79 @@ async fn root_key_migration_keeps_a_selected_anchor_over_inferred() {
     assert_eq!(origin, "selected");
     assert_eq!(blob.as_deref(), Some("chosen"));
 }
+
+#[tokio::test]
+async fn root_key_migration_keeps_conflicting_symbol_anchor_policies() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate_to(Some(20_261_217_000_000))
+        .await
+        .expect("before root dedupe");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: saispace_core::MemoryKind::Note,
+            title: "conflict".to_string(),
+            content: "two policies".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("memory");
+    for (id, root) in [(1, "C:\\repo"), (2, "C:/repo")] {
+        sqlx::query(
+            "INSERT INTO symbols
+               (id, repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
+                start_line, end_line, content_hash, signature_hash, body_hash,
+                last_seen_commit, removed_at)
+             VALUES (?1, ?2, 'src/lib.rs', 'rust', 'function', 'f', 0, 1, 1, 1,
+                     'content', 'signature', 'body', NULL, NULL)",
+        )
+        .bind(id)
+        .bind(root)
+        .execute(db.pool())
+        .await
+        .expect("symbol");
+    }
+    for (id, symbol, kind, hash) in [(1, 1, "body", "body"), (2, 2, "signature", "signature")] {
+        sqlx::query(
+            "INSERT INTO symbol_anchors
+               (id, memory_id, symbol_id, anchor_kind, anchor_hash, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'now')",
+        )
+        .bind(id)
+        .bind(memory.id)
+        .bind(symbol)
+        .bind(kind)
+        .bind(hash)
+        .execute(db.pool())
+        .await
+        .expect("anchor");
+    }
+
+    db.migrate_to(None).await.expect("dedupe");
+    let anchors: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT a.anchor_kind, a.anchor_hash, s.repo_root
+         FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
+         ORDER BY a.id",
+    )
+    .fetch_all(db.pool())
+    .await
+    .expect("anchors");
+    assert_eq!(anchors.len(), 2, "both policies survive");
+    assert_eq!(
+        anchors[0],
+        (
+            "body".to_string(),
+            "body".to_string(),
+            "C:\\repo".to_string()
+        )
+    );
+    assert_eq!(
+        anchors[1],
+        (
+            "signature".to_string(),
+            "signature".to_string(),
+            "C:/repo".to_string()
+        )
+    );
+}

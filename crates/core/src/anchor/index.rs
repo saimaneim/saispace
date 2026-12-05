@@ -58,7 +58,11 @@ fn read_inside(root: &Path, path: &Path) -> std::io::Result<Vec<u8>> {
 fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
     let mut files = Vec::new();
     let mut errors = false;
-    for entry in WalkBuilder::new(root).build() {
+    for entry in WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build()
+    {
         let Ok(entry) = entry else {
             errors = true;
             continue;
@@ -293,6 +297,8 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         BTreeSet::new()
     } else {
         WalkBuilder::new(root)
+            .hidden(false)
+            .filter_entry(|entry| entry.file_name() != ".git")
             .build()
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
@@ -316,6 +322,8 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
                 if Lang::from_path(Path::new(&path)).is_some()
                     && (walked.contains(&target)
                         || WalkBuilder::new(root)
+                            .hidden(false)
+                            .filter_entry(|entry| entry.file_name() != ".git")
                             .build()
                             .filter_map(Result::ok)
                             .any(|entry| entry.path() == target))
@@ -437,6 +445,27 @@ mod tests {
             hashes.push(hash);
         }
         assert_ne!(hashes[0], hashes[1]);
+    }
+
+    #[tokio::test]
+    async fn tracked_sources_in_hidden_directories_are_indexed() {
+        let dir = repo();
+        std::fs::create_dir_all(dir.path().join(".github/scripts")).expect("mkdir");
+        std::fs::write(
+            dir.path().join(".github/scripts/check.py"),
+            "def hidden_check():\n    return 1\n",
+        )
+        .expect("write");
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        index_repo(&db, dir.path(), true).await.expect("index");
+        let found: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM symbols WHERE file_path = '.github/scripts/check.py'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("count");
+        assert_eq!(found, 1);
     }
 
     #[tokio::test]
