@@ -181,7 +181,16 @@ fn explain_findings(findings: &[Finding], root: &Path) {
         if !shown.insert(finding.path.clone()) {
             continue;
         }
-        let absolute = absolute(root, Path::new(&finding.path));
+        // Finding paths are relative to the project root, not the CWD.
+        let joined = {
+            let path = Path::new(&finding.path);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.join(path)
+            }
+        };
+        let absolute = joined.canonicalize().unwrap_or(joined);
         let repo = saispace_core::db::memory_anchors::repo_root(&absolute)
             .unwrap_or_else(|| root.to_path_buf());
         // A nested checkout stores paths relative to itself, not to `root`.

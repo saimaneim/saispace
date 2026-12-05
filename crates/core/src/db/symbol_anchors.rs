@@ -1514,9 +1514,18 @@ impl Db {
                 return status;
             }
             FileSnapshot::Unreadable => {
-                // Unreadable is unverifiable, never the cached orphan.
-                status.verdict = "stale".to_string();
-                status.reason = Some("file_changed".to_string());
+                // A directory that replaced the file is a confirmed removal;
+                // a permission or I/O failure is merely unverifiable.
+                let replaced = crate::db::memory_anchors::native_root(&row.repo_root)
+                    .and_then(|root| std::fs::metadata(root.join(&row.file_path)).ok())
+                    .is_some_and(|meta| !meta.is_file());
+                if replaced && row.removed_at.is_none() {
+                    status.verdict = "orphaned".to_string();
+                    status.reason = Some("file_removed".to_string());
+                } else {
+                    status.verdict = "stale".to_string();
+                    status.reason = Some("file_changed".to_string());
+                }
                 status.observed_hash = "unavailable".to_string();
                 return status;
             }

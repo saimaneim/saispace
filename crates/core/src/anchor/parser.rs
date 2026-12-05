@@ -1077,6 +1077,7 @@ fn deep_arrow_parameter(node: Node<'_>, lang: Lang) -> Option<Node<'_>> {
     single_arrow_parameter(node)
 }
 
+#[allow(clippy::too_many_lines)] // one flat state machine
 fn collect_deep(
     node: Node<'_>,
     source: &str,
@@ -1087,6 +1088,9 @@ fn collect_deep(
 ) {
     let mut stack = vec![DeepItem::Enter(node)];
     while let Some(item) = stack.pop() {
+        if tokens_full(out) {
+            return;
+        }
         match item {
             DeepItem::Marker(token) => out.push(token),
             DeepItem::Exit(current) => {
@@ -1420,26 +1424,29 @@ fn collect_children(
     {
         out.push(Token::new("raw_string_prefix", prefix));
     }
-    let mut children = Vec::new();
+    let mut current = cursor.node();
     loop {
-        children.push(cursor.node());
-        if !cursor.goto_next_sibling() {
-            break;
-        }
-    }
-    for (index, child) in children.iter().enumerate() {
+        let next = if cursor.goto_next_sibling() {
+            Some(cursor.node())
+        } else {
+            None
+        };
         // Rust macro punctuation carries its spacing: `++` (joint) differs from
-        // `+ +` (alone) for a procedural macro. Compare neighbouring children
-        // once instead of rescanning siblings per token.
+        // `+ +` (alone) for a procedural macro.
         if lang == Lang::Rust
             && node.kind() == "token_tree"
-            && children
-                .get(index + 1)
-                .is_some_and(|next| macro_joint(*child, *next))
+            && next.is_some_and(|next| macro_joint(current, next))
         {
-            out.push(Token::new("punct_joint", child.kind()));
+            out.push(Token::new("punct_joint", current.kind()));
         }
-        collect_tokens(*child, source, end_byte, depth + 1, out, lang);
+        collect_tokens(current, source, end_byte, depth + 1, out, lang);
+        if tokens_full(out) {
+            return;
+        }
+        let Some(next) = next else {
+            break;
+        };
+        current = next;
     }
     if structural {
         out.push(Token::new("node_end", node.kind()));
@@ -1792,6 +1799,11 @@ fn build_symbol(
     if let Some(body) = body {
         collect_tokens(body, source, body.end_byte(), 0, &mut body_tokens, lang);
     }
+    if signature_tokens.len() >= MAX_TOKENS_PER_SYMBOL || body_tokens.len() >= MAX_TOKENS_PER_SYMBOL
+    {
+        budget.exhausted = true;
+        return None;
+    }
     budget.charge(&signature_tokens, &body_tokens);
     if budget.exhausted {
         return None;
@@ -1929,6 +1941,14 @@ impl ParserCache {
         }
         Ok((symbols, incomplete))
     }
+}
+
+/// Hard cap on token headers held for one symbol. The byte budget catches
+/// dense text; this catches millions of tiny tokens before they allocate.
+const MAX_TOKENS_PER_SYMBOL: usize = 1_000_000;
+
+fn tokens_full(tokens: &[Token]) -> bool {
+    tokens.len() >= MAX_TOKENS_PER_SYMBOL
 }
 
 /// Normalized work charged by one file's parse.

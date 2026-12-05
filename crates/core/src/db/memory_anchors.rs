@@ -1571,11 +1571,12 @@ impl Db {
     async fn link_anchored_neighbors(&self, memory_id: Uuid) -> CoreResult<()> {
         let neighbors: Vec<(Uuid,)> = sqlx::query_as(
             "WITH source(repo_root, file_path) AS (
-               SELECT repo_root, file_path FROM memory_anchors WHERE memory_id = ?1
+               SELECT repo_root, file_path FROM memory_anchors
+               WHERE memory_id = ?1 AND repo_root <> ''
                UNION
                SELECT s.repo_root, s.file_path
                FROM symbol_anchors a JOIN symbols s ON s.id = a.symbol_id
-               WHERE a.memory_id = ?1 AND s.removed_at IS NULL
+               WHERE a.memory_id = ?1 AND s.removed_at IS NULL AND s.repo_root <> ''
              )
              SELECT memory_id FROM (
                SELECT a2.memory_id
@@ -1725,10 +1726,25 @@ impl Db {
         let (symbol_rows, indexed) = Self::load_symbol_anchor_inputs(&mut tx, memory_ids).await?;
         drop(tx);
 
+        // A covered backfill row is discarded below; do not pay for its diff.
+        let covered: BTreeSet<(Uuid, String, String)> = symbol_rows
+            .iter()
+            .filter(|row| row.5.is_none())
+            .map(|row| (row.0, row.6.clone(), row.7.clone()))
+            .collect();
         // One diff per (repo, commit), and only for anchors with no blob to
         // compare: a batch of hits usually shares both.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
         for anchor in &rows {
+            if anchor.origin == "backfill"
+                && covered.contains(&(
+                    anchor.memory_id,
+                    anchor.repo_root.clone(),
+                    anchor.file_path.clone(),
+                ))
+            {
+                continue;
+            }
             if needs_diff(anchor.blob_sha.as_deref(), &anchor.baseline_kind) {
                 changed
                     .entry((anchor.repo_root.clone(), anchor.head.clone()))

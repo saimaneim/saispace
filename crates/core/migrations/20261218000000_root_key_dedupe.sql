@@ -35,6 +35,45 @@ JOIN root_map m ON m.old_root = a.repo_root
 GROUP BY m.new_root, a.file_path
 HAVING COUNT(DISTINCT a.repo_root) > 1;
 
+-- Same logical symbol under two spellings. Fill missing provenance from any
+-- duplicate that has it before rows collapse (a parser upgrade needs it).
+UPDATE symbol_anchors AS a1
+SET file_blob = COALESCE(NULLIF(a1.file_blob, ''), (
+        SELECT a2.file_blob
+        FROM symbol_anchors a2
+        JOIN symbols s2 ON s2.id = a2.symbol_id
+        JOIN root_map m2 ON m2.old_root = s2.repo_root
+        JOIN symbols s1 ON s1.id = a1.symbol_id
+        JOIN root_map m1 ON m1.old_root = s1.repo_root
+        WHERE a2.memory_id = a1.memory_id
+          AND a2.anchor_kind = a1.anchor_kind
+          AND a2.anchor_hash = a1.anchor_hash
+          AND a2.file_blob <> ''
+          AND m2.new_root = m1.new_root
+          AND s2.file_path = s1.file_path
+          AND s2.qualified_name = s1.qualified_name
+          AND s2.kind = s1.kind
+        LIMIT 1
+    ), ''),
+    parser_version = COALESCE(NULLIF(a1.parser_version, ''), (
+        SELECT a2.parser_version
+        FROM symbol_anchors a2
+        JOIN symbols s2 ON s2.id = a2.symbol_id
+        JOIN root_map m2 ON m2.old_root = s2.repo_root
+        JOIN symbols s1 ON s1.id = a1.symbol_id
+        JOIN root_map m1 ON m1.old_root = s1.repo_root
+        WHERE a2.memory_id = a1.memory_id
+          AND a2.anchor_kind = a1.anchor_kind
+          AND a2.anchor_hash = a1.anchor_hash
+          AND a2.parser_version <> ''
+          AND m2.new_root = m1.new_root
+          AND s2.file_path = s1.file_path
+          AND s2.qualified_name = s1.qualified_name
+          AND s2.kind = s1.kind
+        LIMIT 1
+    ), '')
+WHERE a1.file_blob = '' OR a1.parser_version = '';
+
 -- A memory can hold different policies for the same logical symbol under
 -- two spellings. Merging would keep one kind and lose the other, so leave
 -- both rows and their anchors in place until they are re-anchored.
@@ -110,7 +149,7 @@ WHERE rowid NOT IN (
 DELETE FROM memory_anchors
 WHERE rowid NOT IN (
     SELECT COALESCE(
-               MIN(CASE WHEN origin = 'selected' THEN rowid END),
+               MIN(CASE WHEN origin IN ('selected', 'explicit') THEN rowid END),
                MIN(rowid)
            )
     FROM memory_anchors
