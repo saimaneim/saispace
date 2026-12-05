@@ -6,6 +6,8 @@ SELECT old_root,
        CASE
            WHEN old_root LIKE '_:%' OR old_root LIKE '\\?\%'
            THEN replace(replace(replace(old_root, '\\?\UNC\', '//'), '\\?\', ''), '\', '/')
+           WHEN old_root LIKE '\\%'
+           THEN '//' || replace(substr(old_root, 3), '\', '/')
            ELSE old_root
        END AS new_root
 FROM (
@@ -38,7 +40,7 @@ HAVING COUNT(DISTINCT a.repo_root) > 1;
 -- Same logical symbol under two spellings. Fill missing provenance from any
 -- duplicate that has it before rows collapse (a parser upgrade needs it).
 UPDATE symbol_anchors AS a1
-SET file_blob = COALESCE(NULLIF(a1.file_blob, ''), (
+SET file_blob = COALESCE((
         SELECT a2.file_blob
         FROM symbol_anchors a2
         JOIN symbols s2 ON s2.id = a2.symbol_id
@@ -48,14 +50,15 @@ SET file_blob = COALESCE(NULLIF(a1.file_blob, ''), (
         WHERE a2.memory_id = a1.memory_id
           AND a2.anchor_kind = a1.anchor_kind
           AND a2.anchor_hash = a1.anchor_hash
-          AND a2.file_blob <> ''
+          AND a2.file_blob <> '' AND a2.parser_version <> ''
           AND m2.new_root = m1.new_root
           AND s2.file_path = s1.file_path
           AND s2.qualified_name = s1.qualified_name
           AND s2.kind = s1.kind
+        ORDER BY a2.rowid
         LIMIT 1
-    ), ''),
-    parser_version = COALESCE(NULLIF(a1.parser_version, ''), (
+    ), a1.file_blob),
+    parser_version = COALESCE((
         SELECT a2.parser_version
         FROM symbol_anchors a2
         JOIN symbols s2 ON s2.id = a2.symbol_id
@@ -65,14 +68,15 @@ SET file_blob = COALESCE(NULLIF(a1.file_blob, ''), (
         WHERE a2.memory_id = a1.memory_id
           AND a2.anchor_kind = a1.anchor_kind
           AND a2.anchor_hash = a1.anchor_hash
-          AND a2.parser_version <> ''
+          AND a2.file_blob <> '' AND a2.parser_version <> ''
           AND m2.new_root = m1.new_root
           AND s2.file_path = s1.file_path
           AND s2.qualified_name = s1.qualified_name
           AND s2.kind = s1.kind
+        ORDER BY a2.rowid
         LIMIT 1
-    ), '')
-WHERE a1.file_blob = '' OR a1.parser_version = '';
+    ), a1.parser_version)
+WHERE a1.file_blob = '' AND a1.parser_version = '';
 
 -- A memory can hold different policies for the same logical symbol under
 -- two spellings. Merging would keep one kind and lose the other, so leave

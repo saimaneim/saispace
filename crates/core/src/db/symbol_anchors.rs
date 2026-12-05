@@ -449,11 +449,20 @@ fn dotted_paths(lang: &str) -> bool {
 }
 
 /// The single symbol a memory text names, preferring a qualified name.
-fn backfill_match(text: &str, symbols: &[(i64, String, String, String)]) -> Option<(i64, String)> {
+fn backfill_match(
+    text: &str,
+    symbols: &[(i64, String, String, String)],
+    file_path: &str,
+) -> Option<(i64, String)> {
+    let crate_root = matches!(file_path, "src/lib.rs" | "src/main.rs");
     let mut rest = text.to_string();
     for (_, qualified, _, lang) in symbols {
         for name in backfill_aliases(qualified) {
             for range in qualified_mentions(text, &name) {
+                let blank = " ".repeat(range.len());
+                rest.replace_range(range, &blank);
+            }
+            for range in crate_mentions(text, &name, crate_root) {
                 let blank = " ".repeat(range.len());
                 rest.replace_range(range, &blank);
             }
@@ -473,6 +482,7 @@ fn backfill_match(text: &str, symbols: &[(i64, String, String, String)]) -> Opti
             let aliases = backfill_aliases(qualified);
             aliases.iter().any(|name| {
                 !qualified_mentions(text, name).is_empty()
+                    || !crate_mentions(text, name, crate_root).is_empty()
                     || (name.contains("::")
                         && dotted_paths(lang)
                         && !exact_mentions(text, &name.replace("::", ".")).is_empty())
@@ -547,6 +557,19 @@ fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
     } else {
         Vec::new()
     }
+}
+
+/// `crate::name` paths. A bare name can only resolve to the crate root; a
+/// qualified name already carries its module path.
+fn crate_mentions(text: &str, name: &str, crate_root: bool) -> Vec<std::ops::Range<usize>> {
+    if !crate_root && !name.contains("::") {
+        return Vec::new();
+    }
+    let needle = format!("crate::{name}");
+    text.match_indices(&needle)
+        .map(|(start, found)| start..start + found.len())
+        .filter(|range| !inside_identifier(text, range.start, range.end))
+        .collect()
 }
 
 /// Whether the span is part of a path such as `src/run.py`, not a symbol.
@@ -1775,7 +1798,7 @@ impl Db {
             .bind(&file_path)
             .fetch_all(&mut *tx)
             .await?;
-            let Some((symbol_id, body_hash)) = backfill_match(&text, &symbols) else {
+            let Some((symbol_id, body_hash)) = backfill_match(&text, &symbols, &file_path) else {
                 continue;
             };
             let inserted = sqlx::query(
@@ -1982,6 +2005,38 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crate_qualified_references_keep_the_file_attachment() {
+        let symbols = vec![
+            (
+                1,
+                "run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "reset".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("Call crate::run()", &symbols, "src/lib.rs"),
+            Some((1, "body1".to_string()))
+        );
+        assert_eq!(
+            backfill_match("Call crate::run() before reset()", &symbols, "src/lib.rs"),
+            None,
+            "both symbols match, so the file attachment stays"
+        );
+        assert_eq!(
+            backfill_match("Call crate::run()", &symbols, "src/other.rs"),
+            None,
+            "a crate path does not name a symbol outside the crate root"
+        );
+    }
 
     #[test]
     fn a_status_pass_retains_only_requested_declarations() {

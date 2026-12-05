@@ -158,6 +158,11 @@ fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
 #[must_use]
 pub fn head_commit(path: &Path) -> Option<String> {
     let root = repo_root(path)?;
+    // A nested checkout that lost its `.git` makes Git discover the parent.
+    // Its HEAD is not evidence for the stored checkout.
+    if root_key(&root) != root_key(path) {
+        return None;
+    }
     let sha = git(&root, &["rev-parse", "--verify", "HEAD"])?;
     let sha = sha.trim();
     (!sha.is_empty()).then(|| sha.to_string())
@@ -202,8 +207,14 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
         path.parent().unwrap_or(path)
     };
     let mut bytes = git_bytes(start, &["rev-parse", "--show-toplevel"])?;
-    while matches!(bytes.last(), Some(b'\n' | b'\r')) {
+    // Git terminates the path with one LF. A trailing CR is part of the name
+    // on Unix, so only Windows drops the CRLF pair.
+    if bytes.last() == Some(&b'\n') {
         bytes.pop();
+        #[cfg(windows)]
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
     }
     if bytes.is_empty() {
         return None;

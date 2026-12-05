@@ -101,7 +101,7 @@ async fn anchor_corpus_real_history() {
     let mut eligible = Vec::new();
     for file in &changed {
         let saispace_core::db::memory_anchors::AnchorFile::Bytes(bytes) =
-            saispace_core::db::memory_anchors::read_anchor_file(repo.to_str().expect("utf8"), file)
+            saispace_core::db::memory_anchors::read_anchor_file_path(&repo, file)
         else {
             continue;
         };
@@ -167,10 +167,7 @@ async fn anchor_corpus_real_history() {
     let mut new: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
     let mut broken = std::collections::HashSet::new();
     for file in &changed {
-        let bytes = match saispace_core::db::memory_anchors::read_anchor_file(
-            repo.to_str().expect("utf8"),
-            file,
-        ) {
+        let bytes = match saispace_core::db::memory_anchors::read_anchor_file_path(&repo, file) {
             saispace_core::db::memory_anchors::AnchorFile::Bytes(bytes) => bytes,
             // A confirmed deletion is expected to be orphaned, not stale.
             saispace_core::db::memory_anchors::AnchorFile::Missing => continue,

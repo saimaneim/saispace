@@ -29,6 +29,11 @@ tombstones the old one, so refresh cannot move the existing anchor even when
 the file is unchanged. Those updates need an anchor migration or manual
 re-anchoring.
 
+Refresh only rebaselines after the index uses the current `PARSER_VERSION` and
+the indexed and on-disk blobs both match the anchor's saved blob. Reindex an
+unchanged file before the refresh; a source edit keeps the stale verdict until
+the memory is saved again or re-anchored.
+
 ## Other
 
 - `ignore = 0.4.35` walks source files and respects `.gitignore`.
