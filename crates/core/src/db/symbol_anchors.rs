@@ -515,7 +515,11 @@ fn inside_path(text: &str, start: usize, end: usize) -> bool {
 fn mentions_identifier(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(start, found)| {
         let end = start + found.len();
-        !inside_identifier(text, start, end) && !inside_path(text, start, end)
+        let dotted = text[end..]
+            .strip_prefix('.')
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(identifier_continue);
+        !dotted && !inside_identifier(text, start, end) && !inside_path(text, start, end)
     })
 }
 
@@ -566,7 +570,7 @@ fn unchanged_snapshot(
     .is_some()
 }
 
-fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0usize;
     while index < bytes.len() {

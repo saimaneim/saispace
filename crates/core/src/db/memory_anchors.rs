@@ -948,12 +948,6 @@ fn file_anchor_state(
                 let matches = raw.as_ref() == Some(blob)
                     || (anchor.baseline_kind != "worktree" && filtered.as_ref() == Some(blob));
                 if matches && !mode_changed {
-                    if anchor.baseline_kind == "commit" {
-                        let latest = changed_paths(Path::new(&anchor.repo_root), &anchor.head);
-                        if latest.is_none_or(|paths| paths.contains(&anchor.file_path)) {
-                            return AnchorState::Stale;
-                        }
-                    }
                     AnchorState::Fresh
                 } else {
                     AnchorState::Stale
@@ -1385,7 +1379,25 @@ impl Db {
                 // Both the link target and the bytes behind it matter.
                 (symlink_baseline(&root, file), "symlink")
             } else if let Some(blob) = commit_blob(repo_root, commit, file) {
-                (Some(blob), "commit")
+                if origin == "inferred" {
+                    let current = read_anchor_file_path(repo_root, file).bytes();
+                    let raw = current
+                        .as_deref()
+                        .and_then(|bytes| git_blob_hash(repo_root, bytes));
+                    let clean = raw.as_deref() == Some(blob.as_str())
+                        || current.as_deref().is_some_and(|bytes| {
+                            git_blob_hash(repo_root, &crate::db::symbol_anchors::crlf_to_lf(bytes))
+                                .as_deref()
+                                == Some(blob.as_str())
+                        });
+                    if clean {
+                        (Some(blob), "commit")
+                    } else {
+                        (raw, "worktree")
+                    }
+                } else {
+                    (Some(blob), "commit")
+                }
             } else {
                 let root_text = root_key(repo_root);
                 match read_anchor_file(&root_text, file)
