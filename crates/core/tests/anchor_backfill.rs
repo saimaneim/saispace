@@ -258,6 +258,25 @@ async fn backfill_ignores_a_filename_mention_and_accepts_a_dotted_qualified_name
 }
 
 #[tokio::test]
+async fn backfill_does_not_treat_a_rust_method_call_as_a_module_path() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "mod service { pub fn run() {} }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "call", "Call service.run() at startup").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "a value method is not the module function"
+    );
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}
+
+#[tokio::test]
 async fn backfill_matches_a_generic_impl_by_its_plain_type() {
     let repo = Repo::new();
     repo.write("src/lib.rs", "impl<T> Foo<T> { fn run(&self) {} }\n");
@@ -442,5 +461,8 @@ async fn backfill_skips_a_dirty_inferred_capture() {
     db.anchor_memory(id, repo.path(), &[])
         .await
         .expect("anchor");
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+    repo.write("src/lib.rs", "pub fn run() {}\n");
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
 }

@@ -649,3 +649,79 @@ async fn retargeting_a_directory_symlink_is_stale() {
         "identical bytes through a different directory link are stale"
     );
 }
+
+#[tokio::test]
+async fn a_crlf_save_does_not_claim_the_lf_blob_when_git_keeps_line_endings() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    git(repo.path(), &["init", "-q"]);
+    std::fs::write(repo.path().join(".gitattributes"), "*.rs -text\n").expect("attributes");
+    std::fs::create_dir_all(repo.path().join("src")).expect("mkdir");
+    std::fs::write(repo.path().join("src/app.rs"), "fn main() {}\n").expect("write");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "first"]);
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+
+    // The memory captures a CRLF worktree; `-text` means Git would store it
+    // as-is, so the committed LF blob must not become its baseline.
+    std::fs::write(repo.path().join("src/app.rs"), "fn main() {\r\n}\r\n").expect("crlf");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Decision,
+            title: "Entry point".to_string(),
+            content: "See src/app.rs for the entry point.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    db.anchor_memory(memory.id, repo.path(), &[])
+        .await
+        .expect("anchor");
+    let anchors = db.memory_anchors(memory.id).await.expect("anchors");
+    assert_eq!(anchors.len(), 1);
+    assert_eq!(
+        anchors[0].baseline_kind, "worktree",
+        "the clean filter would keep CRLF"
+    );
+
+    std::fs::write(repo.path().join("src/app.rs"), "fn main() {}\n").expect("restore");
+    assert_eq!(
+        db.anchor_states(&[memory.id])
+            .await
+            .expect("states")
+            .get(&memory.id),
+        Some(&AnchorState::Stale)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_non_utf8_changed_name_does_not_mark_a_lookalike_stale() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let repo = tempfile::tempdir().expect("tempdir");
+    git(repo.path(), &["init", "-q"]);
+    let lookalike = "caf\u{FFFD}.rs";
+    std::fs::write(repo.path().join(lookalike), "fn kept() {}\n").expect("lookalike");
+    let raw_name = OsStr::from_bytes(b"caf\xe9.rs");
+    std::fs::write(repo.path().join(raw_name), "fn changed() {}\n").expect("raw name");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "first"]);
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, lookalike, "Kept file").await;
+
+    // Lossy decoding would turn this name into the lookalike above.
+    std::fs::write(repo.path().join(raw_name), "fn changed() { 2 }\n").expect("edit raw name");
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Fresh)
+    );
+}

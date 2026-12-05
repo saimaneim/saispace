@@ -261,8 +261,8 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         let (symbols, broken) =
             parsers.parse_checked_mapped(&relative, &source, lang, offsets.as_deref())?;
         if broken {
-            // A partial tree can hide a symbol that still exists: retire
-            // nothing and keep the previous index and blob for this file.
+            // A partial tree or hash budget can hide a symbol that still
+            // exists: retire nothing and keep the index and blob for this file.
             report.skipped += 1;
             continue;
         }
@@ -367,6 +367,11 @@ mod tests {
                 .env("GIT_COMMITTER_EMAIL", "test@example.com");
             for var in crate::git_history::REPO_ENV_VARS {
                 command.env_remove(var);
+            }
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("GIT_CONFIG_") {
+                    command.env_remove(key);
+                }
             }
             assert!(command.status().expect("git").success());
         };

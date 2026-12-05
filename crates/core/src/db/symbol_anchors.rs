@@ -143,6 +143,7 @@ type FileCacheMap = HashMap<(String, String), (IndexedKey, FileSnapshot)>;
 #[derive(Default)]
 pub(crate) struct FileCache {
     map: FileCacheMap,
+    request: HashMap<(String, String), BTreeSet<(String, String)>>,
     keep_bytes: BTreeSet<(String, String)>,
     filtered: BTreeSet<(String, String)>,
     retained_bytes: usize,
@@ -158,9 +159,34 @@ impl FileCache {
     ) -> Self {
         Self {
             map: FileCacheMap::new(),
+            request: HashMap::new(),
             keep_bytes: files,
             filtered,
             retained_bytes: 0,
+        }
+    }
+
+    /// Keep only the declarations these anchors can ask for, so a status pass
+    /// does not retain every name and hash of a generated file.
+    fn request_symbols(&mut self, rows: &[AnchorDbRow]) {
+        self.request.clear();
+        for row in rows {
+            self.request
+                .entry((row.repo_root.clone(), row.file_path.clone()))
+                .or_default()
+                .insert((row.qualified_name.clone(), row.kind.clone()));
+        }
+        for ((root, file), (_, snapshot)) in &mut self.map {
+            let Some(wanted) = self.request.get(&(root.clone(), file.clone())) else {
+                continue;
+            };
+            if let FileSnapshot::Loaded(LiveFile {
+                symbols: LiveSymbols::Ready { lookup },
+                ..
+            }) = snapshot
+            {
+                lookup.retain(|key, _| wanted.contains(key));
+            }
         }
     }
 
@@ -216,6 +242,10 @@ impl FileCache {
         let keep = self
             .keep_bytes
             .contains(&(root.to_string(), file.to_string()));
+        let wanted = self
+            .request
+            .get(&(root.to_string(), file.to_string()))
+            .cloned();
         let mut kept_len = 0usize;
         let entry = self.map.entry(key).or_insert_with(|| {
             let snapshot = match read_anchor_file(root, file) {
@@ -238,10 +268,17 @@ impl FileCache {
                             Some(symbols) => {
                                 let mut lookup = HashMap::new();
                                 for symbol in symbols {
-                                    lookup.insert(
-                                        (symbol.qualified_name, symbol.kind),
-                                        (symbol.body_hash, symbol.signature_hash),
-                                    );
+                                    if wanted.as_ref().is_none_or(|wanted| {
+                                        wanted.contains(&(
+                                            symbol.qualified_name.clone(),
+                                            symbol.kind.clone(),
+                                        ))
+                                    }) {
+                                        lookup.insert(
+                                            (symbol.qualified_name, symbol.kind),
+                                            (symbol.body_hash, symbol.signature_hash),
+                                        );
+                                    }
                                 }
                                 LiveSymbols::Ready { lookup }
                             }
@@ -401,17 +438,23 @@ async fn index_matches(
     )
 }
 
+/// The languages that spell a qualified path with a dot.
+fn dotted_paths(lang: &str) -> bool {
+    matches!(lang, "python" | "typescript" | "tsx" | "javascript")
+}
+
 /// The single symbol a memory text names, preferring a qualified name.
-fn backfill_match(text: &str, symbols: &[(i64, String, String)]) -> Option<(i64, String)> {
+fn backfill_match(text: &str, symbols: &[(i64, String, String, String)]) -> Option<(i64, String)> {
     let mut rest = text.to_string();
-    for (_, qualified, _) in symbols {
+    for (_, qualified, _, lang) in symbols {
         for name in backfill_aliases(qualified) {
             for range in qualified_mentions(text, &name) {
                 let blank = " ".repeat(range.len());
                 rest.replace_range(range, &blank);
             }
-            if name.contains("::") {
-                // Python and JS spell the same path with a dot.
+            if name.contains("::") && dotted_paths(lang) {
+                // Python and JS spell the same path with a dot; a Rust
+                // `service.run()` is a method call on a value, not `service::run`.
                 for range in exact_mentions(text, &name.replace("::", ".")) {
                     let blank = " ".repeat(range.len());
                     rest.replace_range(range, &blank);
@@ -419,13 +462,14 @@ fn backfill_match(text: &str, symbols: &[(i64, String, String)]) -> Option<(i64,
             }
         }
     }
-    let matches: Vec<&(i64, String, String)> = symbols
+    let matches: Vec<&(i64, String, String, String)> = symbols
         .iter()
-        .filter(|(_, qualified, _)| {
+        .filter(|(_, qualified, _, lang)| {
             let aliases = backfill_aliases(qualified);
             aliases.iter().any(|name| {
                 !qualified_mentions(text, name).is_empty()
                     || (name.contains("::")
+                        && dotted_paths(lang)
                         && !exact_mentions(text, &name.replace("::", ".")).is_empty())
             }) || qualified
                 .rsplit("::")
@@ -434,7 +478,7 @@ fn backfill_match(text: &str, symbols: &[(i64, String, String)]) -> Option<(i64,
         })
         .collect();
     match matches.as_slice() {
-        [(symbol_id, _, body_hash)] => Some((*symbol_id, body_hash.clone())),
+        [(symbol_id, _, body_hash, _)] => Some((*symbol_id, body_hash.clone())),
         _ => None,
     }
 }
@@ -1574,6 +1618,7 @@ impl Db {
         .fetch_all(self.pool())
         .await?;
         let mut cache = FileCache::default();
+        cache.request_symbols(&rows);
         let mut statuses = Vec::with_capacity(rows.len());
         for row in rows {
             statuses.push(Self::checked_status(&row, &mut cache));
@@ -1618,6 +1663,7 @@ impl Db {
         )
         .fetch_all(&mut *tx)
         .await?;
+        cache.request_symbols(&rows);
         let mut statuses = Vec::with_capacity(rows.len());
         for row in rows {
             statuses.push(Self::checked_status(&row, cache));
@@ -1701,8 +1747,8 @@ impl Db {
                 continue;
             }
             let text = format!("{title}\n{content}");
-            let symbols: Vec<(i64, String, String)> = sqlx::query_as(
-                "SELECT id, qualified_name, body_hash FROM symbols
+            let symbols: Vec<(i64, String, String, String)> = sqlx::query_as(
+                "SELECT id, qualified_name, body_hash, lang FROM symbols
                  WHERE repo_root = ?1 AND file_path = ?2 AND removed_at IS NULL",
             )
             .bind(&repo_root)
@@ -1856,6 +1902,7 @@ impl Db {
         .fetch_all(self.pool())
         .await?;
         let mut cache = FileCache::default();
+        cache.request_symbols(&rows);
         let mut results = Vec::with_capacity(rows.len());
         let mut unwritten = 0usize;
         for row in rows {
@@ -1915,6 +1962,48 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_pass_retains_only_requested_declarations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("a.js"),
+            "function one() { return 1; }\nfunction two() { return 2; }\n",
+        )
+        .expect("write");
+        let root = crate::db::memory_anchors::root_key(dir.path());
+        let row = AnchorDbRow {
+            anchor_id: 1,
+            symbol_id: 1,
+            memory_id: Uuid::nil(),
+            repo_root: root.clone(),
+            file_path: "a.js".to_string(),
+            qualified_name: "one".to_string(),
+            kind: "function".to_string(),
+            anchor_kind: "body".to_string(),
+            anchor_hash: "body".to_string(),
+            body_hash: "body".to_string(),
+            signature_hash: "signature".to_string(),
+            removed_at: None,
+            last_commit: None,
+            indexed_blob: None,
+            indexed_version: None,
+            checked_at: None,
+            anchor_parser_version: crate::anchor::PARSER_VERSION.to_string(),
+            anchor_file_blob: "blob".to_string(),
+        };
+        let mut cache = FileCache::default();
+        cache.request_symbols(&[row]);
+        let FileSnapshot::Loaded(LiveFile {
+            symbols: LiveSymbols::Ready { lookup },
+            ..
+        }) = cache.snapshot(&root, "a.js", None, None)
+        else {
+            panic!("the checkout should parse");
+        };
+        let keys: Vec<_> = lookup.keys().cloned().collect();
+        assert_eq!(keys, vec![("one".to_string(), "function".to_string())]);
+    }
 
     async fn anchor_with_sentinel() -> (Db, i64) {
         let db = Db::connect_in_memory().await.expect("db");

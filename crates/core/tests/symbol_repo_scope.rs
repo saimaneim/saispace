@@ -255,6 +255,13 @@ async fn replacing_a_symbol_keeps_an_explicit_file_anchor() {
     db.replace_symbol_anchor(id, old, new, AnchorKind::Body)
         .await
         .expect("replace");
+    let bindings: Vec<i64> =
+        sqlx::query_scalar("SELECT symbol_id FROM symbol_anchors WHERE memory_id = ?1")
+            .bind(id)
+            .fetch_all(db.pool())
+            .await
+            .expect("bindings");
+    assert_eq!(bindings, vec![new]);
 
     let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memory_anchors WHERE memory_id = ?1")
         .bind(id)
