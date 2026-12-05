@@ -477,6 +477,7 @@ struct SaveRequest {
     kind: String,
     topic: Option<String>,
     global: bool,
+    personal: bool,
     triggers: Vec<String>,
     supersedes: Option<Uuid>,
     files: Vec<String>,
@@ -489,6 +490,7 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
         kind,
         topic,
         global,
+        personal,
         triggers,
         supersedes,
         files,
@@ -523,6 +525,13 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
             topic_key: topic,
         })
         .await?;
+    // Apply the scope before superseding: the old and replacement memories
+    // must share it, and a failure must not leave the replacement exportable.
+    // Scope is still a second write; carrying it in the insert (or deleting the
+    // row when this update fails) would close the remaining window.
+    if personal {
+        db.set_memory_scope(saved.id, Visibility::Personal).await?;
+    }
     anchor_saved(db, &saved, project.as_ref(), &files).await;
     let action = if saved.created_at == saved.updated_at {
         ActionKind::Create
@@ -1228,15 +1237,94 @@ async fn get(db: &Db, id: &str, json: bool) -> CliResult<()> {
     Ok(())
 }
 
+/// Reindexes the repository behind a memory's symbol anchors, so a refresh
+/// never records hashes from an outdated index.
+async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
+    let symbols = db.symbol_anchor_status(id).await?;
+    let roots: std::collections::BTreeSet<PathBuf> = symbols
+        .iter()
+        .filter(|symbol| !symbol.repo_root.is_empty())
+        .filter_map(|symbol| saispace_core::db::memory_anchors::native_root(&symbol.repo_root))
+        .filter(|root| root.is_dir())
+        .collect();
+    let file_roots: std::collections::BTreeSet<PathBuf> = db
+        .memory_anchors(id)
+        .await?
+        .iter()
+        .filter_map(|anchor| saispace_core::db::memory_anchors::native_root(&anchor.repo_root))
+        .filter(|root| root.is_dir())
+        .collect();
+    if roots.is_empty() && file_roots.is_empty() {
+        if symbols.is_empty() {
+            return Ok(());
+        }
+        return Err(CliError::Usage(
+            "the anchored symbols have no repository; re-anchor them from their checkout"
+                .to_string(),
+        ));
+    }
+    // A file-only memory needs no index, so it can refresh from anywhere.
+    if !symbols.is_empty() {
+        // A workspace without Git still has symbol anchors; run from inside it.
+        // A file anchor alone may be the only reachable part of the memory.
+        let cwd = std::env::current_dir()?.canonicalize();
+        let inside = cwd.as_ref().is_ok_and(|cwd| {
+            let git_root = saispace_core::db::memory_anchors::repo_root(cwd);
+            roots.iter().chain(file_roots.iter()).any(|root| {
+                let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+                match &git_root {
+                    // A nested checkout has its own root; a prefix match
+                    // would let it refresh the parent's baselines.
+                    Some(git_root) => git_root == &root || cwd == &root,
+                    None => cwd.starts_with(&root),
+                }
+            })
+        });
+        if !inside {
+            return Err(CliError::Usage(
+                "the anchored files are not in this workspace; run the refresh from theirs"
+                    .to_string(),
+            ));
+        }
+    }
+    let mut first_error = None;
+    let mut indexed_any = false;
+    for root in &roots {
+        match saispace_core::anchor::index_repo(db, root, false).await {
+            Ok(_) => indexed_any = true,
+            Err(err) => {
+                first_error.get_or_insert(err);
+            }
+        }
+    }
+    if let Some(err) = &first_error {
+        if !indexed_any && file_roots.is_empty() {
+            return Err(CliError::Usage(format!(
+                "cannot index the anchored checkout: {err}"
+            )));
+        }
+        eprintln!("warning: one anchored checkout could not be indexed: {err}");
+    }
+    Ok(())
+}
+
 async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> CliResult<()> {
+    if refresh.is_none() && limit <= 0 {
+        return Err(CliError::Usage(
+            "--limit must be greater than zero".to_string(),
+        ));
+    }
     if let Some(raw) = refresh {
         let id = db.resolve_memory_id(&raw).await?;
-        let files = db.reanchor_memory(id).await?;
+        index_anchored_repo(db, id).await?;
+        let (files, symbols) = db.reanchor_memory_counts(id).await?;
         crate::out!(
-            "{} re-anchored at HEAD · {} file{}",
+            "{} re-anchored · {} file{} · {} symbol anchor{}",
             short_id(id),
             files,
-            if files == 1 { "" } else { "s" }
+            if files == 1 { "" } else { "s" },
+            symbols,
+            if symbols == 1 { "" } else { "s" }
         );
         return Ok(());
     }
@@ -1435,6 +1523,19 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
                 Some(raw) => Some(db.resolve_memory_id(&raw).await?),
                 None => None,
             };
+            if let Some(old) = supersedes {
+                let previous = db.get_memory(old).await?;
+                let wanted = if personal {
+                    Visibility::Personal
+                } else {
+                    Visibility::Project
+                };
+                if previous.scope != wanted {
+                    return Err(CliError::Usage(
+                        "--supersedes needs the same visibility as the old memory".to_string(),
+                    ));
+                }
+            }
             let id = save(
                 &db,
                 SaveRequest {
@@ -1443,6 +1544,7 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
                     kind,
                     topic,
                     global,
+                    personal,
                     triggers,
                     supersedes,
                     files,
@@ -1451,9 +1553,6 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             .await?;
             // Saving again on a topic without --until makes the fact durable.
             set_until(&db, id, until.as_deref()).await?;
-            if personal {
-                db.set_memory_scope(id, Visibility::Personal).await?;
-            }
         }
         MemoryCommand::List {
             kind,

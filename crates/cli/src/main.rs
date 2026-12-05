@@ -15,6 +15,7 @@ macro_rules! out {
     }};
 }
 
+mod anchor;
 mod bench;
 mod capture;
 mod demo;
@@ -87,6 +88,9 @@ enum Command {
     Learn(learn::LearnCommand),
     #[command(about = "Apply embedded schema migrations, or print their SQL")]
     Migrate(migrate::MigrateArgs),
+    #[command(about = "Index symbols and inspect symbol-level memory anchors")]
+    #[command(subcommand)]
+    Anchor(AnchorCommand),
     #[command(about = "Check the database, index, vault key and connected agents (read-only)")]
     Doctor(doctor::DoctorArgs),
     #[command(about = "Coherence reviews opened when a watched input changes its target")]
@@ -150,6 +154,22 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+pub enum AnchorCommand {
+    #[command(about = "Parse supported files and refresh the symbol index")]
+    Index(anchor::IndexArgs),
+    #[command(about = "Anchor a memory to a symbol present in the index")]
+    Add(anchor::AddArgs),
+    #[command(about = "Recompute every symbol-anchor verdict")]
+    Refresh(anchor::RefreshArgs),
+    #[command(about = "Explain why a memory is fresh, stale or orphaned")]
+    Explain { memory_id: String },
+    #[command(about = "List anchor verdicts")]
+    Status { memory_id: Option<String> },
+    #[command(about = "Resolve legacy file anchors to symbols when unambiguous")]
+    Backfill,
+}
+
+#[derive(Subcommand)]
 enum ImportCommand {
     #[command(
         about = "Import engram observations and sessions (same as `sai memory import-engram`)"
@@ -186,6 +206,7 @@ fn main() -> ExitCode {
         Command::Link(cmd) => link::run(&cmd),
         Command::Learn(cmd) => learn::run(&cmd),
         Command::Migrate(args) => migrate::run(&args),
+        Command::Anchor(cmd) => anchor::run(&cmd),
         Command::Drift(args) => drift::run(&args),
         Command::Doctor(args) => doctor::run(&args),
         Command::Upgrade(args) => upgrade::run(&args),

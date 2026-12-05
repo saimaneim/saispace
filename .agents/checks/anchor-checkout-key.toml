@@ -1,0 +1,14 @@
+id = "anchor-checkout-key"
+description = "Persisted checkout roots use root_key, never a lossy path"
+severity = "warn"
+files = [
+    "crates/core/src/anchor/index.rs",
+    "crates/core/src/db/memory_anchors.rs",
+    "crates/core/src/db/symbol_anchors.rs",
+]
+
+[check]
+kind = "forbid"
+multiline = true
+within = '(?s)(\.bind\s*\([^;]*(?:root|checkout_key)[^;]*|(?:INSERT|UPDATE)\s+[^;]*(?:repo_root|checkout_key)[^;]*|let\s+(?:repo_root|checkout_key)\s*(?::[^=;]+)?=[^;]*)'
+pattern = '(to_string_lossy\s*\(\s*\)|display\s*\(\s*\)\s*\.\s*to_string\s*\(\s*\)|format!\s*\([^;\n]*\.\s*display\s*\(\s*\))'

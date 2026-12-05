@@ -48,6 +48,21 @@ search checks only its own candidates: a changed file marks the memory
 than hidden. Outside a repository nothing is anchored and the save works the
 same.
 
+### Symbol anchors
+
+```sh
+sai anchor index [--full]             # parse Rust, Python, TS/JS and Go
+sai anchor add <memory> --symbol <name> --file <path> [--kind body|signature] [--replace <old> [--replace-file <path>]]
+sai anchor refresh [--explain]        # recompute verdicts
+sai anchor explain <memory>           # hashes, reason and commit
+sai anchor status [<memory>]          # current verdicts
+sai anchor backfill                   # resolve legacy file anchors
+```
+
+`body` ignores comments, whitespace and reformatting; `signature` ignores body
+changes. See [symbol-anchoring.md](symbol-anchoring.md) for the exact policy
+and the qualified-name convention per language.
+
 ### Capturing commits
 
 ```sh

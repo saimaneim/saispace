@@ -20,6 +20,7 @@ pub const REPO_ENV_VARS: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE",
     "GIT_PREFIX",
+    "GIT_CONFIG",
 ];
 const FIELD: char = '\u{1f}';
 

@@ -181,17 +181,61 @@ fn explain_findings(findings: &[Finding], root: &Path) {
         if !shown.insert(finding.path.clone()) {
             continue;
         }
-        let absolute = absolute(root, Path::new(&finding.path));
+        // Finding paths are relative to the project root, not the CWD.
+        let joined = {
+            let path = Path::new(&finding.path);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.join(path)
+            }
+        };
+        let literal = joined.clone();
+        let absolute = joined.canonicalize().unwrap_or(joined);
         let repo = saispace_core::db::memory_anchors::repo_root(&absolute)
             .unwrap_or_else(|| root.to_path_buf());
-        if let Ok(Some(title)) = runtime.block_on(db.memory_for_file(&repo, &finding.path)) {
-            let _ = root;
-            crate::out!(
-                "    why: {} {}",
-                title,
-                crate::style::dim(format!("(sai memory search {})", finding.path))
-            );
+        // A nested checkout stores paths relative to itself, not to `root`.
+        let relative = absolute
+            .strip_prefix(&repo)
+            .ok()
+            .and_then(Path::to_str)
+            .map_or_else(|| finding.path.clone(), path_key);
+        let mut candidates = vec![(repo, relative)];
+        // A file anchor attached through a symlink stores the alias path, not
+        // the canonical target, so try the path the finding names as well.
+        if let Some(alias_repo) = saispace_core::db::memory_anchors::repo_root(&literal)
+            && let Ok(alias_relative) = literal.strip_prefix(&alias_repo)
+            && let Some(alias_relative) = alias_relative.to_str()
+        {
+            let alias_relative = path_key(alias_relative);
+            if !candidates.iter().any(|(candidate_repo, path)| {
+                candidate_repo == &alias_repo && path == &alias_relative
+            }) {
+                candidates.push((alias_repo, alias_relative));
+            }
         }
+        for (candidate_repo, candidate_path) in candidates {
+            if let Ok(Some(title)) =
+                runtime.block_on(db.memory_for_file(&candidate_repo, &candidate_path))
+            {
+                crate::out!(
+                    "    why: {} {}",
+                    title,
+                    crate::style::dim(format!("(sai memory search {})", finding.path))
+                );
+                break;
+            }
+        }
+    }
+}
+
+/// The stored path key: Windows separators become `/`, while a Unix filename
+/// keeps a literal backslash.
+fn path_key(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
     }
 }
 

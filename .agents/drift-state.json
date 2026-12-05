@@ -1,17 +1,17 @@
 [
   {
     "link_id": "cli-docs-drift",
-    "source_hash": "bbefd3e8ee3cd185",
+    "source_hash": "7b59f74b1c8ff6ea",
     "target_ref": "docs/cli.md##CLI reference",
     "status": "acked",
-    "ack_reason": "sai migrate is documented in docs/cli.md; the lint allow adds no command"
+    "ack_reason": "baseline"
   },
   {
     "link_id": "mcp-docs-drift",
-    "source_hash": "f8f29b654285fe1d",
+    "source_hash": "c2ca082a8b40edf9",
     "target_ref": "docs/mcp.md##Tools",
     "status": "acked",
-    "ack_reason": "docs/mcp.md links the new contract; the tool list is unchanged and snapshotted"
+    "ack_reason": "docs/mcp.md describes mem_anchor_status and its unknown id error"
   },
   {
     "link_id": "release-docs-drift",

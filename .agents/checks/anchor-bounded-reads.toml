@@ -1,0 +1,16 @@
+id = "anchor-bounded-reads"
+description = "Anchor reads go through the bounded checkout reader, never plain fs::read"
+severity = "warn"
+files = [
+    "crates/core/src/anchor/**/*.rs",
+    "crates/core/src/db/memory_anchors.rs",
+    "crates/core/src/db/symbol_anchors.rs",
+]
+
+[check]
+kind = "forbid"
+multiline = true
+# Full-line comments are ignored. A trailing `// ...` after code is not:
+# keep read names out of those, or `--strict` will report this rule.
+unless_line = '^\s*(//.*|/\*.*\*/\s*|/\*([^*]|\*[^/])*|\*([^/]([^*]|\*[^/])*)?|\*/\s*)$'
+pattern = '\b(?:std\s*::\s*)?fs\s*::\s*read(_to_string)?\b|\buse\s+(std::)?fs::\{?[^;\n]*\bread(_to_string)?\b'
