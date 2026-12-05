@@ -416,3 +416,31 @@ async fn backfill_skips_migrated_explicit_rows() {
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
     assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
 }
+
+#[tokio::test]
+async fn backfill_ignores_a_bare_name_before_a_dotted_missing_member() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub struct Client;\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "client", "Client.missing() is not implemented.").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}
+
+#[tokio::test]
+async fn backfill_skips_a_dirty_inferred_capture() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn run() {}\n");
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "runner", "src/lib.rs has run.").await;
+    repo.write("src/lib.rs", "pub fn run() { 2 }\n");
+    db.anchor_memory(id, repo.path(), &[])
+        .await
+        .expect("anchor");
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
+}

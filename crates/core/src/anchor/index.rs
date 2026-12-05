@@ -378,6 +378,13 @@ mod tests {
             "core.excludesFile",
             excludes.to_str().expect("utf8"),
         ]);
+        let attributes = dir.path().join("no-attributes");
+        std::fs::write(&attributes, "").expect("attributes");
+        run(&[
+            "config",
+            "core.attributesFile",
+            attributes.to_str().expect("utf8"),
+        ]);
         std::fs::write(dir.path().join("lib.rs"), "pub fn a() -> i32 { 1 }\n").expect("write");
         run(&["add", "."]);
         run(&[

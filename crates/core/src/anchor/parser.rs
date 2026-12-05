@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-38";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-40";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -676,6 +676,18 @@ fn optional_comma_parent(parent: Node<'_>) -> bool {
     )
 }
 
+fn single_arrow_parameter(node: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = node.walk();
+    let children: Vec<Node<'_>> = node
+        .named_children(&mut cursor)
+        .filter(|child| !child.kind().contains("comment"))
+        .collect();
+    match children.as_slice() {
+        [child] if child.kind() == "identifier" => Some(*child),
+        _ => None,
+    }
+}
+
 fn tuple_belongs_to_return(node: Node<'_>) -> bool {
     let mut parent = node.parent();
     while let Some(current) = parent {
@@ -1190,7 +1202,7 @@ fn macro_doc_comment(node: Node<'_>, source: &str, lang: Lang) -> bool {
         return false;
     }
     let text = &source[node.byte_range()];
-    text.starts_with("///")
+    (text.starts_with("///") && !text.starts_with("////"))
         || text.starts_with("//!")
         || text.starts_with("/**")
         || text.starts_with("/*!")
@@ -1273,6 +1285,17 @@ fn collect_tokens(
     }
     // A JSX child with only a comment renders nothing.
     if node.kind() == "jsx_expression" && jsx_expression_is_empty(node) {
+        return;
+    }
+    // `(x) =>` and `x =>` are the same arrow parameter.
+    if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript)
+        && node.kind() == "formal_parameters"
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "arrow_function")
+        && let Some(child) = single_arrow_parameter(node)
+    {
+        collect_tokens(child, source, end_byte, depth, out, lang);
         return;
     }
     // `return a, b` and `return (a, b)` return the same tuple.
@@ -1571,15 +1594,18 @@ fn build_symbol(node: Node<'_>, source: &str, file_path: &str, lang: Lang) -> Op
     // Declarations keep syntax on wrappers: `export`, `declare`, decorators.
     let mut signature_root = node;
     while let Some(parent) = signature_root.parent() {
-        let wrapper = matches!(
-            (lang, parent.kind()),
+        let wrapper = match (lang, parent.kind()) {
             (Lang::Python, "decorated_definition")
-                | (
-                    Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
-                    "export_statement" | "ambient_declaration" | "lexical_declaration"
-                        | "variable_declaration"
-                ) if parent.named_child_count() == 1
-        );
+            | (
+                Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+                "export_statement" | "ambient_declaration",
+            ) => true,
+            (
+                Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+                "lexical_declaration" | "variable_declaration",
+            ) => parent.named_child_count() == 1,
+            _ => false,
+        };
         if !wrapper {
             break;
         }
@@ -2184,6 +2210,14 @@ mod tools {
             signature("export const run = x => x + 1;\n"),
             signature("const run = x => x + 1;\n")
         );
+        assert_eq!(
+            signature("const run = x => x;\n"),
+            signature("const run = (x) => x;\n")
+        );
+        assert_ne!(
+            signature("export function run() {}\n"),
+            signature("function run() {}\n")
+        );
         assert_ne!(
             signature("const run = x => x + 1;\n"),
             signature("let run = x => x + 1;\n")
@@ -2450,6 +2484,11 @@ mod tools {
             body("fn f() { probe!(/** one */); }"),
             body("fn f() { probe!(/** two */); }"),
             "doc attributes are macro input"
+        );
+        assert_eq!(
+            body("fn f() { probe!(\n//// one\n); }"),
+            body("fn f() { probe!(\n//// two\n); }"),
+            "//// is an ordinary comment"
         );
         assert_eq!(
             body("fn f() { joint!(++); }"),
