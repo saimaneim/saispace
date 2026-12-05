@@ -153,6 +153,49 @@ async fn an_oversized_commit_anchor_stays_fresh_through_git() {
 }
 
 #[tokio::test]
+async fn an_inferred_oversized_clean_file_keeps_the_commit_baseline() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let oversized = usize::try_from(saispace_core::db::memory_anchors::MAX_ANCHOR_FILE_BYTES)
+        .expect("limit")
+        + 1;
+    std::fs::create_dir_all(repo.path().join("src")).expect("mkdir");
+    std::fs::write(repo.path().join("src/big.rs"), vec![0_u8; oversized]).expect("write");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "big"]);
+
+    // No explicit --file: the text names the file, so the anchor is inferred.
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Decision,
+            title: "Big file".to_string(),
+            content: "See src/big.rs for the entry point.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    db.anchor_memory(memory.id, repo.path(), &[])
+        .await
+        .expect("anchor");
+
+    let anchors = db.memory_anchors(memory.id).await.expect("anchors");
+    assert_eq!(anchors.len(), 1, "{anchors:?}");
+    assert_eq!(anchors[0].baseline_kind, "commit");
+    assert_eq!(
+        db.anchor_states(&[memory.id])
+            .await
+            .expect("states")
+            .get(&memory.id),
+        Some(&AnchorState::Fresh)
+    );
+}
+
+#[tokio::test]
 async fn paths_in_the_text_are_found_and_absolute_ones_ignored() {
     let repo = tempfile::tempdir().expect("tempdir");
     init_repo(repo.path());
@@ -686,7 +729,7 @@ async fn a_crlf_save_does_not_claim_the_lf_blob_when_git_keeps_line_endings() {
     git(repo.path(), &["init", "-q"]);
     std::fs::write(repo.path().join(".gitattributes"), "*.rs -text\n").expect("attributes");
     std::fs::create_dir_all(repo.path().join("src")).expect("mkdir");
-    std::fs::write(repo.path().join("src/app.rs"), "fn main() {}\n").expect("write");
+    std::fs::write(repo.path().join("src/app.rs"), "fn main() {\n}\n").expect("write");
     git(repo.path(), &["add", "."]);
     git(repo.path(), &["commit", "-qm", "first"]);
 
@@ -695,7 +738,8 @@ async fn a_crlf_save_does_not_claim_the_lf_blob_when_git_keeps_line_endings() {
         .expect("db");
 
     // The memory captures a CRLF worktree; `-text` means Git would store it
-    // as-is, so the committed LF blob must not become its baseline.
+    // as-is, so the committed LF blob must not become its baseline even though
+    // the only difference is line endings.
     std::fs::write(repo.path().join("src/app.rs"), "fn main() {\r\n}\r\n").expect("crlf");
     let memory = db
         .save_memory(SaveMemoryInput {
@@ -718,7 +762,7 @@ async fn a_crlf_save_does_not_claim_the_lf_blob_when_git_keeps_line_endings() {
         "the clean filter would keep CRLF"
     );
 
-    std::fs::write(repo.path().join("src/app.rs"), "fn main() {}\n").expect("restore");
+    std::fs::write(repo.path().join("src/app.rs"), "fn main() {\n}\n").expect("restore");
     assert_eq!(
         db.anchor_states(&[memory.id])
             .await

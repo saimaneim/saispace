@@ -571,6 +571,10 @@ fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
 
 /// `crate::name` paths. A bare name can only resolve to the crate root; a
 /// qualified name already carries its module path.
+///
+/// Only `src/lib.rs` and `src/main.rs` count as roots. A workspace member under
+/// `crates/*/src/lib.rs` and the module tree inside a crate are not resolved, so
+/// a `crate::` reference that names a sibling file still matches this one.
 fn crate_mentions(text: &str, name: &str, crate_root: bool) -> Vec<std::ops::Range<usize>> {
     if !crate_root && !name.contains("::") {
         return Vec::new();
@@ -1966,6 +1970,9 @@ impl Db {
                 row.anchor_hash = hash;
                 row.anchor_parser_version = crate::anchor::PARSER_VERSION.to_string();
                 row.checked_at = Some(checked_at);
+                // Each rebaseline drops the verified observation. Reusing it
+                // needs a cache keyed by the parser version too; until then a
+                // batch of anchors on one large file re-reads it per anchor.
                 cache.forget(&row.repo_root, &row.file_path);
             }
             let mut status = Self::checked_status(&row, &mut cache);

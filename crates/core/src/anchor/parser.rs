@@ -590,7 +590,10 @@ fn go_receiver(node: Node<'_>, source: &str) -> Option<String> {
                 break;
             }
             let mut pointer_cursor = ty.walk();
-            let Some(inner) = ty.named_children(&mut pointer_cursor).next() else {
+            let Some(inner) = ty
+                .named_children(&mut pointer_cursor)
+                .find(|child| !child.kind().contains("comment"))
+            else {
                 break;
             };
             ty = inner;
@@ -2069,6 +2072,8 @@ impl ParserCache {
 
 /// Hard cap on token headers held for one symbol. The byte budget catches
 /// dense text; this catches millions of tiny tokens before they allocate.
+/// The cap is checked after collection: streaming the tokens into the hasher
+/// would enforce it before allocation, which needs the hash to accept tokens.
 const MAX_TOKENS_PER_SYMBOL: usize = 1_000_000;
 
 fn tokens_full(tokens: &[Token]) -> bool {
@@ -2124,9 +2129,19 @@ fn hash_budget(source_len: usize) -> usize {
 ///
 /// # Errors
 ///
-/// Returns an error if the grammar cannot be loaded or the query is invalid.
+/// Returns an error if the grammar cannot be loaded, the query is invalid, or
+/// extraction stops early. Callers that can keep a partial inventory should use
+/// [`parse_file_checked`].
 pub fn parse_file(path: &str, source: &str, lang: Lang) -> CoreResult<Vec<ParsedSymbol>> {
-    ParserCache::default().parse(path, source, lang)
+    let (symbols, incomplete) = ParserCache::default().parse_checked(path, source, lang)?;
+    if incomplete {
+        // A syntax error or a spent budget can drop symbols; publishing that
+        // as the whole file would tombstone what the parser never reached.
+        return Err(CoreError::Validation(format!(
+            "{path} could not be parsed completely"
+        )));
+    }
+    Ok(symbols)
 }
 
 /// Like [`parse_file`], and also reports a tree with syntax errors.
@@ -2626,7 +2641,7 @@ mod tools {
             });
             let (symbols, incomplete) = parse_file_checked(
                 "a.js",
-                &format!("function outer() {inner}\n"),
+                &format!("function outer() {{ {inner} }}\n"),
                 Lang::JavaScript,
             )
             .unwrap();
@@ -2715,19 +2730,24 @@ mod tools {
     #[test]
     fn comments_do_not_consume_the_hash_budget() {
         let source = |comment: &str| {
-            let inner = (0..40).fold(format!("const f = {comment} x => x;"), |inner, _| {
-                format!("{{ {inner} }}")
+            // Nested functions, not blocks: every enclosing symbol revisits
+            // the comment, so hashing its raw span would exhaust the budget.
+            // The pad keeps the minimum budget from hiding that: it is charged
+            // once, while the comment would be charged once per enclosure.
+            let inner = (0..40).fold(format!("const f = {comment} x => x;"), |inner, level| {
+                format!("function g{level}() {{ {inner} }}")
             });
+            let pad = format!("const pad = \"{}\";\n", "p".repeat(64 * 1024));
             parse_file_checked(
                 "a.js",
-                &format!("function outer() {inner}\n"),
+                &format!("{pad}function outer() {{ {inner} }}\n"),
                 Lang::JavaScript,
             )
             .unwrap()
         };
         let (thin, incomplete) = source("/* note */");
         assert!(!incomplete);
-        let (fat, incomplete) = source(&format!("/* {} */", "x".repeat(16 * 1024)));
+        let (fat, incomplete) = source(&format!("/* {} */", "x".repeat(512 * 1024)));
         assert!(!incomplete, "a comment is trivia for the budget");
         let body = |symbols: &[ParsedSymbol]| {
             symbols
@@ -3565,6 +3585,18 @@ mod tools {
         let symbols = parse_file(
             "a.go",
             "package p\nfunc (/* first */ t T /* last */) Run() {}\n",
+            Lang::Go,
+        )
+        .unwrap();
+        assert!(
+            symbols
+                .iter()
+                .any(|symbol| symbol.qualified_name == "T::Run"),
+            "{symbols:?}"
+        );
+        let symbols = parse_file(
+            "a.go",
+            "package p\ntype T struct{}\nfunc (t * /* note */ T) Run() {}\n",
             Lang::Go,
         )
         .unwrap();

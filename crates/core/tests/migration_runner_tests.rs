@@ -452,6 +452,8 @@ async fn root_key_migration_merges_duplicate_spellings() {
         "C:/repo",
         "/work/team\\repo",
         "/work/team/repo",
+        "/:team\\repo",
+        "/:team/repo",
         "\\\\server\\share\\repo",
         "//server/share/repo",
     ] {
@@ -478,6 +480,8 @@ async fn root_key_migration_merges_duplicate_spellings() {
         "C:/repo".to_string(),
         "/work/team\\repo".to_string(),
         "/work/team/repo".to_string(),
+        "/:team\\repo".to_string(),
+        "/:team/repo".to_string(),
         "//server/share/repo".to_string(),
     ];
     expected.sort();

@@ -13,7 +13,10 @@ WHERE repo_root LIKE '\\?\UNC\%';
 UPDATE OR IGNORE symbols
 SET repo_root = replace(replace(repo_root, '\\?\', ''), '\', '/')
 WHERE repo_root LIKE '%\%' AND repo_root NOT LIKE '\\?\UNC\%'
-  AND (repo_root LIKE '_:%' OR repo_root LIKE '\\?\%');
+  AND ((substr(repo_root, 1, 1) GLOB '[A-Za-z]'
+        AND substr(repo_root, 2, 1) = ':'
+        AND (substr(repo_root, 3, 1) = '\' OR substr(repo_root, 3, 1) = '/'))
+       OR repo_root LIKE '\\?\%');
 
 UPDATE OR IGNORE symbol_parse_meta
 SET repo_root = replace(replace(repo_root, '\\?\UNC\', '//'), '\', '/')
@@ -22,7 +25,10 @@ WHERE repo_root LIKE '\\?\UNC\%';
 UPDATE OR IGNORE symbol_parse_meta
 SET repo_root = replace(replace(repo_root, '\\?\', ''), '\', '/')
 WHERE repo_root LIKE '%\%' AND repo_root NOT LIKE '\\?\UNC\%'
-  AND (repo_root LIKE '_:%' OR repo_root LIKE '\\?\%');
+  AND ((substr(repo_root, 1, 1) GLOB '[A-Za-z]'
+        AND substr(repo_root, 2, 1) = ':'
+        AND (substr(repo_root, 3, 1) = '\' OR substr(repo_root, 3, 1) = '/'))
+       OR repo_root LIKE '\\?\%');
 
 UPDATE OR IGNORE memory_anchors
 SET repo_root = replace(replace(repo_root, '\\?\UNC\', '//'), '\', '/')
@@ -31,4 +37,7 @@ WHERE repo_root LIKE '\\?\UNC\%';
 UPDATE OR IGNORE memory_anchors
 SET repo_root = replace(replace(repo_root, '\\?\', ''), '\', '/')
 WHERE repo_root LIKE '%\%' AND repo_root NOT LIKE '\\?\UNC\%'
-  AND (repo_root LIKE '_:%' OR repo_root LIKE '\\?\%');
+  AND ((substr(repo_root, 1, 1) GLOB '[A-Za-z]'
+        AND substr(repo_root, 2, 1) = ':'
+        AND (substr(repo_root, 3, 1) = '\' OR substr(repo_root, 3, 1) = '/'))
+       OR repo_root LIKE '\\?\%');
