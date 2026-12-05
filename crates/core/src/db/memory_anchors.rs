@@ -932,9 +932,31 @@ fn parse_symbols(
 
 /// Whether a file anchor needs a checkout-wide diff.
 fn needs_diff(blob: Option<&str>, baseline: &str) -> bool {
-    // A symlink needs the diff too: its link text can match while the index
-    // already holds a retarget that the next commit would apply.
-    blob.is_none() || !matches!(baseline, "worktree")
+    blob.is_none() || !matches!(baseline, "worktree" | "symlink")
+}
+
+/// Whether the index holds a symlink change relative to HEAD. The worktree
+/// diff cannot answer this: an anchor saved after an unstaged retarget already
+/// records the new link while HEAD still has the old one, so only the staged
+/// diff means the next commit would change it.
+fn symlink_index_changed(root: &str, file: &str) -> bool {
+    let Some(root) = native_root(root) else {
+        return true;
+    };
+    git(
+        &root,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "--cached",
+            "--quiet",
+            "--no-renames",
+            "HEAD",
+            "--",
+            file,
+        ],
+    )
+    .is_none()
 }
 
 /// Whether the saved commit's path differs in the worktree or the index.
@@ -1096,7 +1118,7 @@ fn file_anchor_state(
                     symlink_baseline(&anchor.repo_root, &anchor.file_path),
                     anchor.blob_sha.as_ref(),
                 ) && &current == saved
-                    && !changed_since(anchor, changed)
+                    && !symlink_index_changed(&anchor.repo_root, &anchor.file_path)
                 {
                     AnchorState::Fresh
                 } else {
@@ -1117,7 +1139,8 @@ fn file_anchor_state(
             legacy_symlink_blob(&anchor.repo_root, &path),
         )
     {
-        return if &link_blob == blob && !changed_since(anchor, changed) {
+        return if &link_blob == blob && !symlink_index_changed(&anchor.repo_root, &anchor.file_path)
+        {
             AnchorState::Fresh
         } else {
             AnchorState::Stale

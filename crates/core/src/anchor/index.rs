@@ -111,6 +111,10 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let repo_root = crate::db::memory_anchors::root_key(root);
     let head = head_commit(root);
     let stored_commit = db.last_symbol_commit(&repo_root).await?;
+    // An unborn Git checkout has no HEAD and no stored commit, so its
+    // provenance is not persisted: after an unmount the next run cannot tell
+    // it from a workspace that never used Git. Persisting that flag needs a
+    // per-root settings row; until then only committed checkouts are guarded.
     let git_checkout = head.is_some() || stored_commit.is_some();
     let last = if full { None } else { stored_commit };
     let changed = if full {
