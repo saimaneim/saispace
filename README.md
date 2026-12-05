@@ -110,11 +110,12 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX GIT_CONFIG
 cd "$(mktemp -d)"
 export SAISPACE_DB_PATH="$(mktemp -d)/saispace.db"
+unset SAISPACE_PROJECT
 git init
 git config user.name demo
 git config user.email demo@example.com
 printf 'fn add(a: i32, b: i32) -> i32 { a + b }\n' > lib.rs
-git add . && git commit -qm initial
+git add . && git -c commit.gpgSign=false commit -qm initial
 sai init demo
 sai anchor index --full
 # indexed 1 file(s), 1 symbol(s), 0 skipped, 0 removed
@@ -136,7 +137,7 @@ sai anchor explain "$MID"
 #   lib.rs:function anchor_hash=<hash> current_hash=<hash> reason=- commit=<sha>
 
 printf 'fn add(a: i32, b: i32) -> i32 { a + b + 1 }\n' > lib.rs
-git add . && git commit -qm "change body"
+git add . && git -c commit.gpgSign=false commit -qm "change body"
 sai anchor index
 # indexed 1 file(s), 1 symbol(s), 0 skipped, 0 removed
 

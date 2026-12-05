@@ -279,22 +279,42 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
                     .await?;
             }
             if old_id.is_none() {
-                old_id = db
+                let named = db
                     .symbol_id_anywhere(memory_id, &repo_root, &old_file, old_symbol)
                     .await?;
-            }
-            if old_id.is_none() && old_lookup != old_file {
-                old_id = db
-                    .symbol_id_anywhere(memory_id, &repo_root, &old_lookup, old_symbol)
-                    .await?;
+                let canonical = if old_lookup == old_file {
+                    None
+                } else {
+                    db.symbol_id_anywhere(memory_id, &repo_root, &old_lookup, old_symbol)
+                        .await?
+                };
+                old_id = match (named, canonical) {
+                    (Some(a), Some(b)) if a != b => {
+                        return Err(CliError::Usage(format!(
+                            "old symbol '{old_symbol}' matches different bindings in two \
+                             checkouts; run the replacement from the right one"
+                        )));
+                    }
+                    (a, b) => a.or(b),
+                };
             }
             if old_id.is_none() {
-                old_id = db.symbol_id_any(&repo_root, &old_file, old_symbol).await?;
-            }
-            if old_id.is_none() && old_lookup != old_file {
-                old_id = db
-                    .symbol_id_any(&repo_root, &old_lookup, old_symbol)
-                    .await?;
+                let named = db.symbol_id_any(&repo_root, &old_file, old_symbol).await?;
+                let canonical = if old_lookup == old_file {
+                    None
+                } else {
+                    db.symbol_id_any(&repo_root, &old_lookup, old_symbol)
+                        .await?
+                };
+                old_id = match (named, canonical) {
+                    (Some(a), Some(b)) if a != b => {
+                        return Err(CliError::Usage(format!(
+                            "old symbol '{old_symbol}' matches different bindings in two \
+                             checkouts; run the replacement from the right one"
+                        )));
+                    }
+                    (a, b) => a.or(b),
+                };
             }
             let Some(old_id) = old_id else {
                 return Err(CliError::Usage(format!(

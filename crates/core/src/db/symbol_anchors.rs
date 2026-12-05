@@ -465,8 +465,11 @@ async fn symbol_has_no_body(
     let Some(source) = crate::anchor::decode_source(file, bytes) else {
         return Ok(false);
     };
+    // Stored offsets point at the original file, which may start with a BOM;
+    // the decoded text has it removed.
+    let bom = usize::from(bytes.starts_with(b"\xef\xbb\xbf")) * 3;
     Ok(source
-        .get(start..end)
+        .get(start.saturating_sub(bom)..end.saturating_sub(bom))
         .is_some_and(|slice| slice.trim_end().ends_with(';')))
 }
 
@@ -609,10 +612,6 @@ fn backfill_aliases(qualified: &str) -> Vec<String> {
 
 /// Whether the span sits inside a longer identifier or a `Type::name` path.
 /// A single prose colon (`stable: returns one`) is still a boundary.
-fn inside_identifier(text: &str, start: usize, end: usize) -> bool {
-    inside_identifier_at(text, start, end, false)
-}
-
 fn inside_identifier_at(text: &str, start: usize, end: usize, turbofish: bool) -> bool {
     let left = &text[..start];
     let right = &text[end..];
@@ -623,14 +622,19 @@ fn inside_identifier_at(text: &str, start: usize, end: usize, turbofish: bool) -
         || left.trim_end().ends_with("::")
         || left.ends_with('.')
         || right.chars().next().is_some_and(identifier_continue)
-        || (right.starts_with("::") && !turbofish)
+        || (right.trim_start().starts_with("::") && !turbofish)
 }
 
 /// Byte ranges where `text` names the full `name`, not part of a longer one.
 fn exact_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
     text.match_indices(name)
         .map(|(start, found)| start..start + found.len())
-        .filter(|range| !inside_identifier(text, range.start, range.end))
+        .filter(|range| {
+            let right = &text[range.end..];
+            // `tools::run::<u8>()` still names `tools::run`.
+            let turbofish = right.trim_start().starts_with("::<") && path_ends(right);
+            !inside_identifier_at(text, range.start, range.end, turbofish)
+        })
         .collect()
 }
 
@@ -745,7 +749,7 @@ fn mentions_identifier(text: &str, name: &str, rust: bool) -> bool {
             .strip_prefix('.')
             .and_then(|rest| rest.chars().next())
             .is_some_and(identifier_continue);
-        let turbofish = rust && right.starts_with("::<") && path_ends(right);
+        let turbofish = rust && right.trim_start().starts_with("::<") && path_ends(right);
         !dotted
             && !inside_identifier_at(text, start, end, turbofish)
             && !inside_path(text, start, end)
