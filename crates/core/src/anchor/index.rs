@@ -318,6 +318,10 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             root.display()
         )));
     }
+    // Parsing and retirement are separate writes: a retirement failure can
+    // leave the new symbols published with the old marker. One encompassing
+    // transaction would roll both back; the insert and removal paths are
+    // separate today.
     let (removed, symbols, stored, vanished) = db
         .index_files(&repo_root, root, &parsed_files, head.as_deref())
         .await?;

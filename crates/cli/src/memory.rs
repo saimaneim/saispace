@@ -527,6 +527,8 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
         .await?;
     // Apply the scope before superseding: the old and replacement memories
     // must share it, and a failure must not leave the replacement exportable.
+    // Scope is still a second write; carrying it in the insert (or deleting the
+    // row when this update fails) would close the remaining window.
     if personal {
         db.set_memory_scope(saved.id, Visibility::Personal).await?;
     }

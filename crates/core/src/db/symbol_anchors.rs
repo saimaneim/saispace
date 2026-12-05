@@ -465,17 +465,19 @@ fn backfill_match(
     let mut rest = text.to_string();
     for (_, qualified, _, lang) in symbols {
         for name in backfill_aliases(qualified) {
-            for range in qualified_mentions(text, &name) {
-                let blank = " ".repeat(range.len());
-                rest.replace_range(range, &blank);
-            }
-            if lang.as_str() == "rust" {
-                for range in crate_mentions(text, &name, crate_root)
-                    .into_iter()
-                    .chain(self_mentions(text, &name))
-                {
+            for spelling in name_spellings(&name) {
+                for range in qualified_mentions(text, &spelling) {
                     let blank = " ".repeat(range.len());
                     rest.replace_range(range, &blank);
+                }
+                if lang.as_str() == "rust" {
+                    for range in crate_mentions(text, &spelling, crate_root)
+                        .into_iter()
+                        .chain(self_mentions(text, &spelling))
+                    {
+                        let blank = " ".repeat(range.len());
+                        rest.replace_range(range, &blank);
+                    }
                 }
             }
             if name.contains("::") && dotted_paths(lang) {
@@ -500,15 +502,16 @@ fn backfill_match(
             let aliases = backfill_aliases(qualified);
             let is_rust = lang.as_str() == "rust";
             aliases.iter().any(|name| {
-                !qualified_mentions(text, name).is_empty()
-                    || (is_rust
-                        && (!crate_mentions(text, name, crate_root).is_empty()
-                            || !self_mentions(text, name).is_empty()))
-                    || (name.contains("::")
-                        && dotted_paths(lang)
-                        && (!exact_mentions(text, &name.replace("::", ".")).is_empty()
-                            || (matches!(lang.as_str(), "typescript" | "tsx" | "javascript")
-                                && !exact_mentions(text, &name.replace("::", "?.")).is_empty())))
+                name_spellings(name).into_iter().any(|spelling| {
+                    !qualified_mentions(text, &spelling).is_empty()
+                        || (is_rust
+                            && (!crate_mentions(text, &spelling, crate_root).is_empty()
+                                || !self_mentions(text, &spelling).is_empty()))
+                }) || (name.contains("::")
+                    && dotted_paths(lang)
+                    && (!exact_mentions(text, &name.replace("::", ".")).is_empty()
+                        || (matches!(lang.as_str(), "typescript" | "tsx" | "javascript")
+                            && !exact_mentions(text, &name.replace("::", "?.")).is_empty())))
             }) || qualified
                 .rsplit("::")
                 .next()
@@ -612,13 +615,50 @@ fn path_mentions(text: &str, prefix: &str, name: &str) -> Vec<std::ops::Range<us
             let left = &text[..range.start];
             let left_ok = !left.chars().next_back().is_some_and(identifier_continue);
             let right = &text[range.end..];
-            // The name must end at an identifier boundary, and a turbofish is
-            // still the same function; any other `::` is a longer path.
-            let right_ok = !right.chars().next().is_some_and(identifier_continue)
-                && (!right.starts_with("::") || right.starts_with("::<"));
+            let right_ok =
+                !right.chars().next().is_some_and(identifier_continue) && path_ends(right);
             left_ok && right_ok
         })
         .collect()
+}
+
+/// The name ends here unless a longer `::` path follows. A turbofish belongs
+/// to the name (`run::<u8>()`), but a path after its arguments
+/// (`Pair::<u8>::LEN`) names another declaration.
+fn path_ends(right: &str) -> bool {
+    let Some(rest) = right.strip_prefix("::<") else {
+        return !right.starts_with("::");
+    };
+    let mut depth = 1usize;
+    for (index, character) in rest.char_indices() {
+        match character {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    let after = &rest[index + 1..];
+                    return !after.starts_with("::")
+                        && !after.chars().next().is_some_and(identifier_continue);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The parser stores Rust raw identifiers without `r#`; the memory may spell
+/// the same name either way.
+fn name_spellings(name: &str) -> Vec<String> {
+    let mut spellings = vec![name.to_string()];
+    if let Some((prefix, last)) = name.rsplit_once("::") {
+        if !last.starts_with("r#") {
+            spellings.push(format!("{prefix}::r#{last}"));
+        }
+    } else if !name.starts_with("r#") {
+        spellings.push(format!("r#{name}"));
+    }
+    spellings
 }
 
 /// Whether the span is part of a path such as `src/run.py`, not a symbol.
@@ -1589,6 +1629,9 @@ impl Db {
             row.indexed_version.as_deref(),
         ) {
             FileSnapshot::Missing => {
+                // An unmounted checkout also reads as missing; checkout
+                // provenance is not persisted, so absence is treated as a
+                // deleted file here.
                 if row.removed_at.is_none() {
                     status.verdict = "orphaned".to_string();
                     status.reason = Some("file_removed".to_string());
@@ -2172,9 +2215,10 @@ mod tests {
             None
         );
 
+        // The parser stores raw identifiers without `r#`.
         let raw = vec![(
             5,
-            "Alpha::r#type".to_string(),
+            "Alpha::type".to_string(),
             "body5".to_string(),
             "rust".to_string(),
         )];

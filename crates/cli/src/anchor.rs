@@ -259,13 +259,27 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
             };
             // The memory's own binding wins over a same-named symbol in a
             // different checkout; the repository lookup is the fallback.
-            let old_id = match db
+            let mut old_id = match db
                 .symbol_id_anywhere(memory_id, &repo_root, &old_file, old_symbol)
                 .await?
             {
                 Some(id) => Some(id),
                 None => db.symbol_id_any(&repo_root, &old_file, old_symbol).await?,
             };
+            // The new anchor resolves a symlink alias to its target; the old
+            // row may only exist under that canonical path.
+            if old_id.is_none() && lookup_file != old_file {
+                old_id = match db
+                    .symbol_id_anywhere(memory_id, &repo_root, &lookup_file, old_symbol)
+                    .await?
+                {
+                    Some(id) => Some(id),
+                    None => {
+                        db.symbol_id_any(&repo_root, &lookup_file, old_symbol)
+                            .await?
+                    }
+                };
+            }
             let Some(old_id) = old_id else {
                 return Err(CliError::Usage(format!(
                     "old symbol '{old_symbol}' not found in {old_file}"
