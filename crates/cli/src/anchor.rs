@@ -233,15 +233,14 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
         let _ = index_repo(db, root, false).await?;
         let repo = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let repo_root = saispace_core::db::memory_anchors::root_key(&repo);
-        let lookup_file = std::path::Path::new(&repo_root)
-            .join(&file)
-            .canonicalize()
-            .ok()
+        let native_repo = saispace_core::db::memory_anchors::native_root(&repo_root);
+        let lookup_file = native_repo
+            .as_deref()
+            .and_then(|repo| repo.join(&file).canonicalize().ok())
             .and_then(|target| {
-                saispace_core::db::memory_anchors::relative_posix(
-                    std::path::Path::new(&repo_root),
-                    &target,
-                )
+                native_repo.as_deref().and_then(|repo| {
+                    saispace_core::db::memory_anchors::relative_posix(repo, &target)
+                })
             })
             .unwrap_or_else(|| file.clone());
         let Some(symbol_id) = db.symbol_id(&repo_root, &lookup_file, &args.symbol).await? else {

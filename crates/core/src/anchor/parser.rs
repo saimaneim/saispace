@@ -1714,7 +1714,12 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
             // A nested item inherits its enclosing functions' cfg gates; the
             // rest of their headers does not describe it.
             for attribute in attributes_before(parent) {
-                let text = source.get(attribute.byte_range()).unwrap_or_default();
+                let text: String = source
+                    .get(attribute.byte_range())
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|character| !character.is_whitespace())
+                    .collect();
                 if text.starts_with("#[cfg") {
                     collect_tokens(
                         attribute,
@@ -1861,11 +1866,13 @@ fn build_symbol(
         budget.exhausted = true;
         return None;
     }
+    normalize_tokens(lang, &mut signature_tokens, &mut body_tokens);
+    // Charge the normalized text: a quote-only edit must not consume the
+    // budget through escape bytes that the hash removes.
     budget.charge(&signature_tokens, &body_tokens);
     if budget.exhausted {
         return None;
     }
-    normalize_tokens(lang, &mut signature_tokens, &mut body_tokens);
     let signature_hash = signature_hash(&signature_tokens);
     let body_hash = body_hash(&body_tokens);
     Some(ParsedSymbol {
@@ -2105,8 +2112,8 @@ mod tools {
 
     #[test]
     fn nested_function_signature_includes_enclosing_cfg() {
-        let helper_signature = |gate: &str| {
-            let source = format!("#[cfg({gate})]\nfn outer() {{\n    fn helper() {{}}\n}}\n");
+        let helper_signature = |attribute: &str| {
+            let source = format!("{attribute}\nfn outer() {{\n    fn helper() {{}}\n}}\n");
             let symbols = parse_file("a.rs", &source, Lang::Rust).unwrap();
             symbols
                 .iter()
@@ -2115,7 +2122,15 @@ mod tools {
                 .signature_hash
                 .clone()
         };
-        assert_ne!(helper_signature("unix"), helper_signature("windows"));
+        assert_ne!(
+            helper_signature("#[cfg(unix)]"),
+            helper_signature("#[cfg(windows)]")
+        );
+        assert_ne!(
+            helper_signature("# [cfg(unix)]"),
+            helper_signature("# [cfg(windows)]"),
+            "whitespace between # and [ is still a cfg attribute"
+        );
     }
 
     #[test]

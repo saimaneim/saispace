@@ -59,18 +59,20 @@ impl Db {
             "SELECT m.title, m.id,
                     EXISTS (SELECT 1 FROM memory_anchors a
                             WHERE a.memory_id = m.id AND a.file_path = ?1
-                              AND a.repo_root = ?2) AS file_match
+                              AND a.repo_root = ?2
+                              AND a.origin <> 'backfill') AS file_match
              FROM memories m
              WHERE m.superseded_by IS NULL
                AND (
                  EXISTS (SELECT 1 FROM memory_anchors a
-                         WHERE a.memory_id = m.id AND a.file_path = ?1 AND a.repo_root = ?2)
+                         WHERE a.memory_id = m.id AND a.file_path = ?1
+                           AND a.repo_root = ?2 AND a.origin <> 'backfill')
                  OR EXISTS (SELECT 1 FROM symbol_anchors sa
                             JOIN symbols s ON s.id = sa.symbol_id
                             WHERE sa.memory_id = m.id AND s.file_path = ?1
                               AND s.repo_root = ?2 AND s.removed_at IS NULL)
                )
-             ORDER BY file_match DESC, m.updated_at DESC LIMIT 50",
+             ORDER BY file_match DESC, m.updated_at DESC",
         )
         .bind(file_path)
         .bind(&root)
