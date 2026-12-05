@@ -65,7 +65,7 @@ async fn anchor_body_vs_signature_policy() {
     repo.commit("remove");
     index(&db, &repo, false).await;
     assert!(db.reanchor_memory(body_memory).await.is_err());
-    assert_ne!(status(&db, body_memory).await[0].verdict, "fresh");
+    assert_eq!(status(&db, body_memory).await[0].verdict, "orphaned");
 
     let file_verdict = evaluate_staleness(
         &AnchorSnapshot {

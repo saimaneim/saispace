@@ -115,28 +115,16 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
         &["diff", "--name-only", "--no-renames", "-z", commit, "--"],
     )?;
     // Split raw bytes first: lossy decoding would fold an undecodable name
-    // into the `\u{FFFD}` name of a different, unchanged file.
+    // into the `\u{FFFD}` name of a different, unchanged file. A stored anchor
+    // path is always UTF-8, so an undecodable name cannot match one; encoding
+    // it into a key would collide with a file literally named that way.
     // Compare against the commit the anchor saved, never HEAD: restoring the
     // old content must read as unchanged even when HEAD moved on.
     Some(
         diff.split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
-            .map(path_key)
+            .filter_map(|path| std::str::from_utf8(path).ok().map(str::to_string))
             .collect(),
-    )
-}
-
-/// The identity of a repository-relative path, matching [`root_key`].
-fn path_key(bytes: &[u8]) -> String {
-    std::str::from_utf8(bytes).map_or_else(
-        |_| {
-            let mut key = String::from("non-utf8:");
-            for byte in bytes {
-                let _ = write!(key, "{byte:02x}");
-            }
-            key
-        },
-        str::to_string,
     )
 }
 
@@ -555,7 +543,7 @@ pub(crate) fn filtered_blob_hash(root: &Path, file: &str, bytes: &[u8]) -> Optio
 
 /// The worktree bytes differ from the committed blob only by line endings.
 /// Any other clean filter can change the value, so it keeps a raw baseline.
-fn line_ending_blob_matches(root: &Path, bytes: &[u8], blob: &str) -> bool {
+fn line_ending_blob_matches(root: &Path, file: &str, bytes: &[u8], blob: &str) -> bool {
     let mut lf = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
@@ -566,17 +554,20 @@ fn line_ending_blob_matches(root: &Path, bytes: &[u8], blob: &str) -> bool {
         lf.push(bytes[index]);
         index += 1;
     }
-    if git_blob_hash(root, &lf).as_deref() == Some(blob) {
-        return true;
-    }
-    let mut crlf = Vec::with_capacity(lf.len() + lf.len() / 20);
-    for &byte in &lf {
-        if byte == b'\n' {
-            crlf.push(b'\r');
+    let content_matches = git_blob_hash(root, &lf).as_deref() == Some(blob) || {
+        let mut crlf = Vec::with_capacity(lf.len() + lf.len() / 20);
+        for &byte in &lf {
+            if byte == b'\n' {
+                crlf.push(b'\r');
+            }
+            crlf.push(byte);
         }
-        crlf.push(byte);
-    }
-    git_blob_hash(root, &crlf).as_deref() == Some(blob)
+        git_blob_hash(root, &crlf).as_deref() == Some(blob)
+    };
+    // Content alone is not enough: `-text` or a custom clean filter may keep
+    // these line endings, so Git would store a different blob. Only a
+    // filtered hash that still equals the commit proves a clean conversion.
+    content_matches && filtered_blob_hash(root, file, bytes).as_deref() == Some(blob)
 }
 
 fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
@@ -607,6 +598,28 @@ fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// A clean oversized file still holds the committed content. The bounded
+/// reader cannot hash it, so Git's own worktree comparison supplies the
+/// baseline instead of leaving a worktree row with no bytes to check.
+fn oversized_clean(repo_root: &Path, commit: &str, file: &str) -> bool {
+    let oversized = std::fs::metadata(repo_root.join(file))
+        .is_ok_and(|meta| meta.is_file() && meta.len() > MAX_ANCHOR_FILE_BYTES);
+    oversized
+        && git(
+            repo_root,
+            &[
+                "--literal-pathspecs",
+                "diff",
+                "--quiet",
+                "--no-renames",
+                commit,
+                "--",
+                file,
+            ],
+        )
+        .is_some()
 }
 
 /// The disk state of the file, read at most once per query. The path must
@@ -1432,7 +1445,10 @@ async fn delete_refreshed_rows(
             }
         ) && read_anchor_file(&anchor.repo_root, &anchor.file_path)
             .bytes()
-            .and_then(|bytes| git_blob_hash(Path::new(&anchor.repo_root), &bytes))
+            .and_then(|bytes| {
+                crate::db::memory_anchors::native_root(&anchor.repo_root)
+                    .and_then(|root| git_blob_hash(&root, &bytes))
+            })
             .is_none()
         {
             // The replacement hash is unavailable: keep the old baseline.
@@ -1560,9 +1576,10 @@ impl Db {
                     // filters can rewrite content. Only line endings are a
                     // verified conversion.
                     let clean = raw.as_deref() == Some(blob.as_str())
-                        || current
-                            .as_deref()
-                            .is_some_and(|bytes| line_ending_blob_matches(repo_root, bytes, &blob));
+                        || current.as_deref().is_some_and(|bytes| {
+                            line_ending_blob_matches(repo_root, file, bytes, &blob)
+                        })
+                        || (current.is_none() && oversized_clean(repo_root, commit, file));
                     if clean {
                         (Some(blob), "commit")
                     } else {

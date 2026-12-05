@@ -139,6 +139,14 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
                 .to_string(),
         ));
     }
+    // The walk may have raced an unmount or a checkout moved away; retiring
+    // from a root that is gone would tombstone every symbol it held.
+    if !root.is_dir() {
+        return Err(CoreError::Validation(format!(
+            "checkout {} disappeared during indexing; keeping its symbols",
+            root.display()
+        )));
+    }
     let mut to_retire = Vec::new();
     // A full index parses every file, so the pre-pass would only waste reads.
     let mut all_blobs = HashMap::new();
@@ -304,6 +312,14 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let walked: BTreeSet<PathBuf> = if to_retire.is_empty() {
         BTreeSet::new()
     } else {
+        // Parsing may have raced an unmount: another absence check is cheap,
+        // and a root that is gone turns every path into a false deletion.
+        if !root.is_dir() {
+            return Err(CoreError::Validation(format!(
+                "checkout {} is no longer available; refusing to retire its symbols",
+                root.display()
+            )));
+        }
         WalkBuilder::new(root)
             .hidden(false)
             .filter_entry(|entry| entry.file_name() != ".git")
