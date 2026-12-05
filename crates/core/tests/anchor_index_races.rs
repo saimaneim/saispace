@@ -27,6 +27,7 @@ async fn index_files_reports_files_that_disappeared_but_not_changed_ones() {
     let (_, _, stored, vanished) = database
         .index_files(
             &saispace_core::db::memory_anchors::root_key(repo.path()),
+            repo.path(),
             &[gone, changed],
             None,
         )

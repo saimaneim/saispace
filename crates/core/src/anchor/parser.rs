@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-32";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-33";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -109,10 +109,9 @@ pub struct ParsedSymbol {
     pub body_hash: String,
 }
 
-/// Latin-1 maps every byte to its own character, so a source file that is not
-/// UTF-8 still indexes, and search decodes it the same way. A Python file is
-/// UTF-8 unless its cookie says otherwise, and a declared encoding we cannot
-/// decode returns `None`: unverifiable, not fresh.
+/// Python may be Latin-1 with a supported encoding cookie; every other source
+/// must be UTF-8. A declared or detected encoding we cannot decode returns
+/// `None`: unverifiable, not fresh.
 #[must_use]
 pub fn decode_source(path: &str, bytes: &[u8]) -> Option<String> {
     decode_source_with_offsets(path, bytes).map(|(text, _)| text)
@@ -435,7 +434,14 @@ fn name_of(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
                     inner.to_string()
                 }
             }
-            _ => text(name, source).to_string(),
+            _ => {
+                let raw = text(name, source);
+                if lang == Lang::Rust {
+                    raw.strip_prefix("r#").unwrap_or(raw).to_string()
+                } else {
+                    raw.to_string()
+                }
+            }
         }
     })
 }
@@ -636,6 +642,7 @@ fn optional_comma_parent(parent: Node<'_>) -> bool {
             | "tuple_type"
             | "subscript"
             | "object_type"
+            | "object_pattern"
             | "expression_list"
             | "slice_pattern"
             | "struct_pattern"
@@ -983,6 +990,19 @@ fn deep_format_items<'t>(
     items
 }
 
+/// Source text of a leaf, normalized outside macro token trees.
+fn leaf_text(node: Node<'_>, text: &str, lang: Lang) -> String {
+    if lang == Lang::Rust
+        && node.kind() == "identifier"
+        && node
+            .parent()
+            .is_none_or(|parent| parent.kind() != "token_tree")
+    {
+        return text.strip_prefix("r#").unwrap_or(text).to_string();
+    }
+    text.to_string()
+}
+
 fn collect_deep(
     node: Node<'_>,
     source: &str,
@@ -1064,10 +1084,8 @@ fn collect_deep(
                     let range = current.byte_range();
                     let visible_end = range.end.min(end_byte);
                     if range.start < visible_end {
-                        out.push(Token::new(
-                            format!("{}@{depth}", current.kind()),
-                            source[range.start..visible_end].to_string(),
-                        ));
+                        let text = leaf_text(current, &source[range.start..visible_end], lang);
+                        out.push(Token::new(format!("{}@{depth}", current.kind()), text));
                     }
                     continue;
                 }
@@ -1242,10 +1260,8 @@ fn collect_tokens(
         let range = node.byte_range();
         if range.start < end_byte {
             let visible_end = range.end.min(end_byte);
-            out.push(Token::new(
-                format!("{}@{depth}", node.kind()),
-                source[range.start..visible_end].to_string(),
-            ));
+            let text = leaf_text(node, &source[range.start..visible_end], lang);
+            out.push(Token::new(format!("{}@{depth}", node.kind()), text));
         }
         return;
     }
@@ -2019,6 +2035,26 @@ mod tools {
     }
 
     #[test]
+    fn rust_raw_identifiers_are_the_same_anchor() {
+        let parsed = |source: &str| {
+            parse_file("a.rs", source, Lang::Rust)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.qualified_name.ends_with("run"))
+                .expect("run")
+        };
+        let plain = parsed("fn run() { let x = 1; }\n");
+        let raw = parsed("fn r#run() { let x = 1; }\n");
+        assert_eq!(plain.qualified_name, raw.qualified_name);
+        assert_eq!(plain.signature_hash, raw.signature_hash);
+        assert_ne!(
+            parse_file("a.rs", "fn f() { probe!(run); }", Lang::Rust).unwrap()[0].body_hash,
+            parse_file("a.rs", "fn f() { probe!(r#run); }", Lang::Rust).unwrap()[0].body_hash,
+            "macro input keeps raw identifier spelling"
+        );
+    }
+
+    #[test]
     fn rust_generic_method_names_are_canonical() {
         let name = |source: &str| {
             let symbols = parse_file("a.rs", source, Lang::Rust).unwrap();
@@ -2496,6 +2532,16 @@ mod tools {
             body("function f() { const a = 1\n return a }", Lang::JavaScript),
             body(
                 "function f() { const a = 1;\n return a; }",
+                Lang::JavaScript
+            )
+        );
+        assert_eq!(
+            body(
+                "function f() { const { x } = obj; return x; }",
+                Lang::JavaScript
+            ),
+            body(
+                "function f() { const { x, } = obj; return x; }",
                 Lang::JavaScript
             )
         );

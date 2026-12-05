@@ -276,7 +276,7 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     // earlier changed-path check or the parser (a broken file keeps its index).
     to_retire.retain(|path| !read_paths.contains(path));
     let (removed, symbols, stored, vanished) = db
-        .index_files(&repo_root, &parsed_files, head.as_deref())
+        .index_files(&repo_root, root, &parsed_files, head.as_deref())
         .await?;
     to_retire.extend(vanished);
     to_retire.sort();
@@ -324,6 +324,7 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         report.removed += db
             .mark_file_symbols_removed(
                 &repo_root,
+                root,
                 &path,
                 head.as_deref(),
                 expected.as_deref(),

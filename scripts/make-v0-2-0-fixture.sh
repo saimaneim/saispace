@@ -11,7 +11,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
 root=$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
 work=$(CDPATH= cd -- "$work" && pwd)
-trap 'git -C "$root" worktree remove --force "$work/repo" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+trap 'rm -f "${tmp:-}"; git -C "$root" worktree remove --force "$work/repo" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 
 mkdir -p "$work/no-hooks"
 git -C "$root" -c core.hooksPath="$work/no-hooks" \
@@ -67,7 +67,7 @@ sqlite3 "$SAISPACE_DB_PATH" \
   "UPDATE projects SET path='/fixture/repo' WHERE name='fixture';
    PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
 mkdir -p "$root/tests/fixtures/db"
-tmp="$root/tests/fixtures/db/.v0_2_0.sqlite.tmp"
+tmp=$(mktemp "$root/tests/fixtures/db/.v0_2_0.XXXXXX")
 cp "$SAISPACE_DB_PATH" "$tmp"
 mv "$tmp" "$root/tests/fixtures/db/v0_2_0.sqlite"
 

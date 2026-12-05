@@ -6,6 +6,7 @@ use crate::anchor::{
 use crate::db::Db;
 use crate::db::memory_anchors::{
     AnchorFile, current_blob, filtered_blob_hash, git, git_blob_hash, read_anchor_file,
+    read_anchor_file_path,
 };
 use crate::error::{CoreError, CoreResult};
 use chrono::Utc;
@@ -249,7 +250,7 @@ impl FileCache {
     }
 
     /// Drops a memoized read so a retry sees what changed since the first try.
-    fn forget(&mut self, root: &str, file: &str) {
+    pub(crate) fn forget(&mut self, root: &str, file: &str) {
         self.map.remove(&(root.to_string(), file.to_string()));
     }
 }
@@ -607,6 +608,7 @@ impl Db {
     pub async fn index_files(
         &self,
         repo_root: &str,
+        root_path: &std::path::Path,
         files: &[ParsedFile],
         commit: Option<&str>,
     ) -> CoreResult<(usize, usize, usize, Vec<String>)> {
@@ -623,7 +625,10 @@ impl Db {
         for file in files {
             // A run that read the file before someone else changed it must
             // not store its hashes: only the bytes currently on disk count.
-            let on_disk = match read_anchor_file(repo_root, &file.file_path) {
+            let on_disk = match crate::db::memory_anchors::read_anchor_file_path(
+                root_path,
+                &file.file_path,
+            ) {
                 AnchorFile::Bytes(bytes) => blake3::hash(&bytes).to_hex().to_string(),
                 AnchorFile::Missing => {
                     vanished.push(file.file_path.clone());
@@ -795,6 +800,7 @@ impl Db {
     pub async fn mark_file_symbols_removed(
         &self,
         repo_root: &str,
+        root_path: &std::path::Path,
         file_path: &str,
         commit: Option<&str>,
         expected_blob: Option<&str>,
@@ -802,8 +808,10 @@ impl Db {
     ) -> CoreResult<usize> {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool().begin().await?;
-        // The file may have returned after the caller's last filesystem check.
-        if std::path::Path::new(repo_root).join(file_path).is_file() {
+        // A file that returned is kept unless it is now ignored.
+        if root_path.join(file_path).is_file()
+            && git(root_path, &["check-ignore", "-q", "--", file_path]).is_none()
+        {
             return Ok(0);
         }
         // A newer index may have restored and re-indexed the file since this
@@ -873,9 +881,8 @@ impl Db {
                 "{file} is larger than the anchor file limit"
             )));
         }
-        let joined = repo.join(&relative);
-        if crate::db::memory_anchors::is_symlink(&joined) {
-            let root_key = crate::db::memory_anchors::root_key(&repo);
+        let root_key = crate::db::memory_anchors::root_key(&repo);
+        if crate::db::memory_anchors::has_symlink_component(&root_key, &relative) {
             let blob = crate::db::memory_anchors::symlink_baseline(&root_key, &relative)
                 .ok_or_else(|| CoreError::Validation(format!("cannot read {file}")))?;
             sqlx::query(
@@ -902,7 +909,7 @@ impl Db {
             .await?;
             return Ok(());
         }
-        let bytes = match read_anchor_file(&crate::db::memory_anchors::root_key(&repo), &relative) {
+        let bytes = match read_anchor_file_path(&repo, &relative) {
             AnchorFile::Bytes(bytes) => bytes,
             AnchorFile::Missing => {
                 return Err(CoreError::Validation(format!("{file} does not exist")));
