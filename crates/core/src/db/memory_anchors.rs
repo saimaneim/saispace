@@ -643,16 +643,18 @@ fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
 /// A clean oversized file still holds the committed content. The bounded
 /// reader cannot hash it, so Git's own worktree comparison supplies the
 /// baseline instead of leaving a worktree row with no bytes to check.
+/// Whether the index hides worktree edits for this path. `None` when the
+/// lookup itself fails, which must not count as clean.
+fn git_ignores_worktree(root: &Path, file: &str) -> Option<bool> {
+    let flags = git(root, &["--literal-pathspecs", "ls-files", "-v", "--", file])?;
+    Some(flags.starts_with('h') || flags.starts_with('S'))
+}
+
 fn oversized_clean(repo_root: &Path, commit: &str, file: &str) -> bool {
     let oversized = std::fs::metadata(repo_root.join(file))
         .is_ok_and(|meta| meta.is_file() && meta.len() > MAX_ANCHOR_FILE_BYTES);
     // Assume-unchanged and skip-worktree make `git diff` blind to edits.
-    let flags = git(
-        repo_root,
-        &["--literal-pathspecs", "ls-files", "-v", "--", file],
-    )
-    .unwrap_or_default();
-    if flags.starts_with('h') || flags.starts_with('S') {
+    if git_ignores_worktree(repo_root, file) != Some(false) {
         return false;
     }
     oversized
@@ -1103,6 +1105,7 @@ fn unreadable_matches_commit(
     );
     anchor.baseline_kind == "commit"
         && unchanged
+        && git_ignores_worktree(root, &anchor.file_path) == Some(false)
         && commit_blob(root, &anchor.head, &anchor.file_path).as_deref() == Some(blob)
 }
 
@@ -1226,6 +1229,14 @@ fn file_anchor_state(
     }
 }
 
+/// A checkout must resolve to itself before its paths can count as deleted:
+/// an empty mount point looks like a directory but has no `.git`.
+fn checkout_verified(repo_root: &str) -> bool {
+    native_root(repo_root)
+        .and_then(|path| checkout_head(&path))
+        .is_some()
+}
+
 /// What a refresh may do with one file anchor.
 enum AnchorCheck {
     Refresh {
@@ -1292,7 +1303,13 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
             continue;
         }
         let check = match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
-            AnchorFile::Missing => AnchorCheck::Missing,
+            AnchorFile::Missing => {
+                if checkout_verified(&anchor.repo_root) {
+                    AnchorCheck::Missing
+                } else {
+                    AnchorCheck::Inconclusive
+                }
+            }
             AnchorFile::Unreadable => {
                 // A worktree baseline needs the bytes; never swap it for HEAD.
                 if anchor.baseline_kind == "worktree" {
@@ -1305,6 +1322,10 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                     meta.is_file() && meta.len() > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES
                 });
                 if !oversized {
+                    checks.push((anchor, AnchorCheck::Inconclusive));
+                    continue;
+                }
+                if git_ignores_worktree(&root, &anchor.file_path) != Some(false) {
                     checks.push((anchor, AnchorCheck::Inconclusive));
                     continue;
                 }
@@ -1523,12 +1544,13 @@ async fn delete_refreshed_rows(
             continue;
         }
         if matches!(check, AnchorCheck::Missing)
-            && !matches!(
-                read_anchor_file(&anchor.repo_root, &anchor.file_path),
-                AnchorFile::Missing
-            )
+            && (!checkout_verified(&anchor.repo_root)
+                || !matches!(
+                    read_anchor_file(&anchor.repo_root, &anchor.file_path),
+                    AnchorFile::Missing
+                ))
         {
-            // Restored or unreadable now: keep the row.
+            // The checkout vanished or the file returned: keep the row.
             continue;
         }
         if matches!(
@@ -1682,6 +1704,9 @@ impl Db {
                     if clean {
                         (Some(blob), "commit")
                     } else {
+                        // A worktree baseline records bytes only: a later
+                        // chmod is invisible until the executable bit is
+                        // stored and compared with the baseline.
                         (raw, "worktree")
                     }
                 } else {

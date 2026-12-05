@@ -1,6 +1,7 @@
 mod support;
 
 use saispace_core::Db;
+use saispace_core::models::AnchorState;
 use support::{Repo, db, index, memory, status};
 
 async fn legacy_anchor(db: &Db, id: uuid::Uuid, repo: &Repo, file: &str) {
@@ -579,5 +580,110 @@ async fn backfill_does_not_match_a_rust_raw_spelling_on_python() {
         db.backfill_file_anchors().await.expect("backfill"),
         0,
         "a Rust raw spelling cannot select a Python method"
+    );
+}
+
+#[tokio::test]
+async fn backfill_keeps_a_bodyless_declaration_as_a_file_anchor() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub trait Read { fn read(&self) -> u8; }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "read", "Read::read returns one.").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "a bodyless declaration has no body hash to anchor"
+    );
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+
+    repo.write("src/lib.rs", "pub trait Read { fn read(&self) -> u16; }\n");
+    index(&db, &repo, false).await;
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Stale)
+    );
+}
+
+#[tokio::test]
+async fn backfill_counts_a_bare_turbofish_call() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn run<T>() {}\npub fn reset() {}\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "run", "Call run::<u8>() before reset()").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "both the turbofish call and reset count"
+    );
+}
+
+#[tokio::test]
+async fn backfill_keeps_the_file_for_a_spaced_longer_path() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "pub struct Pair<T>(T);\nimpl<T> Pair<T> { pub const LEN: usize = 0; }\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "len", "Use crate::Pair :: LEN at startup").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "a longer path after the type keeps the file attachment"
+    );
+}
+
+#[tokio::test]
+async fn backfill_keeps_the_file_for_super_references() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "pub mod tool { pub fn run() {} pub mod child { pub fn reset() {} } }\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "run", "Call super::run() before reset()").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "an unresolved parent-module path keeps the file attachment"
+    );
+}
+
+#[tokio::test]
+async fn a_promoted_symbol_removal_keeps_the_check_explanation() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", "pub fn run() {}\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "runner", "run starts the job.").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 1);
+
+    repo.write("src/lib.rs", "pub fn other() {}\n");
+    index(&db, &repo, false).await;
+    assert_eq!(
+        db.memory_for_file(repo.path(), "src/lib.rs")
+            .await
+            .expect("explanation"),
+        Some("runner".to_string()),
+        "the promoted memory still explains its file after the symbol is gone"
     );
 }

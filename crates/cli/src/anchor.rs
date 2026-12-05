@@ -211,6 +211,7 @@ async fn index_recorded_checkouts(db: &Db) -> CliResult<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)] // one linear lookup order for a moved anchor.
 async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
     let memory_id = db.resolve_memory_id(&args.memory_id).await?;
     let kind = AnchorKind::parse(&args.kind)
@@ -257,18 +258,9 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
                 }
                 None => file.clone(),
             };
-            // The memory's own binding wins over a same-named symbol in a
-            // different checkout; the repository lookup is the fallback.
-            let mut old_id = match db
-                .symbol_id_anywhere(memory_id, &repo_root, &old_file, old_symbol)
-                .await?
-            {
-                Some(id) => Some(id),
-                None => db.symbol_id_any(&repo_root, &old_file, old_symbol).await?,
-            };
-            // A symlink alias stores its target path; retry only the old
-            // file's canonical path, never the new anchor's file, or an
-            // unrelated binding there would be replaced.
+            // A symlink alias stores its target path; check both local paths
+            // before any cross-checkout fallback, or a same-named binding in
+            // another checkout would be replaced.
             let old_lookup = native_repo
                 .as_deref()
                 .and_then(|repo| repo.join(&old_file).canonicalize().ok())
@@ -278,17 +270,31 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
                     })
                 })
                 .unwrap_or_else(|| old_file.clone());
+            let mut old_id = db
+                .symbol_id_local(memory_id, &repo_root, &old_file, old_symbol)
+                .await?;
             if old_id.is_none() && old_lookup != old_file {
-                old_id = match db
+                old_id = db
+                    .symbol_id_local(memory_id, &repo_root, &old_lookup, old_symbol)
+                    .await?;
+            }
+            if old_id.is_none() {
+                old_id = db
+                    .symbol_id_anywhere(memory_id, &repo_root, &old_file, old_symbol)
+                    .await?;
+            }
+            if old_id.is_none() && old_lookup != old_file {
+                old_id = db
                     .symbol_id_anywhere(memory_id, &repo_root, &old_lookup, old_symbol)
-                    .await?
-                {
-                    Some(id) => Some(id),
-                    None => {
-                        db.symbol_id_any(&repo_root, &old_lookup, old_symbol)
-                            .await?
-                    }
-                };
+                    .await?;
+            }
+            if old_id.is_none() {
+                old_id = db.symbol_id_any(&repo_root, &old_file, old_symbol).await?;
+            }
+            if old_id.is_none() && old_lookup != old_file {
+                old_id = db
+                    .symbol_id_any(&repo_root, &old_lookup, old_symbol)
+                    .await?;
             }
             let Some(old_id) = old_id else {
                 return Err(CliError::Usage(format!(

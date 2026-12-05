@@ -107,7 +107,7 @@ A complete flow on a throwaway repo. IDs and hashes vary; the verdicts do not.
 (
 set -e
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX GIT_CONFIG
 cd "$(mktemp -d)"
 export SAISPACE_DB_PATH="$(mktemp -d)/saispace.db"
 git init
