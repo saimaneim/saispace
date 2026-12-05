@@ -492,3 +492,47 @@ async fn backfill_skips_a_dirty_inferred_capture() {
     assert_eq!(db.backfill_file_anchors().await.expect("backfill"), 0);
     assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
 }
+
+#[tokio::test]
+async fn backfill_counts_self_qualified_references() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "pub mod tool { pub fn run() {} }\npub fn reset() {}\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "tools", "Call self::tool::run() before reset()").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "both references must count, so the file anchor stays"
+    );
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}
+
+#[tokio::test]
+async fn backfill_does_not_use_a_rust_crate_path_on_python() {
+    let repo = Repo::new();
+    repo.write(
+        "client.py",
+        "class Client:\n    def run(self):\n        pass\n\ndef reset():\n    pass\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "client", "Call crate::Client::run() before reset()").await;
+    legacy_anchor(&db, id, &repo, "client.py").await;
+
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "an unresolved Rust path keeps the file attachment"
+    );
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}

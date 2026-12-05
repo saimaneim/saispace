@@ -883,3 +883,29 @@ async fn a_staged_symlink_retarget_is_stale() {
         Some(&AnchorState::Stale)
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unstaged_symlink_retarget_can_be_anchored() {
+    use std::os::unix::fs::symlink;
+
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::fs::write(repo.path().join("one.rs"), "fn one() {}\n").expect("one");
+    std::fs::write(repo.path().join("two.rs"), "fn two() {}\n").expect("two");
+    symlink("one.rs", repo.path().join("link.rs")).expect("link");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "link"]);
+
+    // Retarget in the worktree only, then anchor what the memory now sees.
+    std::fs::remove_file(repo.path().join("link.rs")).expect("unlink");
+    symlink("two.rs", repo.path().join("link.rs")).expect("retarget");
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, "link.rs", "Link").await;
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Fresh)
+    );
+}

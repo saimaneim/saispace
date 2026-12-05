@@ -55,18 +55,22 @@ impl Db {
     ) -> CoreResult<Option<String>> {
         // Anchors are repository-relative: two repos can name the same file.
         let root = crate::db::memory_anchors::root_key(repo_root);
-        let rows: Vec<(String, Uuid, i64)> = sqlx::query_as(
+        let rows: Vec<(String, Uuid, i64, i64)> = sqlx::query_as(
             "SELECT m.title, m.id,
                     EXISTS (SELECT 1 FROM memory_anchors a
                             WHERE a.memory_id = m.id AND a.file_path = ?1
                               AND a.repo_root = ?2
-                              AND a.origin <> 'backfill') AS file_match
+                              AND a.origin <> 'backfill') AS file_match,
+                    EXISTS (SELECT 1 FROM memory_anchors a
+                            WHERE a.memory_id = m.id AND a.file_path = ?1
+                              AND a.repo_root = ?2
+                              AND a.origin = 'backfill') AS backfill_match
              FROM memories m
              WHERE m.superseded_by IS NULL
                AND (
                  EXISTS (SELECT 1 FROM memory_anchors a
                          WHERE a.memory_id = m.id AND a.file_path = ?1
-                           AND a.repo_root = ?2 AND a.origin <> 'backfill')
+                           AND a.repo_root = ?2)
                  OR EXISTS (SELECT 1 FROM symbol_anchors sa
                             JOIN symbols s ON s.id = sa.symbol_id
                             WHERE sa.memory_id = m.id AND s.file_path = ?1
@@ -78,7 +82,8 @@ impl Db {
         .bind(&root)
         .fetch_all(self.pool())
         .await?;
-        for (title, memory_id, file_match) in rows {
+        let mut backfill = None;
+        for (title, memory_id, file_match, backfill_match) in rows {
             if file_match != 0 {
                 return Ok(Some(title));
             }
@@ -96,8 +101,13 @@ impl Db {
             }) {
                 return Ok(Some(title));
             }
+            // Status keeps a backfill row when its symbol is confirmed gone;
+            // the file title is the only explanation left for that memory.
+            if backfill_match != 0 && backfill.is_none() {
+                backfill = Some(title);
+            }
         }
-        Ok(None)
+        Ok(backfill)
     }
 
     /// The rules that fail most often, newest first.

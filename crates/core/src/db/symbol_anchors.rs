@@ -455,6 +455,13 @@ fn backfill_match(
     file_path: &str,
 ) -> Option<(i64, String)> {
     let crate_root = matches!(file_path, "src/lib.rs" | "src/main.rs");
+    // A `crate::` or `self::` path can only be resolved inside Rust; a memory
+    // naming one cannot select a Python or JS symbol, so keep its file anchor.
+    if (text.contains("crate::") || text.contains("self::"))
+        && !symbols.iter().any(|(_, _, _, lang)| lang == "rust")
+    {
+        return None;
+    }
     let mut rest = text.to_string();
     for (_, qualified, _, lang) in symbols {
         for name in backfill_aliases(qualified) {
@@ -462,9 +469,14 @@ fn backfill_match(
                 let blank = " ".repeat(range.len());
                 rest.replace_range(range, &blank);
             }
-            for range in crate_mentions(text, &name, crate_root) {
-                let blank = " ".repeat(range.len());
-                rest.replace_range(range, &blank);
+            if lang.as_str() == "rust" {
+                for range in crate_mentions(text, &name, crate_root)
+                    .into_iter()
+                    .chain(self_mentions(text, &name))
+                {
+                    let blank = " ".repeat(range.len());
+                    rest.replace_range(range, &blank);
+                }
             }
             if name.contains("::") && dotted_paths(lang) {
                 // Python and JS spell the same path with a dot; a Rust
@@ -486,9 +498,12 @@ fn backfill_match(
         .iter()
         .filter(|(_, qualified, _, lang)| {
             let aliases = backfill_aliases(qualified);
+            let is_rust = lang.as_str() == "rust";
             aliases.iter().any(|name| {
                 !qualified_mentions(text, name).is_empty()
-                    || !crate_mentions(text, name, crate_root).is_empty()
+                    || (is_rust
+                        && (!crate_mentions(text, name, crate_root).is_empty()
+                            || !self_mentions(text, name).is_empty()))
                     || (name.contains("::")
                         && dotted_paths(lang)
                         && (!exact_mentions(text, &name.replace("::", ".")).is_empty()
@@ -579,7 +594,18 @@ fn crate_mentions(text: &str, name: &str, crate_root: bool) -> Vec<std::ops::Ran
     if !crate_root && !name.contains("::") {
         return Vec::new();
     }
-    let needle = format!("crate::{name}");
+    path_mentions(text, "crate::", name)
+}
+
+/// `self::name` paths. Inside one file `self` is that file's module, so the
+/// qualified names it defines already match without resolving the module path
+/// on disk.
+fn self_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+    path_mentions(text, "self::", name)
+}
+
+fn path_mentions(text: &str, prefix: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+    let needle = format!("{prefix}{name}");
     text.match_indices(&needle)
         .map(|(start, found)| start..start + found.len())
         .filter(|range| {

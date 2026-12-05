@@ -56,9 +56,15 @@ async fn anchor_corpus_has_zero_false_positives() {
         );
         repo.commit(&format!("body {i}"));
         index(&db, &repo, false).await;
-        let verdict = status(&db, *memory_id).await[0].verdict.clone();
+        let row = status(&db, *memory_id).await;
+        let verdict = row[0].verdict.clone();
         table.push(format!("body-{i} expected=stale got={verdict}"));
         assert_eq!(verdict, "stale", "body {i} must be stale");
+        assert_eq!(
+            row[0].reason.as_deref(),
+            Some("body_changed"),
+            "body {i} must be a detected literal change, not an unverifiable file"
+        );
     }
     println!("{}", table.join("\n"));
 }
