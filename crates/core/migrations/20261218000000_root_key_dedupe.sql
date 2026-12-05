@@ -5,7 +5,7 @@ CREATE TEMP TABLE root_map AS
 SELECT old_root,
        CASE
            WHEN old_root LIKE '_:%' OR old_root LIKE '\\?\%'
-           THEN replace(replace(replace(old_root, '\\?\UNC\', '//'), '\\?\', ''), '\', '/')
+           THEN replace(replace(replace(replace(old_root, '\\?\UNC\', '//'), '\\?\unc\', '//'), '\\?\', ''), '\', '/')
            WHEN old_root LIKE '\\%'
            THEN '//' || replace(substr(old_root, 3), '\', '/')
            ELSE old_root

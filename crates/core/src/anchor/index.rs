@@ -125,6 +125,12 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         .map(|(path, blob, version, parsed_at)| (path, (blob, version, parsed_at)))
         .collect();
 
+    if !root.is_dir() {
+        return Err(CoreError::Validation(format!(
+            "checkout {} is not available; refusing to retire its symbols",
+            root.display()
+        )));
+    }
     let (files, walk_errors) = supported_files(root);
     if walk_errors {
         return Err(CoreError::Validation(

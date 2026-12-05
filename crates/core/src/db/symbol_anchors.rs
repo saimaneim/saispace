@@ -473,6 +473,12 @@ fn backfill_match(
                     let blank = " ".repeat(range.len());
                     rest.replace_range(range, &blank);
                 }
+                if matches!(lang.as_str(), "typescript" | "tsx" | "javascript") {
+                    for range in exact_mentions(text, &name.replace("::", "?.")) {
+                        let blank = " ".repeat(range.len());
+                        rest.replace_range(range, &blank);
+                    }
+                }
             }
         }
     }
@@ -485,7 +491,9 @@ fn backfill_match(
                     || !crate_mentions(text, name, crate_root).is_empty()
                     || (name.contains("::")
                         && dotted_paths(lang)
-                        && !exact_mentions(text, &name.replace("::", ".")).is_empty())
+                        && (!exact_mentions(text, &name.replace("::", ".")).is_empty()
+                            || (matches!(lang.as_str(), "typescript" | "tsx" | "javascript")
+                                && !exact_mentions(text, &name.replace("::", "?.")).is_empty())))
             }) || qualified
                 .rsplit("::")
                 .next()
@@ -536,6 +544,8 @@ fn inside_identifier(text: &str, start: usize, end: usize) -> bool {
     let left = &text[..start];
     let right = &text[end..];
     left.chars().next_back().is_some_and(identifier_continue)
+        || left.ends_with("r#")
+        || left.ends_with("R#")
         || left.ends_with("::")
         || left.ends_with('.')
         || right.chars().next().is_some_and(identifier_continue)
@@ -568,7 +578,14 @@ fn crate_mentions(text: &str, name: &str, crate_root: bool) -> Vec<std::ops::Ran
     let needle = format!("crate::{name}");
     text.match_indices(&needle)
         .map(|(start, found)| start..start + found.len())
-        .filter(|range| !inside_identifier(text, range.start, range.end))
+        .filter(|range| {
+            let left = &text[..range.start];
+            let left_ok = !left.chars().next_back().is_some_and(identifier_continue);
+            let right = &text[range.end..];
+            // A terminal turbofish is still the same function.
+            let right_ok = !right.starts_with("::") || right.starts_with("::<");
+            left_ok && right_ok
+        })
         .collect()
 }
 
@@ -2026,6 +2043,76 @@ mod tests {
             backfill_match("Call crate::run()", &symbols, "src/other.rs"),
             None,
             "a crate path does not name a symbol outside the crate root"
+        );
+    }
+
+    #[test]
+    fn optional_calls_turbofish_and_raw_identifiers_keep_the_file_attachment() {
+        let symbols = vec![
+            (
+                1,
+                "Client::run".to_string(),
+                "body1".to_string(),
+                "typescript".to_string(),
+            ),
+            (
+                2,
+                "Reset".to_string(),
+                "body2".to_string(),
+                "typescript".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("Client?.run()", &symbols, "src/client.ts"),
+            Some((1, "body1".to_string()))
+        );
+        assert_eq!(
+            backfill_match("Client?.run() before Reset()", &symbols, "src/client.ts"),
+            None,
+            "the optional method and the class both match"
+        );
+
+        let rust = vec![
+            (
+                3,
+                "run".to_string(),
+                "body3".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                4,
+                "reset".to_string(),
+                "body4".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("Call crate::run::<u8>()", &rust, "src/lib.rs"),
+            Some((3, "body3".to_string()))
+        );
+        assert_eq!(
+            backfill_match(
+                "Call crate::run::<u8>() before reset()",
+                &rust,
+                "src/lib.rs"
+            ),
+            None
+        );
+
+        let raw = vec![(
+            5,
+            "Alpha::r#type".to_string(),
+            "body5".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call Alpha::r#type()", &raw, "src/alpha.rs"),
+            Some((5, "body5".to_string()))
+        );
+        assert_eq!(
+            backfill_match("Call Beta::r#type()", &raw, "src/alpha.rs"),
+            None,
+            "a raw identifier keeps its qualifier"
         );
     }
 
