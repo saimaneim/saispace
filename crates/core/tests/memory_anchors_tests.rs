@@ -602,3 +602,50 @@ async fn a_mode_change_on_a_unicode_path_is_stale() {
     assert_eq!(states.get(&id), Some(&AnchorState::Stale));
     assert_eq!(db.stale_anchors(5).await.expect("stale").len(), 1);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retargeting_a_directory_symlink_is_stale() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::fs::create_dir_all(repo.path().join("src/v1")).expect("v1");
+    std::fs::create_dir_all(repo.path().join("src/v2")).expect("v2");
+    std::fs::write(repo.path().join("src/v1/lib.rs"), "fn same() {}\n").expect("v1 file");
+    std::fs::write(repo.path().join("src/v2/lib.rs"), "fn same() {}\n").expect("v2 file");
+    std::os::unix::fs::symlink("v1", repo.path().join("src/current")).expect("symlink");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "links"]);
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Decision,
+            title: "Current".to_string(),
+            content: "See src/current/lib.rs for details.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save");
+    db.anchor_memory(memory.id, repo.path(), &[])
+        .await
+        .expect("anchor");
+    let anchors = db.memory_anchors(memory.id).await.expect("anchors");
+    assert_eq!(anchors[0].file_path, "src/current/lib.rs");
+
+    std::fs::remove_file(repo.path().join("src/current")).expect("unlink");
+    std::os::unix::fs::symlink("v2", repo.path().join("src/current")).expect("retarget");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "retarget"]);
+    assert_eq!(
+        db.anchor_states(&[memory.id])
+            .await
+            .expect("states")
+            .get(&memory.id),
+        Some(&AnchorState::Stale),
+        "identical bytes through a different directory link are stale"
+    );
+}

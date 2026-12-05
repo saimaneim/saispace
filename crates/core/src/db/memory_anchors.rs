@@ -240,16 +240,34 @@ pub(crate) fn symlink_hash(path: &Path) -> Option<String> {
 /// Link identity plus the bytes it currently resolves to, so both a retarget
 /// and an edit behind the link change the anchor.
 pub(crate) fn symlink_baseline(root: &str, file: &str) -> Option<String> {
-    // Read link and target twice: if either changed, the pair is mixed and
-    // must not become a stored baseline.
-    let link = symlink_hash(&Path::new(root).join(file))?;
-    let target = current_blob(root, file)?;
-    if symlink_hash(&Path::new(root).join(file)) != Some(link.clone())
-        || current_blob(root, file) != Some(target.clone())
-    {
+    // Read every link component and the target twice: a retarget between the
+    // reads must not produce a mixed baseline.
+    let first_links = path_link_hashes(root, file)?;
+    let first_target = current_blob(root, file)?;
+    let second_links = path_link_hashes(root, file)?;
+    let second_target = current_blob(root, file)?;
+    if first_links != second_links || first_target != second_target {
         return None;
     }
-    Some(format!("{link}|{target}"))
+    let mut parts = first_links;
+    parts.push(first_target);
+    Some(parts.join("|"))
+}
+
+fn path_link_hashes(root: &str, file: &str) -> Option<Vec<String>> {
+    let mut current = PathBuf::from(root);
+    let mut hashes = Vec::new();
+    for component in Path::new(file).components() {
+        current.push(component);
+        if is_symlink(&current) {
+            hashes.push(symlink_hash(&current)?);
+        }
+    }
+    Some(hashes)
+}
+
+pub(crate) fn has_symlink_component(root: &str, file: &str) -> bool {
+    path_link_hashes(root, file).is_some_and(|hashes| !hashes.is_empty())
 }
 
 /// Paths a memory names that exist in the repo: whole tokens with a slash and
@@ -327,8 +345,13 @@ impl AnchorFile {
 
 #[must_use]
 pub fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
-    let joined = Path::new(root).join(file);
-    let Ok(canonical_root) = Path::new(root).canonicalize() else {
+    read_anchor_file_path(Path::new(root), file)
+}
+
+#[must_use]
+pub fn read_anchor_file_path(root: &Path, file: &str) -> AnchorFile {
+    let joined = root.join(file);
+    let Ok(canonical_root) = root.canonicalize() else {
         // A missing or unmounted checkout is unverifiable, not a deleted file.
         return AnchorFile::Unreadable;
     };
@@ -429,6 +452,7 @@ fn disk_file(
     cache: &mut HashMap<(String, String), DiskFile>,
     need_raw: bool,
     need_filter: bool,
+    expected: Option<&str>,
 ) -> DiskFile {
     let key = (root.to_string(), file.to_string());
     if let Some(DiskFile::Loaded {
@@ -447,15 +471,17 @@ fn disk_file(
             AnchorFile::Unreadable => DiskFile::Unreadable,
             AnchorFile::Bytes(bytes) => {
                 let root_path = Path::new(root);
+                let raw = need_raw.then(|| git_blob_hash(root_path, &bytes)).flatten();
+                let filter_needed = need_filter && raw.as_deref() != expected;
                 DiskFile::Loaded {
                     blake3: blake3::hash(&bytes).to_hex().to_string(),
-                    raw: need_raw.then(|| git_blob_hash(root_path, &bytes)).flatten(),
+                    raw,
                     raw_attempted: need_raw,
-                    // A raw-only verdict never pays for a Git clean filter.
-                    filtered: need_filter
+                    // An unchanged raw hash needs no clean filter.
+                    filtered: filter_needed
                         .then(|| filtered_blob_hash(root_path, file, &bytes))
                         .flatten(),
-                    filter_attempted: need_filter,
+                    filter_attempted: filter_needed,
                 }
             }
         })
@@ -514,7 +540,7 @@ fn symbol_state(
         // An unknown root belongs to no repository: never fresh.
         return AnchorState::Stale;
     }
-    match disk_file(check.root, check.file, hashes, false, false) {
+    match disk_file(check.root, check.file, hashes, false, false, None) {
         // A deleted file is orphaned, not merely stale.
         DiskFile::Missing => AnchorState::Orphaned,
         // Unreadable is unverifiable: never fresh, never orphaned.
@@ -688,14 +714,25 @@ fn current_file_blob(
     need_filter: bool,
     blobs: &mut HashMap<(String, String), DiskFile>,
     cached: Option<&[u8]>,
+    expected: Option<&str>,
 ) -> FileBlob {
     if let Some(bytes) = cached {
-        return FileBlob::Blob {
-            raw: git_blob_hash(Path::new(&anchor.repo_root), bytes),
-            filtered: need_filter
-                .then(|| filtered_blob_hash(Path::new(&anchor.repo_root), &anchor.file_path, bytes))
-                .flatten(),
-        };
+        let raw = git_blob_hash(Path::new(&anchor.repo_root), bytes);
+        let filter_needed = need_filter && raw.as_deref() != expected;
+        let filtered = filter_needed
+            .then(|| filtered_blob_hash(Path::new(&anchor.repo_root), &anchor.file_path, bytes))
+            .flatten();
+        blobs.insert(
+            (anchor.repo_root.clone(), anchor.file_path.clone()),
+            DiskFile::Loaded {
+                blake3: blake3::hash(bytes).to_hex().to_string(),
+                raw: raw.clone(),
+                raw_attempted: true,
+                filtered: filtered.clone(),
+                filter_attempted: true,
+            },
+        );
+        return FileBlob::Blob { raw, filtered };
     }
     match disk_file(
         &anchor.repo_root,
@@ -703,6 +740,7 @@ fn current_file_blob(
         blobs,
         true,
         need_filter,
+        expected,
     ) {
         DiskFile::Missing => FileBlob::Missing,
         DiskFile::Unreadable => FileBlob::Unreadable,
@@ -719,32 +757,20 @@ fn file_anchor_state(
 ) -> AnchorState {
     if anchor.baseline_kind == "symlink" {
         let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
-        return match std::fs::symlink_metadata(&path) {
+        return match std::fs::metadata(&path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorState::Orphaned,
-            Ok(meta) if meta.file_type().is_symlink() => {
-                match std::fs::metadata(&path) {
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        return AnchorState::Orphaned;
-                    }
-                    Err(_) => return AnchorState::Stale,
-                    Ok(_) => {}
-                }
+            Err(_) => AnchorState::Stale,
+            Ok(_) => {
                 if let (Some(current), Some(saved)) = (
                     symlink_baseline(&anchor.repo_root, &anchor.file_path),
                     anchor.blob_sha.as_ref(),
-                ) {
-                    if &current == saved {
-                        AnchorState::Fresh
-                    } else {
-                        AnchorState::Stale
-                    }
+                ) && &current == saved
+                {
+                    AnchorState::Fresh
                 } else {
-                    // No verified baseline: never fresh.
                     AnchorState::Stale
                 }
             }
-            // Unreadable or replaced by a regular file: not the tracked link.
-            _ => AnchorState::Stale,
         };
     }
     let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
@@ -763,7 +789,13 @@ fn file_anchor_state(
         };
     }
     let need_filter = anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree";
-    let current = current_file_blob(anchor, need_filter, blobs, cached);
+    let current = current_file_blob(
+        anchor,
+        need_filter,
+        blobs,
+        cached,
+        anchor.blob_sha.as_deref(),
+    );
     let current = &current;
     if let Some(blob) = &anchor.blob_sha {
         return match current {
@@ -823,24 +855,20 @@ enum AnchorCheck {
 
 /// The refresh check for a tracked symlink, or `None` when a regular file has
 /// replaced it and the regular-file path should decide.
-fn symlink_check(anchor: &MemoryAnchor, head: Option<String>) -> Option<AnchorCheck> {
+fn symlink_check(anchor: &MemoryAnchor, head: Option<String>) -> AnchorCheck {
     let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
-    match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => Some(
-            match (head, symlink_baseline(&anchor.repo_root, &anchor.file_path)) {
-                (Some(commit), Some(baseline)) => AnchorCheck::Refresh {
-                    commit,
-                    blob: Some(baseline.clone()),
-                    baseline: "symlink",
-                    digest: Some(baseline),
-                },
-                _ => AnchorCheck::Inconclusive,
+    match std::fs::metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorCheck::Missing,
+        Err(_) => AnchorCheck::Inconclusive,
+        Ok(_) => match (head, symlink_baseline(&anchor.repo_root, &anchor.file_path)) {
+            (Some(commit), Some(baseline)) => AnchorCheck::Refresh {
+                commit,
+                blob: Some(baseline.clone()),
+                baseline: "symlink",
+                digest: Some(baseline),
             },
-        ),
-        // A committed regular file at the same path may replace the link.
-        Ok(meta) if meta.is_file() => None,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(AnchorCheck::Missing),
-        _ => Some(AnchorCheck::Inconclusive),
+            _ => AnchorCheck::Inconclusive,
+        },
     }
 }
 
@@ -863,10 +891,8 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
             continue;
         }
         let head = heads.get(&anchor.repo_root).cloned().flatten();
-        if (anchor.baseline_kind == "symlink" || is_symlink(&root.join(&anchor.file_path)))
-            && let Some(check) = symlink_check(anchor, head.clone())
-        {
-            checks.push((anchor, check));
+        if has_symlink_component(&anchor.repo_root, &anchor.file_path) {
+            checks.push((anchor, symlink_check(anchor, head.clone())));
             continue;
         }
         let check = match read_anchor_file(&anchor.repo_root, &anchor.file_path) {
@@ -1182,8 +1208,7 @@ impl Db {
         for file in files {
             // A committed blob is enough; reading the file under the write
             // lock is only needed when HEAD has no blob for it.
-            let joined = repo_root.join(file);
-            let (blob, baseline) = if is_symlink(&joined) {
+            let (blob, baseline) = if has_symlink_component(&root, file) {
                 // Both the link target and the bytes behind it matter.
                 (symlink_baseline(&root, file), "symlink")
             } else if let Some(blob) = commit_blob(repo_root, commit, file) {
@@ -1447,6 +1472,9 @@ impl Db {
         separated.push_unseparated(")");
         let rows: Vec<Anchor> = query.build_query_as().fetch_all(&mut *tx).await?;
 
+        let (symbol_rows, indexed) = Self::load_symbol_anchor_inputs(&mut tx, memory_ids).await?;
+        drop(tx);
+
         // One diff per (repo, commit), and only for anchors with no blob to
         // compare: a batch of hits usually shares both.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
@@ -1463,8 +1491,7 @@ impl Db {
 
         let mut hashes: FileHashes = HashMap::new();
         let (symbol_states, symbol_files) =
-            Self::symbol_anchor_states(&mut tx, memory_ids, &mut hashes).await?;
-        drop(tx);
+            Self::evaluate_symbol_anchor_inputs(symbol_rows, &indexed, &mut hashes);
 
         let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
         for anchor in rows {
@@ -1498,13 +1525,13 @@ impl Db {
 
     /// Symbol verdicts for the search path. The index is only trusted when
     /// the file on disk still has the hash it was parsed at.
-    async fn symbol_anchor_states(
+    async fn load_symbol_anchor_inputs(
         tx: &mut sqlx::SqliteConnection,
         memory_ids: &[Uuid],
-        hashes: &mut FileHashes,
-    ) -> CoreResult<(HashMap<Uuid, AnchorState>, SymbolFiles)> {
-        let mut symbol_files = SymbolFiles::new();
-        let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
+    ) -> CoreResult<(
+        Vec<SymbolStateRow>,
+        HashMap<(String, String), (String, String)>,
+    )> {
         let mut symbol_query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT a.memory_id, a.anchor_kind, a.anchor_hash, s.body_hash,
                     s.signature_hash, s.removed_at, s.repo_root, s.file_path,
@@ -1540,10 +1567,16 @@ impl Db {
                 indexed.insert((root, file), (blob, version));
             }
         }
+        Ok((symbol_rows, indexed))
+    }
 
-        // The index is only trusted when the file on disk still has the hash
-        // it was parsed at; a stale index must not report fresh. Hash each
-        // file once per query.
+    fn evaluate_symbol_anchor_inputs(
+        symbol_rows: Vec<SymbolStateRow>,
+        indexed: &HashMap<(String, String), (String, String)>,
+        hashes: &mut FileHashes,
+    ) -> (HashMap<Uuid, AnchorState>, SymbolFiles) {
+        let mut symbol_files = SymbolFiles::new();
+        let mut symbol_states: HashMap<Uuid, AnchorState> = HashMap::new();
         let mut parses: SymbolParses = HashMap::new();
         for (
             memory_id,
@@ -1576,7 +1609,7 @@ impl Db {
                     qualified_name: &qualified_name,
                     symbol_kind: &symbol_kind,
                 },
-                &indexed,
+                indexed,
                 hashes,
                 &mut parses,
             );
@@ -1585,8 +1618,7 @@ impl Db {
                 .and_modify(|current| *current = current.worst(state))
                 .or_insert(state);
         }
-
-        Ok((symbol_states, symbol_files))
+        (symbol_states, symbol_files)
     }
 
     /// Re-anchors a memory at the current `HEAD`: its files are checked to
@@ -1981,6 +2013,14 @@ impl Db {
         let mut hashes: HashMap<(String, String), DiskFile> = HashMap::new();
         let mut merged: StaleMap = HashMap::new();
         Self::merge_symbol_stale(&mut merged, &memories, statuses);
+        let mut remaining: HashMap<(String, String), usize> = HashMap::new();
+        for (_, _, root, file, _, _, _, _, _) in &rows {
+            *remaining.entry((root.clone(), file.clone())).or_insert(0) += 1;
+        }
+        let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut cutoff = (limit > 0 && merged.len() >= limit_usize)
+            .then(|| merged.values().map(|(seen, _)| seen.clone()).min())
+            .flatten();
         let mut rows = rows;
         rows.sort_by(|left, right| {
             right
@@ -2027,10 +2067,17 @@ impl Db {
                     updated_at,
                     state,
                 );
+                if limit > 0 && merged.len() >= limit_usize {
+                    cutoff = merged.values().map(|(seen, _)| seen.clone()).min();
+                }
             }
-            if limit > 0
-                && merged.len() >= usize::try_from(limit).unwrap_or(usize::MAX)
-                && let Some(cutoff) = merged.values().map(|(seen, _)| seen).min()
+            if let Some(key) = remaining.get_mut(&(root.clone(), file.clone())) {
+                *key = key.saturating_sub(1);
+                if *key == 0 {
+                    cache.forget(root, file);
+                }
+            }
+            if let Some(cutoff) = &cutoff
                 && updated_at < cutoff
             {
                 break;
