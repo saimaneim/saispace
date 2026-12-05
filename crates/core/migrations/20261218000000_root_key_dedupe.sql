@@ -73,7 +73,10 @@ WHERE rowid NOT IN (
 
 DELETE FROM memory_anchors
 WHERE rowid NOT IN (
-    SELECT MIN(rowid)
+    SELECT COALESCE(
+               MIN(CASE WHEN origin = 'selected' THEN rowid END),
+               MIN(rowid)
+           )
     FROM memory_anchors
     GROUP BY memory_id,
              (SELECT new_root FROM root_map WHERE old_root = repo_root),

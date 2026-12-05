@@ -390,6 +390,8 @@ mod tests {
             "core.attributesFile",
             attributes.to_str().expect("utf8"),
         ]);
+        // A developer's global excludes must not hide fixture sources.
+        std::fs::write(dir.path().join(".gitignore"), "!*/\n!*\n").expect("gitignore");
         std::fs::write(dir.path().join("lib.rs"), "pub fn a() -> i32 { 1 }\n").expect("write");
         run(&["add", "."]);
         run(&[

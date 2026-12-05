@@ -189,8 +189,8 @@ fn explain_findings(findings: &[Finding], root: &Path) {
             .strip_prefix(&repo)
             .ok()
             .and_then(Path::to_str)
-            .unwrap_or(&finding.path);
-        if let Ok(Some(title)) = runtime.block_on(db.memory_for_file(&repo, relative)) {
+            .map_or_else(|| finding.path.clone(), |path| path.replace('\\', "/"));
+        if let Ok(Some(title)) = runtime.block_on(db.memory_for_file(&repo, &relative)) {
             crate::out!(
                 "    why: {} {}",
                 title,

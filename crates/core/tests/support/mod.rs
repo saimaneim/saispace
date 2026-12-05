@@ -13,6 +13,17 @@ pub struct Repo {
     dir: tempfile::TempDir,
 }
 
+fn isolate_git(command: &mut Command) {
+    for var in saispace_core::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_CONFIG_") {
+            command.env_remove(key);
+        }
+    }
+}
+
 impl Repo {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -25,9 +36,7 @@ impl Repo {
                 .env("GIT_AUTHOR_EMAIL", "test@example.com")
                 .env("GIT_COMMITTER_NAME", "test")
                 .env("GIT_COMMITTER_EMAIL", "test@example.com");
-            for var in saispace_core::git_history::REPO_ENV_VARS {
-                command.env_remove(var);
-            }
+            isolate_git(&mut command);
             assert!(command.status().expect("git").success());
         };
         run(&["init", "-q", "--template="]);
@@ -78,9 +87,7 @@ impl Repo {
                 .env("GIT_AUTHOR_EMAIL", "test@example.com")
                 .env("GIT_COMMITTER_NAME", "test")
                 .env("GIT_COMMITTER_EMAIL", "test@example.com");
-            for var in saispace_core::git_history::REPO_ENV_VARS {
-                command.env_remove(var);
-            }
+            isolate_git(&mut command);
             assert!(command.status().expect("git").success());
         };
         run(&["add", "-A"]);
