@@ -193,7 +193,7 @@ pub fn head_commit(path: &Path) -> Option<String> {
 
 /// HEAD only when `path` itself is the checkout Git reports. A nested
 /// checkout that lost its `.git` must not borrow the parent's commit.
-fn checkout_head(path: &Path) -> Option<String> {
+pub(crate) fn checkout_head(path: &Path) -> Option<String> {
     let root = repo_root(path)?;
     (root_key(&root) == root_key(path))
         .then(|| head_commit(&root))

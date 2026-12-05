@@ -3,7 +3,7 @@
 
 use crate::anchor::{Lang, PARSER_VERSION, ParserCache};
 use crate::db::Db;
-use crate::db::memory_anchors::{changed_paths, head_commit};
+use crate::db::memory_anchors::{changed_paths, checkout_head};
 use crate::db::symbol_anchors::{IndexReport, ParsedFile};
 use crate::error::{CoreError, CoreResult};
 use ignore::WalkBuilder;
@@ -109,7 +109,7 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     // shares this database gets its own symbols.
     let root = &root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let repo_root = crate::db::memory_anchors::root_key(root);
-    let head = head_commit(root);
+    let head = checkout_head(root);
     let stored_commit = db.last_symbol_commit(&repo_root).await?;
     // An unborn Git checkout has no HEAD and no stored commit, so its
     // provenance is not persisted: after an unmount the next run cannot tell
