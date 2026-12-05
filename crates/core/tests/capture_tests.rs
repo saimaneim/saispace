@@ -204,3 +204,49 @@ async fn reads_every_commit_of_a_short_history() {
     assert_eq!(commits[0].subject, "feat: two");
     assert_eq!(commits[1].subject, "fix: one");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_captured_symlink_keeps_its_commit_blob() {
+    let repo = repo();
+    std::fs::create_dir_all(repo.path().join("store")).expect("dirs");
+    std::fs::write(repo.path().join("store/keep.txt"), "keep\n").expect("write");
+    std::os::unix::fs::symlink("store", repo.path().join("link")).expect("link");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "fix: keep the store link"]);
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let project = db
+        .create_project(CreateProjectInput {
+            name: "app".to_string(),
+            path: repo.path().display().to_string(),
+        })
+        .await
+        .expect("project");
+    db.capture_commits(repo.path(), Some(project.id), Some("app"), 10)
+        .await
+        .expect("capture");
+    let memory = db
+        .recent_memories(saispace_core::MemoryScope::Project(project.id), 10)
+        .await
+        .expect("memories")
+        .into_iter()
+        .find(|memory| memory.title.contains("store link"))
+        .expect("memory");
+    let anchors = db.memory_anchors(memory.id).await.expect("anchors");
+    let link = anchors
+        .iter()
+        .find(|anchor| anchor.file_path == "link")
+        .expect("link anchor");
+    assert_eq!(link.baseline_kind, "commit");
+    assert!(link.blob_sha.is_some(), "{link:?}");
+    assert_eq!(
+        db.anchor_states(&[memory.id])
+            .await
+            .expect("states")
+            .get(&memory.id),
+        Some(&AnchorState::Fresh)
+    );
+}

@@ -1747,6 +1747,32 @@ fn collect_inner_attributes(node: Node<'_>, source: &str, header: &mut Vec<Token
     }
 }
 
+/// Inner `cfg` gates at the top of a function body decide where nested items
+/// exist; other inner attributes describe the body and stay out of the name.
+fn collect_inner_cfg(node: Node<'_>, source: &str, header: &mut Vec<Token>) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if matches!(child.kind(), "{" | "}")
+            || child.kind().contains("comment")
+            || child.kind().contains("shebang")
+        {
+            continue;
+        }
+        if child.kind() != "inner_attribute_item" {
+            break;
+        }
+        let text: String = source
+            .get(child.byte_range())
+            .unwrap_or_default()
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        if text.starts_with("#![cfg") {
+            collect_tokens(child, source, child.end_byte(), 0, header, Lang::Rust);
+        }
+    }
+}
+
 fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
     let mut header = Vec::new();
     let mut ancestor = node.parent();
@@ -1780,6 +1806,9 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
         if parent.kind() == "function_item" {
             // A nested item inherits its enclosing functions' cfg gates; the
             // rest of their headers does not describe it.
+            if let Some(body) = parent.child_by_field_name("body") {
+                collect_inner_cfg(body, source, &mut header);
+            }
             for attribute in attributes_before(parent) {
                 let text: String = source
                     .get(attribute.byte_range())
@@ -2229,6 +2258,20 @@ mod tools {
             helper_signature("# [cfg(unix)]"),
             helper_signature("# [cfg(windows)]"),
             "whitespace between # and [ is still a cfg attribute"
+        );
+        let inner_gate = |gate: &str| {
+            let source = format!("fn outer() {{\n    #![cfg({gate})]\n    fn helper() {{}}\n}}\n");
+            parse_file("a.rs", &source, Lang::Rust)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.qualified_name.ends_with("helper"))
+                .expect("helper")
+                .signature_hash
+        };
+        assert_ne!(
+            inner_gate("unix"),
+            inner_gate("windows"),
+            "an inner cfg in the enclosing function decides where helper exists"
         );
     }
 

@@ -477,6 +477,7 @@ struct SaveRequest {
     kind: String,
     topic: Option<String>,
     global: bool,
+    personal: bool,
     triggers: Vec<String>,
     supersedes: Option<Uuid>,
     files: Vec<String>,
@@ -489,6 +490,7 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
         kind,
         topic,
         global,
+        personal,
         triggers,
         supersedes,
         files,
@@ -523,6 +525,11 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
             topic_key: topic,
         })
         .await?;
+    // Apply the scope before superseding: the old and replacement memories
+    // must share it, and a failure must not leave the replacement exportable.
+    if personal {
+        db.set_memory_scope(saved.id, Visibility::Personal).await?;
+    }
     anchor_saved(db, &saved, project.as_ref(), &files).await;
     let action = if saved.created_at == saved.updated_at {
         ActionKind::Create
@@ -1516,6 +1523,7 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
                     kind,
                     topic,
                     global,
+                    personal,
                     triggers,
                     supersedes,
                     files,
@@ -1524,9 +1532,6 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             .await?;
             // Saving again on a topic without --until makes the fact durable.
             set_until(&db, id, until.as_deref()).await?;
-            if personal {
-                db.set_memory_scope(id, Visibility::Personal).await?;
-            }
         }
         MemoryCommand::List {
             kind,

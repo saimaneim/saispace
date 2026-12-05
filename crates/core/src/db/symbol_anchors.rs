@@ -656,7 +656,7 @@ fn unchanged_snapshot(
         }
     }
     // A mode-only change leaves the bytes equal but is still a real edit.
-    git(
+    let clean_worktree = git(
         &root,
         &[
             "--literal-pathspecs",
@@ -668,7 +668,24 @@ fn unchanged_snapshot(
             file,
         ],
     )
-    .is_some()
+    .is_some();
+    // A staged change relative to HEAD would commit different bytes even
+    // when the worktree still matches the captured blob.
+    clean_worktree
+        && git(
+            &root,
+            &[
+                "--literal-pathspecs",
+                "diff",
+                "--cached",
+                "--quiet",
+                "--no-renames",
+                "HEAD",
+                "--",
+                file,
+            ],
+        )
+        .is_some()
 }
 
 pub(crate) fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
@@ -1807,10 +1824,22 @@ impl Db {
             if !index_matches(&mut tx, &repo_root, &file_path, &disk).await? {
                 continue;
             }
-            // The outer read happened before this write lock. If the file
-            // changed while the lock was taken, the old bytes no longer prove
-            // the promotion; keep the file attachment.
-            if current_blob(&repo_root, &file_path).as_deref() != Some(disk.as_str()) {
+            // The outer read happened before this write lock. Re-read and
+            // repeat the Git checks under it: a byte edit, a staged change or
+            // a mode-only edit since then keeps the file attachment.
+            let AnchorFile::Bytes(current) = read_anchor_file(&repo_root, &file_path) else {
+                continue;
+            };
+            if blake3::hash(&current).to_hex().to_string() != disk {
+                continue;
+            }
+            if !unchanged_snapshot(
+                &repo_root,
+                &file_path,
+                &anchor_commit,
+                blob_sha.as_deref(),
+                &current,
+            ) {
                 continue;
             }
             let text = format!("{title}\n{content}");

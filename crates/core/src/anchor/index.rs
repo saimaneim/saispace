@@ -86,10 +86,14 @@ fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
     (files, errors)
 }
 
-/// A checkout is still the one the index saw when Git resolves the path to
-/// itself: an empty mount point looks like a directory but has no `.git`.
-fn checkout_available(root: &Path) -> bool {
-    root.is_dir() && crate::db::memory_anchors::repo_root(root).is_some_and(|repo| repo == root)
+/// A Git checkout is still the one the index saw when Git resolves the path
+/// to itself: an empty mount point looks like a directory but has no `.git`.
+/// A workspace that was indexed without Git has no commit to prove against,
+/// so it may still retire its own files.
+fn checkout_available(root: &Path, git_checkout: bool) -> bool {
+    root.is_dir()
+        && (!git_checkout
+            || crate::db::memory_anchors::repo_root(root).is_some_and(|repo| repo == root))
 }
 
 /// Indexes a repository. `full` reparses every supported file; the default
@@ -106,11 +110,9 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let root = &root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let repo_root = crate::db::memory_anchors::root_key(root);
     let head = head_commit(root);
-    let last = if full {
-        None
-    } else {
-        db.last_symbol_commit(&repo_root).await?
-    };
+    let stored_commit = db.last_symbol_commit(&repo_root).await?;
+    let git_checkout = head.is_some() || stored_commit.is_some();
+    let last = if full { None } else { stored_commit };
     let changed = if full {
         None
     } else {
@@ -304,6 +306,14 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     // A path that was read this run is not absent, however it appeared to the
     // earlier changed-path check or the parser (a broken file keeps its index).
     to_retire.retain(|path| !read_paths.contains(path));
+    // The parse read one checkout; storing its bytes under this key after the
+    // checkout was replaced would describe a different repository.
+    if !checkout_available(root, git_checkout) {
+        return Err(CoreError::Validation(format!(
+            "checkout {} is no longer available; refusing to store its symbols",
+            root.display()
+        )));
+    }
     let (removed, symbols, stored, vanished) = db
         .index_files(&repo_root, root, &parsed_files, head.as_deref())
         .await?;
@@ -321,7 +331,7 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         // Parsing may have raced an unmount: `is_dir` alone still succeeds on
         // an empty mount point, and a root Git no longer resolves to itself
         // would turn every path into a false deletion.
-        if !checkout_available(root) {
+        if !checkout_available(root, git_checkout) {
             return Err(CoreError::Validation(format!(
                 "checkout {} is no longer available; refusing to retire its symbols",
                 root.display()
@@ -631,6 +641,20 @@ mod tests {
             .expect("incremental");
         assert_eq!(second.parsed, 0);
         assert_eq!(second.skipped, 1);
+    }
+
+    #[tokio::test]
+    async fn a_non_git_workspace_can_retire_a_deleted_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.rs"), "fn a() {}\n").expect("write");
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        let first = index_repo(&db, dir.path(), true).await.expect("index");
+        assert_eq!(first.symbols, 1);
+
+        std::fs::remove_file(dir.path().join("a.rs")).expect("remove");
+        let second = index_repo(&db, dir.path(), false).await.expect("retire");
+        assert_eq!(second.removed, 1);
     }
 
     #[tokio::test]

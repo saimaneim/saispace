@@ -146,18 +146,31 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
     )
 }
 
-/// The blob of `file` at `commit`, only when that path names a file there.
+/// The blob of `file` at `commit`, only when that path names a regular file.
 fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
     let literal = format!(":(literal){file}");
-    let entry = git(Path::new(root), &["ls-tree", commit, "--", &literal])?;
+    let entry = git(root, &["ls-tree", commit, "--", &literal])?;
     let mut parts = entry.split_whitespace();
     let mode = parts.next()?;
     let kind = parts.next()?;
     let sha = parts.next()?;
     // A symlink's tree entry hashes the link text, not the target the reader
-    // hashes: fall back to a worktree baseline for it.
+    // hashes: the inferred path falls back to a worktree baseline for it.
     (kind == "blob" && matches!(mode, "100644" | "100755") && !sha.is_empty())
         .then(|| sha.to_string())
+}
+
+/// A symlink's tree entry at `commit`: its blob is the link text. Capture can
+/// verify the link without reading the checkout, which reports a directory
+/// target as a missing file.
+fn commit_symlink_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
+    let literal = format!(":(literal){file}");
+    let entry = git(root, &["ls-tree", commit, "--", &literal])?;
+    let mut parts = entry.split_whitespace();
+    let mode = parts.next()?;
+    let kind = parts.next()?;
+    let sha = parts.next()?;
+    (kind == "blob" && mode == "120000" && !sha.is_empty()).then(|| sha.to_string())
 }
 
 /// `HEAD` of the repo that holds `path`, when there is one.
@@ -1578,8 +1591,13 @@ impl Db {
             let (blob, baseline) = if origin == "explicit" {
                 // Git capture derives its baseline only from the captured
                 // commit: a path absent there, including a deleted symlink,
-                // must never take the current worktree bytes.
-                (commit_blob(repo_root, commit, file), "commit")
+                // must never take the current worktree bytes. A symlink's
+                // entry hashes its link text, which status compares.
+                (
+                    commit_blob(repo_root, commit, file)
+                        .or_else(|| commit_symlink_blob(repo_root, commit, file)),
+                    "commit",
+                )
             } else if has_symlink_component(&root, file) {
                 // Both the link target and the bytes behind it matter.
                 (symlink_baseline(&root, file), "symlink")

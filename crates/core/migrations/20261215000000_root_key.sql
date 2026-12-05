@@ -2,6 +2,16 @@
 -- Windows while the canonical path is `\\?\C:\...`; normalize both sides to
 -- forward slashes without the extended-length prefix.
 -- Older builds can spell the extended UNC prefix in lowercase.
+-- A file can have symbols under one spelling and parse metadata under another.
+-- The rewrite below merges both keys, after which the deduplication migration
+-- can no longer see the split; drop that metadata now so the next index
+-- reparses the file instead of keeping a symbol the cache says was deleted.
+DELETE FROM symbol_parse_meta
+WHERE EXISTS (
+    SELECT 1 FROM symbols s
+    WHERE s.file_path = symbol_parse_meta.file_path
+      AND s.repo_root <> symbol_parse_meta.repo_root
+);
 UPDATE OR IGNORE symbols SET repo_root = replace(repo_root, '\\?\unc\', '\\?\UNC\') WHERE repo_root LIKE '\\?\unc\%';
 UPDATE OR IGNORE symbol_parse_meta SET repo_root = replace(repo_root, '\\?\unc\', '\\?\UNC\') WHERE repo_root LIKE '\\?\unc\%';
 UPDATE OR IGNORE memory_anchors SET repo_root = replace(repo_root, '\\?\unc\', '\\?\UNC\') WHERE repo_root LIKE '\\?\unc\%';
