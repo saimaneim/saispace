@@ -384,20 +384,29 @@ mod tests {
             assert!(command.status().expect("git").success());
         };
         run(&["init", "-q", "--template="]);
+        // Paths stay native: a valid TMPDIR may not be UTF-8.
+        let config = |key: &str, value: &std::ffi::OsStr| {
+            let mut command = Command::new("git");
+            command
+                .args(["config", key])
+                .arg(value)
+                .current_dir(dir.path());
+            for var in crate::git_history::REPO_ENV_VARS {
+                command.env_remove(var);
+            }
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("GIT_CONFIG_") {
+                    command.env_remove(key);
+                }
+            }
+            assert!(command.status().expect("git").success());
+        };
         let excludes = dir.path().join("no-excludes");
         std::fs::write(&excludes, "").expect("excludes");
-        run(&[
-            "config",
-            "core.excludesFile",
-            excludes.to_str().expect("utf8"),
-        ]);
+        config("core.excludesFile", excludes.as_os_str());
         let attributes = dir.path().join("no-attributes");
         std::fs::write(&attributes, "").expect("attributes");
-        run(&[
-            "config",
-            "core.attributesFile",
-            attributes.to_str().expect("utf8"),
-        ]);
+        config("core.attributesFile", attributes.as_os_str());
         // A developer's global excludes must not hide fixture sources.
         std::fs::write(dir.path().join(".gitignore"), "!*/\n!*\n").expect("gitignore");
         std::fs::write(dir.path().join("lib.rs"), "pub fn a() -> i32 { 1 }\n").expect("write");

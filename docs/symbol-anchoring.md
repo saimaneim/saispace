@@ -45,8 +45,10 @@ new symbol anchor with `sai anchor add` (without `--replace`), then run
 file anchors whose file is gone and keeps the new symbol anchor. When the old
 file still exists (for example, another symbol stayed in `src/a.rs`), its file
 anchor stays: it covers the whole file, so an edit to that other symbol still
-marks the memory stale. Save the memory again with only `--file src/b.rs` to
-replace its file anchors, or leave it file-anchored until then.
+marks the memory stale. Save the memory again in place (same `--topic`) with
+only `--file src/b.rs` to replace its file anchors. A memory without a topic
+needs `--supersedes <memory>` on the replacement save; the original then
+leaves search together with its file anchor.
 Phase 2's call-graph work will resolve moves on their own.
 
 ## Index
