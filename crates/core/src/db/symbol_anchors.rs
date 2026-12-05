@@ -522,10 +522,19 @@ fn backfill_match(
                     && (!exact_mentions(text, &name.replace("::", ".")).is_empty()
                         || (matches!(lang.as_str(), "typescript" | "tsx" | "javascript")
                             && !exact_mentions(text, &name.replace("::", "?.")).is_empty())))
-            }) || qualified
-                .rsplit("::")
-                .next()
-                .is_some_and(|name| mentions_identifier(&rest, name))
+            }) || qualified.rsplit("::").next().is_some_and(|name| {
+                if name.is_empty() {
+                    return false;
+                }
+                let spellings = if is_rust {
+                    name_spellings(name)
+                } else {
+                    vec![name.to_string()]
+                };
+                spellings
+                    .iter()
+                    .any(|spelling| mentions_identifier(&rest, spelling))
+            })
         })
         .collect();
     match matches.as_slice() {
@@ -2241,6 +2250,44 @@ mod tests {
             backfill_match("Call Beta::r#type()", &raw, "src/alpha.rs"),
             None,
             "a raw identifier keeps its qualifier"
+        );
+    }
+
+    #[test]
+    fn empty_method_keys_and_bare_raw_identifiers_do_not_promote() {
+        let empty = vec![(
+            1,
+            "A::".to_string(),
+            "body".to_string(),
+            "typescript".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Ends with!", &empty, "src/a.ts"),
+            None,
+            "an empty method key is not a mention"
+        );
+
+        let raw = vec![
+            (
+                2,
+                "type".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                3,
+                "reset".to_string(),
+                "body3".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("Call r#type()", &raw, "src/lib.rs"),
+            Some((2, "body2".to_string()))
+        );
+        assert_eq!(
+            backfill_match("Call r#type() before reset()", &raw, "src/lib.rs"),
+            None
         );
     }
 
