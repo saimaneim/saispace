@@ -77,6 +77,7 @@ SET file_blob = COALESCE((
           AND s2.file_path = s1.file_path
           AND s2.qualified_name = s1.qualified_name
           AND s2.kind = s1.kind
+          AND (a1.file_blob = '' OR a2.file_blob = a1.file_blob)
     ), a1.parser_version)
 WHERE a1.file_blob = '' OR a1.parser_version = '';
 

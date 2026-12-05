@@ -190,6 +190,7 @@ fn explain_findings(findings: &[Finding], root: &Path) {
                 root.join(path)
             }
         };
+        let literal = joined.clone();
         let absolute = joined.canonicalize().unwrap_or(joined);
         let repo = saispace_core::db::memory_anchors::repo_root(&absolute)
             .unwrap_or_else(|| root.to_path_buf());
@@ -199,12 +200,31 @@ fn explain_findings(findings: &[Finding], root: &Path) {
             .ok()
             .and_then(Path::to_str)
             .map_or_else(|| finding.path.clone(), |path| path.replace('\\', "/"));
-        if let Ok(Some(title)) = runtime.block_on(db.memory_for_file(&repo, &relative)) {
-            crate::out!(
-                "    why: {} {}",
-                title,
-                crate::style::dim(format!("(sai memory search {})", finding.path))
-            );
+        let mut candidates = vec![(repo, relative)];
+        // A file anchor attached through a symlink stores the alias path, not
+        // the canonical target, so try the path the finding names as well.
+        if let Some(alias_repo) = saispace_core::db::memory_anchors::repo_root(&literal)
+            && let Ok(alias_relative) = literal.strip_prefix(&alias_repo)
+            && let Some(alias_relative) = alias_relative.to_str()
+        {
+            let alias_relative = alias_relative.replace('\\', "/");
+            if !candidates.iter().any(|(candidate_repo, path)| {
+                candidate_repo == &alias_repo && path == &alias_relative
+            }) {
+                candidates.push((alias_repo, alias_relative));
+            }
+        }
+        for (candidate_repo, candidate_path) in candidates {
+            if let Ok(Some(title)) =
+                runtime.block_on(db.memory_for_file(&candidate_repo, &candidate_path))
+            {
+                crate::out!(
+                    "    why: {} {}",
+                    title,
+                    crate::style::dim(format!("(sai memory search {})", finding.path))
+                );
+                break;
+            }
         }
     }
 }

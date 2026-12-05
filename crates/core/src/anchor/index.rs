@@ -325,27 +325,15 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     report.parsed = stored;
     report.removed += removed;
     report.symbols = symbols;
-    let walked: BTreeSet<PathBuf> = if to_retire.is_empty() {
-        BTreeSet::new()
-    } else {
-        // Parsing may have raced an unmount: `is_dir` alone still succeeds on
-        // an empty mount point, and a root Git no longer resolves to itself
-        // would turn every path into a false deletion.
-        if !checkout_available(root, git_checkout) {
-            return Err(CoreError::Validation(format!(
-                "checkout {} is no longer available; refusing to retire its symbols",
-                root.display()
-            )));
-        }
-        WalkBuilder::new(root)
-            .hidden(false)
-            .filter_entry(|entry| entry.file_name() != ".git")
-            .build()
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-            .map(|entry| entry.path().to_path_buf())
-            .collect()
-    };
+    // Parsing may have raced an unmount: `is_dir` alone still succeeds on an
+    // empty mount point, and a root Git no longer resolves to itself would
+    // turn every path into a false deletion.
+    if !to_retire.is_empty() && !checkout_available(root, git_checkout) {
+        return Err(CoreError::Validation(format!(
+            "checkout {} is no longer available; refusing to retire its symbols",
+            root.display()
+        )));
+    }
     for path in to_retire {
         let target = root.join(&path);
         match std::fs::metadata(&target) {
@@ -358,17 +346,10 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
                 ) => {}
             Err(_) => continue,
             Ok(metadata) if metadata.is_file() => {
-                // A file restored after the batch walk stays live; an ignored
-                // one still retires under the same eligibility rules.
-                if Lang::from_path(Path::new(&path)).is_some()
-                    && (walked.contains(&target)
-                        || WalkBuilder::new(root)
-                            .hidden(false)
-                            .filter_entry(|entry| entry.file_name() != ".git")
-                            .build()
-                            .filter_map(Result::ok)
-                            .any(|entry| entry.path() == target))
-                {
+                // The file still exists: an ignore rule only skips reindexing
+                // it, and retiring would tombstone a symbol that live status
+                // can still parse. Keep the rows until the file is gone.
+                if Lang::from_path(Path::new(&path)).is_some() {
                     continue;
                 }
             }
@@ -382,11 +363,9 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         report.removed += db
             .mark_file_symbols_removed(
                 &repo_root,
-                root,
                 &path,
                 head.as_deref(),
                 expected.as_deref().zip(parsed_at.as_deref()),
-                walked.contains(&target),
             )
             .await?;
     }

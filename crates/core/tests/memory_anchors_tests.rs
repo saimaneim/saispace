@@ -848,3 +848,38 @@ async fn retargeting_an_intermediate_symlink_is_stale() {
         "identical bytes through a retargeted intermediate link are stale"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_staged_symlink_retarget_is_stale() {
+    use std::os::unix::fs::symlink;
+
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    std::fs::write(repo.path().join("one.rs"), "fn one() {}\n").expect("one");
+    std::fs::write(repo.path().join("two.rs"), "fn two() {}\n").expect("two");
+    symlink("one.rs", repo.path().join("link.rs")).expect("link");
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "link"]);
+
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, "link.rs", "Link").await;
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Fresh)
+    );
+
+    // Stage a retarget, then put the saved link back in the worktree.
+    std::fs::remove_file(repo.path().join("link.rs")).expect("unlink");
+    symlink("two.rs", repo.path().join("link.rs")).expect("retarget");
+    git(repo.path(), &["add", "link.rs"]);
+    std::fs::remove_file(repo.path().join("link.rs")).expect("unlink");
+    symlink("one.rs", repo.path().join("link.rs")).expect("restore");
+
+    assert_eq!(
+        db.anchor_states(&[id]).await.expect("states").get(&id),
+        Some(&AnchorState::Stale)
+    );
+}

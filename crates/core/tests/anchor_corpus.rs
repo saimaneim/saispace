@@ -49,7 +49,10 @@ async fn anchor_corpus_has_zero_false_positives() {
     for (i, memory_id) in memories.iter().enumerate() {
         repo.write(
             &format!("src/f{i}.rs"),
-            &format!("fn target_{i}() -> i32 {{ {} }}\n", 100 + i),
+            &format!(
+                "fn target_{i}() -> i32 {{\n    // non-semantic\n    {}\n}}\n",
+                100 + i
+            ),
         );
         repo.commit(&format!("body {i}"));
         index(&db, &repo, false).await;
