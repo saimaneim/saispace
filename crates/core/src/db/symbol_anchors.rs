@@ -139,25 +139,26 @@ type FileCacheMap = HashMap<(String, String), (IndexedKey, FileSnapshot)>;
 #[derive(Default)]
 pub(crate) struct FileCache {
     map: FileCacheMap,
-    keep_bytes: bool,
+    keep_bytes: BTreeSet<(String, String)>,
 }
 
 impl FileCache {
-    pub(crate) fn with_bytes() -> Self {
+    /// Keep bytes only for files that also have a file anchor.
+    pub(crate) fn with_bytes_for(files: BTreeSet<(String, String)>) -> Self {
         Self {
             map: FileCacheMap::new(),
-            keep_bytes: true,
+            keep_bytes: files,
         }
     }
 
-    /// The file's bytes if this request already read them.
-    pub(crate) fn bytes(&mut self, root: &str, file: &str) -> Option<&[u8]> {
+    /// Take the file's bytes if this request read them, releasing the memory.
+    pub(crate) fn take_bytes(&mut self, root: &str, file: &str) -> Option<Vec<u8>> {
         let key = (root.to_string(), file.to_string());
         if !self.map.contains_key(&key) {
             self.snapshot(root, file, None, None);
         }
-        match &self.map.get(&key)?.1 {
-            FileSnapshot::Loaded(loaded) => loaded.bytes.as_deref(),
+        match &mut self.map.get_mut(&key)?.1 {
+            FileSnapshot::Loaded(loaded) => loaded.bytes.take(),
             FileSnapshot::Missing | FileSnapshot::Unreadable => None,
         }
     }
@@ -178,7 +179,9 @@ impl FileCache {
         {
             self.map.remove(&key);
         }
-        let keep_bytes = self.keep_bytes;
+        let keep = self
+            .keep_bytes
+            .contains(&(root.to_string(), file.to_string()));
         &self
             .map
             .entry(key)
@@ -219,7 +222,7 @@ impl FileCache {
                         FileSnapshot::Loaded(LiveFile {
                             hash,
                             symbols,
-                            bytes: keep_bytes.then(|| bytes.clone()),
+                            bytes: keep.then(|| bytes.clone()),
                         })
                     }
                 };
@@ -1620,7 +1623,18 @@ impl Db {
             .bind(Utc::now().to_rfc3339())
             .execute(&mut *tx)
             .await?;
-            if inserted.rows_affected() > 0 {
+            let inserted = inserted.rows_affected() > 0;
+            let equivalent = !inserted
+                && sqlx::query_as::<_, (String, String)>(
+                    "SELECT anchor_kind, anchor_hash FROM symbol_anchors
+                     WHERE memory_id = ?1 AND symbol_id = ?2",
+                )
+                .bind(memory_id)
+                .bind(symbol_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .is_some_and(|(kind, hash)| kind == "body" && hash == body_hash);
+            if inserted || equivalent {
                 // The legacy row is now the symbol anchor; keeping it would
                 // keep naming the old file after the symbol moves again.
                 sqlx::query(
@@ -1635,9 +1649,9 @@ impl Db {
                 .bind(&blob_sha)
                 .execute(&mut *tx)
                 .await?;
+                moved += 1;
             }
             tx.commit().await?;
-            moved += usize::try_from(inserted.rows_affected()).unwrap_or(0);
         }
         Ok(moved)
     }

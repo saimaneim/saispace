@@ -13,7 +13,9 @@ work=$(mktemp -d)
 work=$(CDPATH= cd -- "$work" && pwd)
 trap 'git -C "$root" worktree remove --force "$work/repo" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 
-git -C "$root" worktree add --detach "$work/repo" v0.2.0 >/dev/null
+mkdir -p "$work/no-hooks"
+git -C "$root" -c core.hooksPath="$work/no-hooks" \
+  worktree add --detach "$work/repo" v0.2.0 >/dev/null
 sai=$(cd "$work/repo" && CARGO_TARGET_DIR="$work/target" \
   cargo build --message-format=json -q -p saispace-cli --bin sai |
   python3 -c 'import json, sys

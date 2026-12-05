@@ -94,7 +94,13 @@ async fn anchor_corpus_real_history() {
     let mut old: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
     let mut eligible = Vec::new();
     for file in &changed {
-        let Ok(source) = std::fs::read_to_string(repo.join(file)) else {
+        let Some(bytes) = saispace_core::db::memory_anchors::read_anchor_bytes(
+            repo.to_str().expect("utf8"),
+            file,
+        ) else {
+            continue;
+        };
+        let Some(source) = saispace_core::anchor::decode_source(file, &bytes) else {
             continue;
         };
         let lang = Lang::from_path(Path::new(file)).expect("lang");
@@ -155,16 +161,11 @@ async fn anchor_corpus_real_history() {
     let mut new: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
     let mut broken = std::collections::HashSet::new();
     for file in &changed {
-        let Ok(metadata) = std::fs::metadata(repo.join(file)) else {
-            continue;
-        };
-        if !metadata.is_file()
-            || metadata.len() > saispace_core::db::memory_anchors::MAX_ANCHOR_FILE_BYTES
-        {
+        let Some(bytes) = saispace_core::db::memory_anchors::read_anchor_bytes(
+            repo.to_str().expect("utf8"),
+            file,
+        ) else {
             broken.insert(file.clone());
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(repo.join(file)) else {
             continue;
         };
         let Some(source) = saispace_core::anchor::decode_source(file, &bytes) else {
