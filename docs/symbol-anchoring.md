@@ -33,7 +33,9 @@ the body; a rename in an unused parameter changes `signature_hash` alone, so a
 A function moved to another file keeps the same name but the old row receives
 `removed_at`; the old anchor becomes `orphaned`. Swap it in one transaction
 with `sai anchor add <memory> --symbol <name> --file <new> --replace <name>
---replace-file <old>`; the optional `--replace-file` defaults to `--file`. A
+--replace-file <old>`; the optional `--replace-file` defaults to `--file`. Pass
+`--kind signature` when the old anchor tracked the signature; the default
+`body` would stop noticing signature-only changes. A
 relative `--file` and `--replace-file` resolve from the directory the command
 runs in: from `src/`, use `--file b.rs --replace-file a.rs` for the same files
 the root names `src/b.rs` and `src/a.rs`.
@@ -42,7 +44,10 @@ the root names `src/b.rs` and `src/a.rs`.
 that backfill left with only a legacy `memory_anchors` row has none: add the
 new symbol anchor with `sai anchor add` (without `--replace`), then run
 `sai memory anchors --refresh <memory>` from that checkout. The refresh drops
-file anchors whose file is gone and keeps the new symbol anchor. When the old
+file anchors whose file is gone and keeps the new symbol anchor. It reindexes
+the checkout and rebaselines every live symbol anchor of that memory, so check
+`sai anchor status <memory>` first: another anchor's checked change would be
+hidden by the same refresh. When the old
 file still exists (for example, another symbol stayed in `src/a.rs`), its file
 anchor stays: it covers the whole file, so an edit to that other symbol still
 marks the memory stale. Save the memory again in place (same `--topic`) with
@@ -120,19 +125,21 @@ SAI_REAL_REPO=/path/to/repo cargo test -p saispace-core \
 ```
 
 It compares `HEAD~1` against `HEAD`, anchors every symbol of the changed files
-at the old commit, then reports false positives (non-semantic changes marked
-stale/orphaned). False negatives require a human label for every symbol; the
-test therefore prints `false_negatives=not_labeled` and makes no claim about
-them. The manual FP result is recorded in
-`docs/notes/prompt-1-5-closeout.md`.
+at the old commit, then reports mismatches between the hash-derived expectation
+and the live verdict. A cosmetic change that alters a hash is expected to be
+stale, so this is a hash-consistency check, not a measured semantic
+false-positive rate; that would need independent labels. False negatives also
+need a human label for every symbol, so the test prints
+`false_negatives=not_labeled` and makes no claim about them. On a 30-commit
+ripgrep clone it checked 177 symbols with no mismatch.
 
 The ripgrep sample was **not verified** to contain a pure comment-only or
 format-only commit. Those cases are exercised by the synthetic corpus
 (`anchor_corpus.rs`); the real-history test is a sanity check, not proof that
 the 30 commits cover them.
 
-The save-latency comparison in the closeout used **debug** builds on purpose,
-to isolate the code change. Its absolute numbers are not comparable with the
+The save-latency comparison used **debug** builds on purpose, to isolate the
+code change. Its absolute numbers are not comparable with the
 release numbers in the original Phase D or with the final `sai bench` run.
 
 ## Backfill policy B

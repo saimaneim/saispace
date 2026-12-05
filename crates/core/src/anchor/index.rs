@@ -86,6 +86,12 @@ fn supported_files(root: &Path) -> (Vec<(String, PathBuf)>, bool) {
     (files, errors)
 }
 
+/// A checkout is still the one the index saw when Git resolves the path to
+/// itself: an empty mount point looks like a directory but has no `.git`.
+fn checkout_available(root: &Path) -> bool {
+    root.is_dir() && crate::db::memory_anchors::repo_root(root).is_some_and(|repo| repo == root)
+}
+
 /// Indexes a repository. `full` reparses every supported file; the default
 /// only reparses files changed since the last indexed commit or without a
 /// current parser version.
@@ -312,9 +318,10 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     let walked: BTreeSet<PathBuf> = if to_retire.is_empty() {
         BTreeSet::new()
     } else {
-        // Parsing may have raced an unmount: another absence check is cheap,
-        // and a root that is gone turns every path into a false deletion.
-        if !root.is_dir() {
+        // Parsing may have raced an unmount: `is_dir` alone still succeeds on
+        // an empty mount point, and a root Git no longer resolves to itself
+        // would turn every path into a false deletion.
+        if !checkout_available(root) {
             return Err(CoreError::Validation(format!(
                 "checkout {} is no longer available; refusing to retire its symbols",
                 root.display()
@@ -624,5 +631,33 @@ mod tests {
             .expect("incremental");
         assert_eq!(second.parsed, 0);
         assert_eq!(second.skipped, 1);
+    }
+
+    #[tokio::test]
+    async fn an_unmounted_checkout_does_not_retire_its_symbols() {
+        let dir = repo();
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        index_repo(&db, dir.path(), true).await.expect("index");
+        let before: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM symbols WHERE removed_at IS NULL")
+                .fetch_one(db.pool())
+                .await
+                .expect("count");
+
+        // An empty mount point still passes `is_dir`; only Git proves it is
+        // the same checkout.
+        std::fs::remove_dir_all(dir.path().join(".git")).expect("unmount");
+        std::fs::remove_file(dir.path().join("lib.rs")).expect("remove");
+        let err = index_repo(&db, dir.path(), false)
+            .await
+            .expect_err("refuse to retire");
+        assert!(err.to_string().contains("no longer available"), "{err}");
+        let after: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM symbols WHERE removed_at IS NULL")
+                .fetch_one(db.pool())
+                .await
+                .expect("count");
+        assert_eq!(after, before);
     }
 }

@@ -617,6 +617,10 @@ fn go_receiver(node: Node<'_>, source: &str) -> Option<String> {
 }
 
 fn qualified_name(node: Node<'_>, source: &str, lang: Lang, name: &str) -> String {
+    // Methods keep only their immediate container (`Thing::get`), not the
+    // enclosing module chain: renaming `mod tools` leaves the key and its body
+    // hash unchanged, so live status still calls it fresh. Adding the chain
+    // would rename every existing anchor and needs a migration first.
     if lang == Lang::Go && node.kind() == "method_declaration" {
         return go_receiver(node, source)
             .map_or_else(|| name.to_string(), |t| format!("{t}::{name}"));
@@ -1965,8 +1969,15 @@ impl ParserCache {
     ///
     /// Returns an error if the grammar or query cannot be loaded.
     pub fn parse(&mut self, path: &str, source: &str, lang: Lang) -> CoreResult<Vec<ParsedSymbol>> {
-        self.parse_checked(path, source, lang)
-            .map(|(symbols, _)| symbols)
+        let (symbols, incomplete) = self.parse_checked(path, source, lang)?;
+        if incomplete {
+            // A syntax error or a spent budget can drop symbols; publishing
+            // that as the whole file would tombstone what it never reached.
+            return Err(CoreError::Validation(format!(
+                "{path} could not be parsed completely"
+            )));
+        }
+        Ok(symbols)
     }
 
     /// Parses and reports whether the tree contains syntax errors: a partial
@@ -2133,18 +2144,12 @@ fn hash_budget(source_len: usize) -> usize {
 /// extraction stops early. Callers that can keep a partial inventory should use
 /// [`parse_file_checked`].
 pub fn parse_file(path: &str, source: &str, lang: Lang) -> CoreResult<Vec<ParsedSymbol>> {
-    let (symbols, incomplete) = ParserCache::default().parse_checked(path, source, lang)?;
-    if incomplete {
-        // A syntax error or a spent budget can drop symbols; publishing that
-        // as the whole file would tombstone what the parser never reached.
-        return Err(CoreError::Validation(format!(
-            "{path} could not be parsed completely"
-        )));
-    }
-    Ok(symbols)
+    ParserCache::default().parse(path, source, lang)
 }
 
-/// Like [`parse_file`], and also reports a tree with syntax errors.
+/// Like [`parse_file`], but a syntax error or a spent budget sets
+/// `incomplete` and returns the partial inventory instead of failing, so the
+/// index can keep the previous rows.
 ///
 /// # Errors
 ///
@@ -2722,6 +2727,12 @@ mod tools {
         }
         let (_, incomplete) = parse_file_checked("a.js", &source, Lang::JavaScript).unwrap();
         assert!(incomplete, "nested bodies stop at the per-file budget");
+        assert!(
+            ParserCache::default()
+                .parse("a.js", &source, Lang::JavaScript)
+                .is_err(),
+            "the convenience API never returns a partial inventory"
+        );
         let (_, incomplete) =
             parse_file_checked("a.js", "function f() { return 1; }\n", Lang::JavaScript).unwrap();
         assert!(!incomplete);
