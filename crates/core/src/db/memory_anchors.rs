@@ -1098,6 +1098,7 @@ fn unreadable_matches_commit(
 }
 
 /// The verdict for one explicit file anchor, from its recorded baseline.
+#[allow(clippy::too_many_lines)] // one branch per anchor baseline and verdict.
 fn file_anchor_state(
     anchor: &Anchor,
     changed: &HashMap<(String, String), Option<BTreeSet<String>>>,
@@ -1120,6 +1121,9 @@ fn file_anchor_state(
             }
             Err(_) => AnchorState::Stale,
             Ok(_) => {
+                if !path.exists() {
+                    return AnchorState::Orphaned;
+                }
                 if let (Some(current), Some(saved)) = (
                     symlink_baseline(&anchor.repo_root, &anchor.file_path),
                     anchor.blob_sha.as_ref(),
@@ -1140,17 +1144,23 @@ fn file_anchor_state(
     if anchor.baseline_kind == "commit"
         && is_symlink(&path)
         && commit_is_symlink(&anchor.repo_root, &anchor.head, &anchor.file_path)
-        && let (Some(blob), Some(link_blob)) = (
+    {
+        // The link still matches but its target is gone: the file is not there.
+        if !path.exists() {
+            return AnchorState::Orphaned;
+        }
+        if let (Some(blob), Some(link_blob)) = (
             &anchor.blob_sha,
             legacy_symlink_blob(&anchor.repo_root, &path),
-        )
-    {
-        return if &link_blob == blob && !symlink_index_changed(&anchor.repo_root, &anchor.file_path)
-        {
-            AnchorState::Fresh
-        } else {
-            AnchorState::Stale
-        };
+        ) {
+            return if &link_blob == blob
+                && !symlink_index_changed(&anchor.repo_root, &anchor.file_path)
+            {
+                AnchorState::Fresh
+            } else {
+                AnchorState::Stale
+            };
+        }
     }
     let need_filter = anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree";
     let current = precomputed.unwrap_or_else(|| {

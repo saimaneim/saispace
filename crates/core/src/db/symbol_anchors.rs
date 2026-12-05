@@ -575,6 +575,7 @@ fn inside_identifier(text: &str, start: usize, end: usize) -> bool {
         || left.ends_with("r#")
         || left.ends_with("R#")
         || left.ends_with("::")
+        || left.trim_end().ends_with("::")
         || left.ends_with('.')
         || right.chars().next().is_some_and(identifier_continue)
         || right.starts_with("::")

@@ -104,12 +104,15 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 A complete flow on a throwaway repo. IDs and hashes vary; the verdicts do not.
 
 ```sh
+(
 set -e
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 cd "$(mktemp -d)"
 export SAISPACE_DB_PATH="$(mktemp -d)/saispace.db"
 git init
+git config user.name demo
+git config user.email demo@example.com
 printf 'fn add(a: i32, b: i32) -> i32 { a + b }\n' > lib.rs
 git add . && git commit -qm initial
 sai init demo
@@ -144,6 +147,7 @@ sai anchor refresh
 
 sai anchor explain "$MID"
 #   lib.rs:function anchor_hash=<hash> current_hash=<hash> reason=body_changed commit=<sha>
+)
 ```
 
 `body` ignores comments and formatting but treats a literal change as

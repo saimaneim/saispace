@@ -343,6 +343,14 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         )));
     }
     for path in to_retire {
+        // Each retirement awaits a write, so the checkout can disappear
+        // between paths; do not turn a later empty mount point into removals.
+        if !checkout_available(root, git_checkout) {
+            return Err(CoreError::Validation(format!(
+                "checkout {} is no longer available; refusing to retire its symbols",
+                root.display()
+            )));
+        }
         let target = root.join(&path);
         match std::fs::metadata(&target) {
             // Only confirmed absence may retire; an unreadable parent keeps
