@@ -40,6 +40,9 @@ relative `--file` and `--replace-file` resolve from the directory the command
 runs in: from `src/`, use `--file b.rs --replace-file a.rs` for the same files
 the root names `src/b.rs` and `src/a.rs`.
 
+Re-adding an anchor that already exists needs the same `--kind`: `sai anchor
+add` defaults to `body`, which would replace a signature policy.
+
 `--replace` needs an existing `symbol_anchors` row on the old symbol. A memory
 that backfill left with only a legacy `memory_anchors` row has none: add the
 new symbol anchor with `sai anchor add` (without `--replace`), then run

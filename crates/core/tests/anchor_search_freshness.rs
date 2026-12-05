@@ -116,8 +116,7 @@ async fn an_explicit_file_anchor_still_tracks_the_file() {
     let db = db().await;
     index(&db, &repo, true).await;
     let id = memory(&db, "a", "a returns one.").await;
-    let root = saispace_core::db::memory_anchors::repo_root(repo.path()).expect("root");
-    db.set_memory_anchors(id, &root, &["src/a.rs".to_string()], &head(&repo))
+    db.add_file_anchor(id, repo.path(), "src/a.rs")
         .await
         .expect("file anchor");
     anchor(&db, &repo, id, "src/a.rs", "a", AnchorKind::Body).await;
@@ -265,6 +264,14 @@ async fn a_restored_file_clears_a_tombstone_verdict() {
     let saved = std::fs::read(&source).expect("read");
     std::fs::remove_file(&source).expect("remove");
     index(&db, &repo, false).await;
+    let removed: Option<String> = sqlx::query_scalar(
+        "SELECT removed_at FROM symbols
+         WHERE file_path = 'src/lib.rs' AND qualified_name = 'needle'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("tombstone");
+    assert!(removed.is_some(), "the index must persist the tombstone");
     assert_eq!(
         db.anchor_states(&[id]).await.expect("states").get(&id),
         Some(&AnchorState::Orphaned)
@@ -309,12 +316,21 @@ async fn duplicate_definitions_keep_the_last_one_fresh() {
     let id = memory(&db, "f", "f returns two.").await;
     anchor(&db, &repo, id, "src/a.py", "f", AnchorKind::Body).await;
 
+    // The last definition owns the key: changing only the first body stays
+    // fresh, while changing the last body must be a detected edit.
     repo.write(
         "src/a.py",
-        "# Note.\ndef f():\n    return 1\n\ndef f():\n    return 2\n",
+        "def f():\n    return 9\n\ndef f():\n    return 2\n",
     );
-    index(&db, &repo, false).await;
     assert_eq!(status(&db, id).await[0].verdict, "fresh");
+
+    repo.write(
+        "src/a.py",
+        "def f():\n    return 1\n\ndef f():\n    return 9\n",
+    );
+    let rows = status(&db, id).await;
+    assert_eq!(rows[0].verdict, "stale");
+    assert_eq!(rows[0].reason.as_deref(), Some("body_changed"));
     let states = db.anchor_states(&[id]).await.expect("states");
-    assert_eq!(states.get(&id), Some(&AnchorState::Fresh));
+    assert_eq!(states.get(&id), Some(&AnchorState::Stale));
 }
