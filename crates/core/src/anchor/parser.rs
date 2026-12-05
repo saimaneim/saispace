@@ -1710,6 +1710,23 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
                 collect_inner_attributes(body, source, &mut header);
             }
         }
+        if parent.kind() == "function_item" {
+            // A nested item inherits its enclosing functions' cfg gates; the
+            // rest of their headers does not describe it.
+            for attribute in attributes_before(parent) {
+                let text = source.get(attribute.byte_range()).unwrap_or_default();
+                if text.starts_with("#[cfg") {
+                    collect_tokens(
+                        attribute,
+                        source,
+                        attribute.end_byte(),
+                        0,
+                        &mut header,
+                        Lang::Rust,
+                    );
+                }
+            }
+        }
         if parent.kind() == "source_file" {
             collect_inner_attributes(parent, source, &mut header);
         }
@@ -2084,6 +2101,21 @@ mod tools {
         let symbols = parse_file("a.py", source, Lang::Python).expect("parse");
         assert!(symbols.iter().any(|s| s.qualified_name == "A::run"));
         assert!(symbols.iter().any(|s| s.qualified_name == "free"));
+    }
+
+    #[test]
+    fn nested_function_signature_includes_enclosing_cfg() {
+        let helper_signature = |gate: &str| {
+            let source = format!("#[cfg({gate})]\nfn outer() {{\n    fn helper() {{}}\n}}\n");
+            let symbols = parse_file("a.rs", &source, Lang::Rust).unwrap();
+            symbols
+                .iter()
+                .find(|symbol| symbol.qualified_name.ends_with("helper"))
+                .expect("helper")
+                .signature_hash
+                .clone()
+        };
+        assert_ne!(helper_signature("unix"), helper_signature("windows"));
     }
 
     #[test]

@@ -99,7 +99,10 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
                 if row.repo_root.is_empty() {
                     continue;
                 }
-                let repo = std::path::PathBuf::from(&row.repo_root);
+                let Some(repo) = saispace_core::db::memory_anchors::native_root(&row.repo_root)
+                else {
+                    continue;
+                };
                 if !repo.is_dir() {
                     continue;
                 }
