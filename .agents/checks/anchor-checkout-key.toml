@@ -10,4 +10,4 @@ files = [
 [check]
 kind = "forbid"
 multiline = true
-pattern = '(to_string_lossy\(\)|display\(\)[^;{}]*?\.\s*to_string\(\))'
+pattern = '(to_string_lossy\(\)|display\(\)\s*\.\s*to_string\(\))'

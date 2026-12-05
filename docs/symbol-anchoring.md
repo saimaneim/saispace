@@ -86,7 +86,9 @@ evaluates the working tree.
 The original `memory_anchors` table stays as the legacy file-level model. New
 `--kind file` anchors continue to use it; `sai anchor backfill` can promote an
 old file anchor to a body anchor when exactly one symbol name appears in the
-memory text.
+memory text. Rows migrated from v0.2.0 keep `origin = 'explicit'` and are not
+promoted automatically: the old schema cannot distinguish inferred attachments
+from explicit selections, so re-anchor those memories manually.
 
 ## Evaluation
 
