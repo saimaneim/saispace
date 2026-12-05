@@ -373,9 +373,14 @@ fn strip_raw_carriage_returns(tokens: &mut [Token]) {
 /// Python treats `'ok'` and `"ok"` as the same value; keep prefixes such as
 /// `b` or `f` and normalize only the delimiter quote.
 fn normalize_python_quotes(tokens: &mut [Token]) {
+    let mut raw_strings = Vec::new();
     for token in tokens {
         let quote_token =
             token.kind.starts_with("string_start") || token.kind.starts_with("string_end");
+        if token.kind.starts_with("string_start") {
+            let prefix = token.text.trim_end_matches(['\'', '"']);
+            raw_strings.push(prefix.contains('r') || prefix.contains('R'));
+        }
         if quote_token {
             let quotes = token
                 .text
@@ -387,8 +392,38 @@ fn normalize_python_quotes(tokens: &mut [Token]) {
                 token.text.truncate(token.text.len() - quotes);
                 token.text.extend(std::iter::repeat_n('"', quotes));
             }
+        } else if token.kind.starts_with("string_content")
+            && !raw_strings.last().copied().unwrap_or(false)
+        {
+            // `'can\'t'` and `"can't"` are the same value; the escaped quote
+            // must not survive the delimiter normalization.
+            token.text = unescape_quotes(&token.text);
+        }
+        if token.kind.starts_with("string_end") {
+            raw_strings.pop();
         }
     }
+}
+
+fn unescape_quotes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+        match chars.next() {
+            Some(next @ ('"' | '\'')) => out.push(next),
+            // Keep other escapes (including `\\`) byte-for-byte.
+            Some(next) => {
+                out.push('\\');
+                out.push(next);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// Tokens joined without padding around delimiters, so `Foo < T >` becomes
@@ -873,6 +908,11 @@ fn is_optional_terminator(node: Node<'_>, lang: Lang) -> bool {
     }
     if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript) {
         return true;
+    }
+    // Rust separators never depend on the root: its root is `source_file`,
+    // so walking there only to return false is quadratic on nested blocks.
+    if lang == Lang::Rust {
+        return false;
     }
     let mut root = parent;
     while let Some(above) = root.parent() {
@@ -2044,6 +2084,13 @@ mod tools {
         let symbols = parse_file("a.py", source, Lang::Python).expect("parse");
         assert!(symbols.iter().any(|s| s.qualified_name == "A::run"));
         assert!(symbols.iter().any(|s| s.qualified_name == "free"));
+    }
+
+    #[test]
+    fn python_quote_escapes_are_normalized() {
+        let single = parse_file("a.py", "def f():\n    return 'can\\'t'\n", Lang::Python).unwrap();
+        let double = parse_file("a.py", "def f():\n    return \"can't\"\n", Lang::Python).unwrap();
+        assert_eq!(single[0].body_hash, double[0].body_hash);
     }
 
     #[test]

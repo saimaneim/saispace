@@ -23,6 +23,12 @@ does not invalidate `symbol_parse_meta`: bump the `PARSER_VERSION` literal in
 normalization change or a change to how symbols are extracted (names, kinds,
 ranges) affects parser output.
 
+Hash-only changes are rebaselined by a refresh. A change to a symbol's
+qualified name or kind is an identity change instead: it creates a new row and
+tombstones the old one, so refresh cannot move the existing anchor even when
+the file is unchanged. Those updates need an anchor migration or manual
+re-anchoring.
+
 ## Other
 
 - `ignore = 0.4.35` walks source files and respects `.gitignore`.

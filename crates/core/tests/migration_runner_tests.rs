@@ -524,6 +524,54 @@ async fn root_key_migration_keeps_a_selected_anchor_over_inferred() {
 }
 
 #[tokio::test]
+async fn root_key_migration_keeps_the_latest_explicit_anchor() {
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate_to(Some(20_261_217_000_000))
+        .await
+        .expect("before root dedupe");
+    let memory = db
+        .save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: saispace_core::MemoryKind::Note,
+            title: "latest".to_string(),
+            content: "two writes".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("memory");
+    // The newer write is inserted second, so keeping the lowest rowid would
+    // keep the older baseline.
+    for (root, blob, created) in [
+        ("C:\\repo", "older", "2026-01-01T00:00:00+00:00"),
+        ("C:/repo", "newer", "2026-01-02T00:00:00+00:00"),
+    ] {
+        sqlx::query(
+            "INSERT INTO memory_anchors
+               (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
+                origin, staleness_state, created_at)
+             VALUES (?1, ?2, 'src/lib.rs', 'abc', ?3, 'commit', 'explicit', 'fresh', ?4)",
+        )
+        .bind(memory.id)
+        .bind(root)
+        .bind(blob)
+        .bind(created)
+        .execute(db.pool())
+        .await
+        .expect("anchor");
+    }
+
+    db.migrate_to(None).await.expect("dedupe");
+    let (root, blob): (String, Option<String>) =
+        sqlx::query_as("SELECT repo_root, blob_sha FROM memory_anchors")
+            .fetch_one(db.pool())
+            .await
+            .expect("surviving anchor");
+    assert_eq!(root, "C:/repo");
+    assert_eq!(blob.as_deref(), Some("newer"));
+}
+
+#[tokio::test]
 async fn root_key_migration_keeps_conflicting_symbol_anchor_policies() {
     let db = Db::connect_in_memory().await.expect("db");
     db.migrate_to(Some(20_261_217_000_000))

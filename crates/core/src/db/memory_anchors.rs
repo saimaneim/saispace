@@ -331,8 +331,13 @@ fn path_link_hashes(root: &Path, file: &str) -> Option<Vec<String>> {
     let mut current = root.to_path_buf();
     let mut logical = PathBuf::new();
     let mut hashes = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeSet<(PathBuf, Vec<std::ffi::OsString>)> = BTreeSet::new();
+    let mut steps = 0usize;
     while let Some(component) = components.pop_front() {
+        steps += 1;
+        if steps > 4096 {
+            return None;
+        }
         if component == std::ffi::OsStr::new(".") {
             continue;
         }
@@ -346,8 +351,10 @@ fn path_link_hashes(root: &Path, file: &str) -> Option<Vec<String>> {
         if !is_symlink(&current) {
             continue;
         }
-        // A cycle would otherwise resolve forever.
-        if !seen.insert(current.clone()) {
+        // A cycle would otherwise resolve forever. The remaining path is part
+        // of the state: revisiting a link with a shorter path is finite.
+        let state = (current.clone(), components.iter().cloned().collect());
+        if !seen.insert(state) {
             return None;
         }
         let position = logical
@@ -524,6 +531,32 @@ pub(crate) fn git_blob_hash(root: &Path, bytes: &[u8]) -> Option<String> {
 pub(crate) fn filtered_blob_hash(root: &Path, file: &str, bytes: &[u8]) -> Option<String> {
     let filtered = format!("--path={file}");
     hash_object(root, &["hash-object", &filtered, "--stdin"], bytes)
+}
+
+/// The worktree bytes differ from the committed blob only by line endings.
+/// Any other clean filter can change the value, so it keeps a raw baseline.
+fn line_ending_blob_matches(root: &Path, bytes: &[u8], blob: &str) -> bool {
+    let mut lf = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+            index += 1;
+            continue;
+        }
+        lf.push(bytes[index]);
+        index += 1;
+    }
+    if git_blob_hash(root, &lf).as_deref() == Some(blob) {
+        return true;
+    }
+    let mut crlf = Vec::with_capacity(lf.len() + lf.len() / 20);
+    for &byte in &lf {
+        if byte == b'\n' {
+            crlf.push(b'\r');
+        }
+        crlf.push(byte);
+    }
+    git_blob_hash(root, &crlf).as_deref() == Some(blob)
 }
 
 fn hash_object(root: &Path, args: &[&str], bytes: &[u8]) -> Option<String> {
@@ -1450,11 +1483,14 @@ impl Db {
                     let raw = current
                         .as_deref()
                         .and_then(|bytes| git_blob_hash(repo_root, bytes));
+                    // A clean-filter match proves the file is clean, not that
+                    // the bytes are the committed ones: `ident` and other
+                    // filters can rewrite content. Only line endings are a
+                    // verified conversion.
                     let clean = raw.as_deref() == Some(blob.as_str())
-                        || current.as_deref().is_some_and(|bytes| {
-                            filtered_blob_hash(repo_root, file, bytes).as_deref()
-                                == Some(blob.as_str())
-                        });
+                        || current
+                            .as_deref()
+                            .is_some_and(|bytes| line_ending_blob_matches(repo_root, bytes, &blob));
                     if clean {
                         (Some(blob), "commit")
                     } else {
@@ -2394,5 +2430,26 @@ impl Db {
         let mut out: Vec<StaleAnchor> = sorted.into_iter().map(|(_, row)| row).collect();
         out.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::path_link_hashes;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_can_reappear_with_a_shorter_path() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("dir")).expect("dir");
+        std::fs::write(dir.path().join("dir/f.rs"), "fn f() {}").expect("file");
+        symlink("dir", dir.path().join("a")).expect("a");
+        symlink("../a", dir.path().join("dir/again")).expect("again");
+
+        let hashes = path_link_hashes(dir.path(), "a/again/f.rs").expect("finite path");
+        assert_eq!(hashes.len(), 3, "the shared link is part of both visits");
     }
 }

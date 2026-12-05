@@ -149,13 +149,23 @@ WHERE rowid NOT IN (
 DELETE FROM memory_anchors
 WHERE rowid NOT IN (
     SELECT COALESCE(
-               MIN(CASE WHEN origin IN ('selected', 'explicit') THEN rowid END),
-               MIN(rowid)
+               (
+                   SELECT a2.rowid
+                   FROM memory_anchors a2
+                   WHERE a2.memory_id = a.memory_id
+                     AND a2.file_path = a.file_path
+                     AND (SELECT new_root FROM root_map WHERE old_root = a2.repo_root)
+                       = (SELECT new_root FROM root_map WHERE old_root = a.repo_root)
+                     AND a2.origin IN ('selected', 'explicit')
+                   ORDER BY a2.created_at DESC, a2.rowid DESC
+                   LIMIT 1
+               ),
+               MIN(a.rowid)
            )
-    FROM memory_anchors
-    GROUP BY memory_id,
-             (SELECT new_root FROM root_map WHERE old_root = repo_root),
-             file_path
+    FROM memory_anchors a
+    GROUP BY a.memory_id,
+             (SELECT new_root FROM root_map WHERE old_root = a.repo_root),
+             a.file_path
 );
 
 DELETE FROM symbol_parse_meta
