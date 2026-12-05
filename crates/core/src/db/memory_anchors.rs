@@ -315,7 +315,14 @@ pub(crate) fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
     };
     let Ok(candidate) = joined.canonicalize() else {
         return match std::fs::metadata(&joined) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => AnchorFile::Missing,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                AnchorFile::Missing
+            }
             _ => AnchorFile::Unreadable,
         };
     };
@@ -641,6 +648,15 @@ fn commit_is_symlink(root: &str, commit: &str, file: &str) -> bool {
         .is_some_and(|mode| mode == "120000")
 }
 
+/// Bounded read of an anchored file, exposed for the history oracle.
+#[must_use]
+pub fn read_anchor_bytes(root: &str, file: &str) -> Option<Vec<u8>> {
+    match read_anchor_file(root, file) {
+        AnchorFile::Bytes(bytes) => Some(bytes),
+        AnchorFile::Missing | AnchorFile::Unreadable => None,
+    }
+}
+
 /// The Git blob of the link text an old writer saved.
 fn legacy_symlink_blob(root: &str, path: &Path) -> Option<String> {
     let target = std::fs::read_link(path).ok()?;
@@ -652,11 +668,9 @@ fn current_file_blob(
     anchor: &Anchor,
     need_filter: bool,
     blobs: &mut HashMap<(String, String), DiskFile>,
-    cache: Option<&mut FileCache>,
+    cached: Option<&[u8]>,
 ) -> FileBlob {
-    if let Some(cache) = cache
-        && let Some(bytes) = cache.bytes(&anchor.repo_root, &anchor.file_path)
-    {
+    if let Some(bytes) = cached {
         return FileBlob::Blob {
             raw: git_blob_hash(Path::new(&anchor.repo_root), bytes),
             filtered: need_filter
@@ -682,7 +696,7 @@ fn file_anchor_state(
     anchor: &Anchor,
     changed: &HashMap<(String, String), Option<BTreeSet<String>>>,
     blobs: &mut HashMap<(String, String), DiskFile>,
-    cache: Option<&mut FileCache>,
+    cached: Option<&[u8]>,
 ) -> AnchorState {
     if anchor.baseline_kind == "symlink" {
         let path = Path::new(&anchor.repo_root).join(&anchor.file_path);
@@ -730,7 +744,7 @@ fn file_anchor_state(
         };
     }
     let need_filter = anchor.blob_sha.is_some() && anchor.baseline_kind != "worktree";
-    let current = current_file_blob(anchor, need_filter, blobs, cache);
+    let current = current_file_blob(anchor, need_filter, blobs, cached);
     let current = &current;
     if let Some(blob) = &anchor.blob_sha {
         return match current {
@@ -844,13 +858,17 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                     checks.push((anchor, AnchorCheck::Inconclusive));
                     continue;
                 }
-                // A large tracked file is still refreshable from Git without
-                // reading it; an unknown or missing checkout is not.
-                let root = Path::new(&anchor.repo_root);
-                let tracked = std::fs::metadata(root.join(&anchor.file_path))
-                    .is_ok_and(|meta| meta.is_file());
-                match (tracked, head.clone()) {
-                    (true, Some(commit)) => {
+                // Only a truly oversized file may fall back to Git; an
+                // outside symlink or I/O error is not a verified baseline.
+                let oversized = std::fs::metadata(root.join(&anchor.file_path)).is_ok_and(|meta| {
+                    meta.is_file() && meta.len() > crate::db::memory_anchors::MAX_ANCHOR_FILE_BYTES
+                });
+                if !oversized {
+                    checks.push((anchor, AnchorCheck::Inconclusive));
+                    continue;
+                }
+                match head.clone() {
+                    Some(commit) => {
                         let blob = commit_blob(root, &commit, &anchor.file_path);
                         match blob {
                             Some(blob) => AnchorCheck::Refresh {
@@ -1842,7 +1860,11 @@ impl Db {
         .await?
         .into_iter()
         .collect();
-        let mut cache = FileCache::with_bytes();
+        let keep: BTreeSet<(String, String)> = rows
+            .iter()
+            .map(|(_, _, root, file, _, _, _, _, _)| (root.clone(), file.clone()))
+            .collect();
+        let mut cache = FileCache::with_bytes_for(keep);
         let statuses = self
             .all_symbol_anchor_status_cached(&mut tx, &mut cache)
             .await?;
@@ -1910,6 +1932,7 @@ impl Db {
                 // Search suppresses this row: the symbol verdict decides.
                 continue;
             }
+            let bytes = cache.take_bytes(root, file);
             let state = file_anchor_state(
                 &Anchor {
                     memory_id: *memory_id,
@@ -1922,7 +1945,7 @@ impl Db {
                 },
                 &changed,
                 &mut hashes,
-                Some(&mut cache),
+                bytes.as_deref(),
             );
             if state != AnchorState::Fresh {
                 remember(*memory_id, title, root, file, updated_at, state);

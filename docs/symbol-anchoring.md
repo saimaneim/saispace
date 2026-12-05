@@ -73,8 +73,8 @@ an edited source stays `stale` instead of becoming a fresh baseline.
 
 `anchor status <memory>` and `anchor explain <memory>` evaluate file anchors
 against the current working tree instead of printing their stored verdict, so
-they never report a stale `fresh`. The repository-wide listing still shows the
-last refreshed verdict.
+they never report a stale `fresh`. The repository-wide `anchor status` also
+evaluates the working tree.
 
 ## Tables
 

@@ -169,9 +169,10 @@ async fn backfill_reports_only_new_anchors() {
     legacy_anchor(&db, id, &repo, "src/lib.rs").await;
     assert_eq!(
         db.backfill_file_anchors().await.expect("backfill"),
-        0,
-        "the row already exists"
+        1,
+        "the equivalent body anchor absorbs the legacy row"
     );
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 0);
 }
 
 #[tokio::test]
@@ -365,6 +366,24 @@ async fn backfill_rejects_a_mode_changed_file() {
         .permissions();
     permissions.set_mode(0o755);
     std::fs::set_permissions(repo.path().join("src/lib.rs"), permissions).expect("chmod");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    git(&["config", "core.filemode", "true"]);
+    git(&["update-index", "--chmod=+x", "src/lib.rs"]);
+    assert!(
+        git(&["diff", "--summary", "HEAD", "--", "src/lib.rs"]).contains("mode change"),
+        "the fixture must expose a mode-only change"
+    );
 
     let db = db().await;
     index(&db, &repo, true).await;

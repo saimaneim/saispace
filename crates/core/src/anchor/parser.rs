@@ -13,7 +13,7 @@ use std::path::Path;
 use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-27";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-28";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -634,6 +634,7 @@ fn optional_comma_parent(parent: Node<'_>) -> bool {
             | "tuple_type"
             | "subscript"
             | "object_type"
+            | "expression_list"
             | "slice_pattern"
             | "struct_pattern"
     )
@@ -714,11 +715,12 @@ fn is_optional_trailing_comma(node: Node<'_>, source: &str, lang: Lang) -> bool 
     let closing = rest
         .chars()
         .next()
-        .is_some_and(|c| matches!(c, ')' | '}' | ']' | '>'));
+        .is_some_and(|c| matches!(c, ')' | '}' | ']' | '>'))
+        || (parent.kind() == "expression_list" && rest.trim().is_empty());
     let singleton_tuple = parent.kind() == "tuple_type" && lang == Lang::Rust;
     if matches!(
         parent.kind(),
-        "tuple" | "tuple_expression" | "tuple_pattern" | "subscript"
+        "tuple" | "tuple_expression" | "tuple_pattern" | "subscript" | "expression_list"
     ) || singleton_tuple
     {
         return closing && tuple_has_earlier_comma(node);
@@ -863,6 +865,12 @@ fn collect_parenthesized(
 
 /// The same token walk without recursion, for subtrees past the depth cap:
 /// comments are still dropped and structure still keeps its markers.
+enum DeepItem<'t> {
+    Enter(Node<'t>),
+    Exit(Node<'t>),
+    Marker(Token),
+}
+
 fn collect_deep(
     node: Node<'_>,
     source: &str,
@@ -871,85 +879,95 @@ fn collect_deep(
     out: &mut Vec<Token>,
     lang: Lang,
 ) {
-    let mut stack = vec![(node, false, depth)];
-    while let Some((current, closing, level)) = stack.pop() {
-        if closing {
-            if current.is_named() && !current.kind().contains("comment") {
-                out.push(Token::new("node_end", current.kind()));
-            }
-            continue;
-        }
-        if current.start_byte() >= end_byte
-            || current.kind().contains("comment")
-            || is_optional_trailing_comma(current, source, lang)
-            || is_optional_terminator(current)
-        {
-            continue;
-        }
-        if current.kind() == "token_tree" {
-            // Leaves only: reuse the adjacency-aware walk without recursion.
-            collect_children(current, source, end_byte, level, out, lang);
-            continue;
-        }
-        if current.kind() == "format_specifier" {
-            collect_format_specifier(current, source, end_byte, level, out, lang);
-            continue;
-        }
-        if matches!(current.kind(), "interpolation" | "format_expression")
-            && let Some(boundary) = debug_prefix_end(current)
-        {
-            let visible_end = boundary.min(end_byte);
-            if current.start_byte() < visible_end {
-                out.push(Token::new(
-                    format!("debug_prefix@{level}"),
-                    source[current.start_byte()..visible_end].to_string(),
-                ));
-            }
-            let mut cursor = current.walk();
-            let children: Vec<Node<'_>> = current.children(&mut cursor).collect();
-            for child in children.into_iter().rev() {
-                if child.start_byte() >= visible_end {
-                    stack.push((child, false, level + 1));
+    let mut stack = vec![DeepItem::Enter(node)];
+    while let Some(item) = stack.pop() {
+        match item {
+            DeepItem::Marker(token) => out.push(token),
+            DeepItem::Exit(current) => {
+                if current.is_named() && !current.kind().contains("comment") {
+                    out.push(Token::new("node_end", current.kind()));
                 }
             }
-            continue;
-        }
-        if current.kind() == "string_content" {
-            let range = current.byte_range();
-            let visible_end = range.end.min(end_byte);
-            if range.start < visible_end {
-                out.push(Token::new(
-                    format!("{}@{level}", current.kind()),
-                    source[range.start..visible_end].to_string(),
-                ));
+            DeepItem::Enter(current) => {
+                if current.start_byte() >= end_byte
+                    || current.kind().contains("comment")
+                    || is_optional_trailing_comma(current, source, lang)
+                    || is_optional_terminator(current)
+                {
+                    continue;
+                }
+                if lang == Lang::Python && current.kind() == "parenthesized_expression" {
+                    collect_parenthesized(current, source, end_byte, depth, out, lang);
+                    continue;
+                }
+                if current.kind() == "token_tree" {
+                    out.push(Token::new("node_start", current.kind()));
+                    stack.push(DeepItem::Exit(current));
+                    let mut cursor = current.walk();
+                    let children: Vec<Node<'_>> = current.children(&mut cursor).collect();
+                    for (index, child) in children.iter().enumerate().rev() {
+                        stack.push(DeepItem::Enter(*child));
+                        if lang == Lang::Rust
+                            && is_macro_punct(*child)
+                            && children.get(index + 1).is_some_and(|next| {
+                                next.start_byte() == child.end_byte() && is_macro_punct(*next)
+                            })
+                        {
+                            stack.push(DeepItem::Marker(Token::new("punct_joint", child.kind())));
+                        }
+                    }
+                    continue;
+                }
+                if current.kind() == "format_specifier" {
+                    collect_format_specifier(current, source, end_byte, depth, out, lang);
+                    continue;
+                }
+                if matches!(current.kind(), "interpolation" | "format_expression")
+                    && let Some(boundary) = debug_prefix_end(current)
+                {
+                    let visible_end = boundary.min(end_byte);
+                    if current.start_byte() < visible_end {
+                        out.push(Token::new(
+                            format!("debug_prefix@{depth}"),
+                            source[current.start_byte()..visible_end].to_string(),
+                        ));
+                    }
+                    let mut cursor = current.walk();
+                    let children: Vec<Node<'_>> = current.children(&mut cursor).collect();
+                    for child in children.into_iter().rev() {
+                        if child.start_byte() >= visible_end {
+                            stack.push(DeepItem::Enter(child));
+                        }
+                    }
+                    continue;
+                }
+                if current.child_count() == 0 {
+                    let range = current.byte_range();
+                    let visible_end = range.end.min(end_byte);
+                    if range.start < visible_end {
+                        out.push(Token::new(
+                            format!("{}@{depth}", current.kind()),
+                            source[range.start..visible_end].to_string(),
+                        ));
+                    }
+                    continue;
+                }
+                let structural = current.is_named();
+                if structural {
+                    out.push(Token::new("node_start", current.kind()));
+                    if current.kind() == "raw_string_literal"
+                        && let Some(prefix) = raw_string_prefix(current, source)
+                    {
+                        out.push(Token::new("raw_string_prefix", prefix));
+                    }
+                    stack.push(DeepItem::Exit(current));
+                }
+                let mut cursor = current.walk();
+                let children: Vec<Node<'_>> = current.children(&mut cursor).collect();
+                for child in children.into_iter().rev() {
+                    stack.push(DeepItem::Enter(child));
+                }
             }
-            continue;
-        }
-        if current.child_count() == 0 {
-            let range = current.byte_range();
-            let visible_end = range.end.min(end_byte);
-            if range.start < visible_end {
-                out.push(Token::new(
-                    format!("{}@{level}", current.kind()),
-                    source[range.start..visible_end].to_string(),
-                ));
-            }
-            continue;
-        }
-        let structural = current.is_named();
-        if structural {
-            out.push(Token::new("node_start", current.kind()));
-            if current.kind() == "raw_string_literal"
-                && let Some(prefix) = raw_string_prefix(current, source)
-            {
-                out.push(Token::new("raw_string_prefix", prefix));
-            }
-            stack.push((current, true, level));
-        }
-        let mut cursor = current.walk();
-        let children: Vec<Node<'_>> = current.children(&mut cursor).collect();
-        for child in children.into_iter().rev() {
-            stack.push((child, false, level + 1));
         }
     }
 }
@@ -1261,6 +1279,20 @@ fn typescript_container_header(node: Node<'_>, source: &str, lang: Lang) -> Opti
 
 /// The header of the impl, trait or extern block that contains a method: its
 /// bounds, attributes and ABI decide whether and how the method exists.
+/// Append a module's or crate's inner attributes, never a sibling's outer ones.
+fn collect_inner_attributes(node: Node<'_>, source: &str, header: &mut Vec<Token>) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if matches!(child.kind(), "{" | "}") || child.kind().contains("comment") {
+            continue;
+        }
+        if child.kind() != "inner_attribute_item" {
+            break;
+        }
+        collect_tokens(child, source, child.end_byte(), 0, header, Lang::Rust);
+    }
+}
+
 fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
     let mut header = Vec::new();
     let mut ancestor = node.parent();
@@ -1290,17 +1322,11 @@ fn rust_container_header(node: Node<'_>, source: &str) -> Option<Vec<Token>> {
             if parent.kind() == "mod_item"
                 && let Some(body) = body
             {
-                let mut cursor = body.walk();
-                for child in body.children(&mut cursor) {
-                    if matches!(child.kind(), "{" | "}") || child.kind().contains("comment") {
-                        continue;
-                    }
-                    if !child.kind().contains("attribute") {
-                        break;
-                    }
-                    collect_tokens(child, source, child.end_byte(), 0, &mut header, Lang::Rust);
-                }
+                collect_inner_attributes(body, source, &mut header);
             }
+        }
+        if parent.kind() == "source_file" {
+            collect_inner_attributes(parent, source, &mut header);
         }
         ancestor = parent.parent();
     }
@@ -1778,7 +1804,9 @@ mod tools {
             parse_file("a.rs", source, Lang::Rust)
                 .unwrap()
                 .into_iter()
-                .find(|symbol| symbol.qualified_name.ends_with("::run"))
+                .find(|symbol| {
+                    symbol.qualified_name == "run" || symbol.qualified_name.ends_with("::run")
+                })
                 .expect("run")
                 .signature_hash
         };
@@ -1793,6 +1821,15 @@ mod tools {
         assert_ne!(
             run("#[cfg(unix)] mod api { impl S { fn run() {} } }\n"),
             run("#[cfg(windows)] mod api { impl S { fn run() {} } }\n")
+        );
+        assert_ne!(
+            run("#![cfg(unix)]\npub fn run() {}\n"),
+            run("#![cfg(windows)]\npub fn run() {}\n")
+        );
+        assert_eq!(
+            run("mod api { #[cfg(unix)] fn helper() {} pub fn run() {} }\n"),
+            run("mod api { #[cfg(windows)] fn helper() {} pub fn run() {} }\n"),
+            "a sibling's outer attribute belongs to that sibling"
         );
     }
 
@@ -1810,6 +1847,10 @@ mod tools {
         assert_ne!(
             body("def f():\n    return a\n"),
             body("def f():\n    return a,\n")
+        );
+        assert_eq!(
+            body("def f():\n    return a, b\n"),
+            body("def f():\n    return a, b,\n")
         );
     }
 
@@ -2125,6 +2166,14 @@ mod tools {
                 .clone()
         };
         assert_eq!(body("w+1"), body("w + 1"));
+        let grouped = |operand: &str| {
+            let chain = (0..300).fold(operand.to_string(), |inner, _| format!("1 + ({inner})"));
+            let source = format!("def f():\n    return {chain}\n");
+            parse_file("a.py", &source, Lang::Python).unwrap()[0]
+                .body_hash
+                .clone()
+        };
+        assert_eq!(grouped("x"), grouped("(x)"));
     }
 
     #[test]

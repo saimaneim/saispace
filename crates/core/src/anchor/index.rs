@@ -286,7 +286,11 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
         match std::fs::metadata(&target) {
             // Only confirmed absence may retire; an unreadable parent keeps
             // the old index rather than guessing.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
             Err(_) => continue,
             Ok(metadata) if metadata.is_file() => {
                 // A file restored after the walk stays live, but an ignored
