@@ -668,10 +668,15 @@ fn symbol_kind(node: Node<'_>, lang: Lang) -> Option<&'static str> {
         )
         | (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "generator_function_declaration")
         | (Lang::TypeScript | Lang::Tsx, "function_signature") => Some("function"),
-        (
-            Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Go,
-            "method_definition" | "method_declaration",
-        )
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "method_definition") => {
+            // An object literal can share the node kind with a class member.
+            // Only a direct class-body child has a stable `Class::name` key;
+            // an object method would otherwise borrow the enclosing class.
+            node.parent()
+                .is_some_and(|parent| parent.kind() == "class_body")
+                .then_some("method")
+        }
+        (Lang::Go, "method_declaration")
         | (Lang::TypeScript | Lang::Tsx, "abstract_method_signature" | "method_signature") => {
             Some("method")
         }
@@ -3618,6 +3623,26 @@ mod tools {
         let names: Vec<_> = grouped.iter().map(|s| s.qualified_name.as_str()).collect();
         assert!(names.contains(&"B"), "{names:?}");
         assert!(!names.contains(&"A::B"), "{names:?}");
+    }
+
+    #[test]
+    fn object_literal_methods_do_not_borrow_the_class_name() {
+        let symbols = parse_file(
+            "a.js",
+            "class A { run() {} init() { return { run() {} }; } }\n",
+            Lang::JavaScript,
+        )
+        .unwrap();
+        let runs: Vec<&str> = symbols
+            .iter()
+            .filter(|symbol| symbol.qualified_name == "A::run")
+            .map(|symbol| symbol.qualified_name.as_str())
+            .collect();
+        assert_eq!(
+            runs.len(),
+            1,
+            "only the class member is A::run: {symbols:?}"
+        );
     }
 
     #[test]

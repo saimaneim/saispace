@@ -99,6 +99,9 @@ pub struct Policy {
     pub anchor_kind: AnchorKind,
 }
 
+/// `current` is `None` only when the caller knows the symbol is absent. A
+/// deleted file must be passed as `Some` with `file_exists = false`, so a
+/// `file` anchor reports `FileRemoved` rather than `SymbolRemoved`.
 #[must_use]
 pub fn evaluate_staleness(
     anchor: &AnchorSnapshot,

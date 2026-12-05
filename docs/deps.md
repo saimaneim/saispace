@@ -27,7 +27,10 @@ Hash-only changes are rebaselined by a refresh. A change to a symbol's
 qualified name or kind is an identity change instead: it creates a new row and
 tombstones the old one, so refresh cannot move the existing anchor even when
 the file is unchanged. Those updates need an anchor migration or manual
-re-anchoring.
+re-anchoring. A parser update can also let a different declaration take over
+the same `(qualified_name, kind)` key; the index overwrites that row in place
+and refresh cannot tell the declarations apart, so review and re-anchor those
+memories after such a change.
 
 Refresh only rebaselines after the index uses the current `PARSER_VERSION` and
 the indexed and on-disk blobs both match the anchor's saved blob. Reindex an

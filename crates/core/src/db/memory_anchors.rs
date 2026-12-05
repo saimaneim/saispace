@@ -148,8 +148,10 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
 
 /// The blob of `file` at `commit`, only when that path names a regular file.
 fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
-    let literal = format!(":(literal){file}");
-    let entry = git(root, &["ls-tree", commit, "--", &literal])?;
+    let entry = git(
+        root,
+        &["--literal-pathspecs", "ls-tree", commit, "--", file],
+    )?;
     let mut parts = entry.split_whitespace();
     let mode = parts.next()?;
     let kind = parts.next()?;
@@ -169,8 +171,10 @@ fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
 /// Comparing the checked-out submodule revision would need a repository walk.
 ///
 fn commit_symlink_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
-    let literal = format!(":(literal){file}");
-    let entry = git(root, &["ls-tree", commit, "--", &literal])?;
+    let entry = git(
+        root,
+        &["--literal-pathspecs", "ls-tree", commit, "--", file],
+    )?;
     let mut parts = entry.split_whitespace();
     let mode = parts.next()?;
     let kind = parts.next()?;
@@ -983,13 +987,15 @@ fn commit_contains(root: &str, commit: &str, file: &str) -> bool {
 
 /// Whether the saved commit records a symlink at this path.
 fn commit_is_symlink(root: &str, commit: &str, file: &str) -> bool {
-    let literal = format!(":(literal){file}");
     let Some(root) = native_root(root) else {
         return false;
     };
-    git(&root, &["ls-tree", commit, "--", &literal])
-        .and_then(|entry| entry.split_whitespace().next().map(str::to_string))
-        .is_some_and(|mode| mode == "120000")
+    git(
+        &root,
+        &["--literal-pathspecs", "ls-tree", commit, "--", file],
+    )
+    .and_then(|entry| entry.split_whitespace().next().map(str::to_string))
+    .is_some_and(|mode| mode == "120000")
 }
 
 /// Decode a stored checkout key back to a native path.

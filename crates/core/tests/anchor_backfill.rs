@@ -424,8 +424,8 @@ async fn backfill_rejects_a_mode_changed_file() {
     git(&["config", "core.filemode", "true"]);
     git(&["update-index", "--chmod=+x", "src/lib.rs"]);
     assert!(
-        git(&["diff", "--summary", "HEAD", "--", "src/lib.rs"]).contains("mode change"),
-        "the fixture must expose a mode-only change"
+        git(&["diff", "--cached", "--summary", "HEAD", "--", "src/lib.rs"]).contains("mode change"),
+        "the fixture must expose a staged mode-only change"
     );
 
     let db = db().await;
@@ -533,6 +533,27 @@ async fn backfill_does_not_use_a_rust_crate_path_on_python() {
         db.backfill_file_anchors().await.expect("backfill"),
         0,
         "an unresolved Rust path keeps the file attachment"
+    );
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}
+
+#[tokio::test]
+async fn backfill_keeps_the_file_for_a_field_after_a_turbofish() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "pub struct Pair<T>(T);\nimpl<T> Pair<T> { pub const LEN: usize = 0; }\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "len", "Use crate::Pair::<u8>::LEN at startup").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "a longer path after the generic arguments is another declaration"
     );
     assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
 }
