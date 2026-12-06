@@ -1766,6 +1766,113 @@ fn supersedes_archives_the_old_memory_and_keeps_it_searchable() {
 }
 
 #[test]
+fn superseding_a_personal_memory_keeps_the_scope_for_the_replacement() {
+    let sb = Sandbox::new("supersedes-personal");
+    let repo = sb.repo();
+    let first = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Local note v1",
+            "--content",
+            "Only on this machine.",
+            "--topic",
+            "local/one",
+            "--personal",
+        ],
+    );
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let old = short(stdout(&first).split_whitespace().next().expect("id"));
+
+    // The replacement must take the personal scope before superseding, or the
+    // shared-scope check fails and the new memory stays exportable.
+    let second = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Local note v2",
+            "--content",
+            "Only on this machine, second.",
+            "--topic",
+            "local/two",
+            "--supersedes",
+            &old,
+            "--personal",
+        ],
+    );
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let visible = stdout(&sb.sai(&repo, &["memory", "search", "Local note"]));
+    assert!(visible.contains("Local note v2"), "{visible}");
+    assert!(!visible.contains("Local note v1"), "{visible}");
+}
+
+#[test]
+fn superseding_a_reused_personal_topic_needs_no_personal_flag() {
+    let sb = Sandbox::new("supersedes-topic-scope");
+    let repo = sb.repo();
+    let first = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Topic note v1",
+            "--content",
+            "First version.",
+            "--topic",
+            "local/topic",
+            "--personal",
+        ],
+    );
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let old = short(stdout(&first).split_whitespace().next().expect("id"));
+
+    // Reusing the topic updates the personal row and keeps its scope, so the
+    // supersede check must not read the absent flag as project visibility.
+    let second = sb.sai(
+        &repo,
+        &[
+            "memory",
+            "save",
+            "--title",
+            "Topic note v2",
+            "--content",
+            "Second version.",
+            "--topic",
+            "local/topic",
+            "--supersedes",
+            &old,
+        ],
+    );
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let view: serde_json::Value =
+        serde_json::from_str(&stdout(&sb.sai(&repo, &["memory", "get", &old, "--json"])))
+            .expect("memory json");
+    assert_eq!(view["memory"]["scope"], "personal", "{view}");
+    assert_eq!(view["memory"]["title"], "Topic note v2", "{view}");
+}
+
+#[test]
 fn a_hook_git_dir_does_not_redirect_memory_anchors() {
     // Git exports GIT_DIR to hooks, and `sai capture git` runs from one. A
     // `-C` in the code must win over it.

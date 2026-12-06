@@ -96,8 +96,64 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 - **Links that never drift:** `.agents/links/*.toml` keeps versions, generated benchmark blocks and docs sets in step, and `sai drift` queues the reviews a change owes.
 - **Secrets stay out:** credentials matching known formats or vault names are redacted before writing to SQLite; stored secrets are injected only through `sai secret run`, with per-agent approval and masked output.
 - **Captured from git:** `sai capture git` turns fix/feat commits into memories anchored to the files they touched, and `sai sync jsonl` versions them as a deterministic file.
-- **Anchored to the code:** a memory saved in a repo records the commit and the files it is about; a search marks `stale` when they changed and `orphaned` when they are gone.
+- **Anchored to the symbol:** `sai anchor index` parses Rust, Python, TS/JS and Go; `sai anchor add` ties a memory to a function, method, struct, trait or class. `sai anchor refresh` marks it `stale` when the selected hash changed (`body` by default, `signature` with `--kind signature`) or when the file cannot be verified, and `orphaned` only when the symbol disappeared. Comments and reformatting stay fresh.
 - **History survives:** replacing, merging or consolidating a memory keeps the old version as superseded instead of deleting it (`--supersedes`, `--include-superseded` to audit), and `sai sync` shares non-personal project memory through git.
+
+## Symbol anchoring (v0.3.0)
+
+A complete flow on a throwaway repo. IDs and hashes vary; the verdicts do not.
+
+```sh
+(
+set -e
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX GIT_CONFIG
+cd "$(mktemp -d)"
+export SAISPACE_DB_PATH="$(mktemp -d)/saispace.db"
+unset SAISPACE_PROJECT
+git init
+git config user.name demo
+git config user.email demo@example.com
+printf 'fn add(a: i32, b: i32) -> i32 { a + b }\n' > lib.rs
+git add . && git -c commit.gpgSign=false commit -qm initial
+sai init demo
+sai anchor index --full
+# indexed 1 file(s), 1 symbol(s), 0 skipped, 0 removed
+
+MID=$(sai memory save --title "add" --content "add sums two numbers" | head -1 | awk '{print $1}')
+sai anchor add "$MID" --symbol add --file lib.rs --kind body
+# anchored <id> to add (body)
+# a moved symbol swaps its old anchor atomically:
+# sai anchor add "$MID" --symbol add --file new.rs --replace add --replace-file lib.rs
+
+sai anchor refresh
+# memory | symbol | verdict | reason
+# <id> | add | fresh | -
+# checked 1 anchor(s)
+
+sai anchor explain "$MID"
+# memory | symbol | verdict | reason
+# <id> | add | fresh | -
+#   lib.rs:function anchor_hash=<hash> current_hash=<hash> reason=- commit=<sha>
+
+printf 'fn add(a: i32, b: i32) -> i32 { a + b + 1 }\n' > lib.rs
+git add . && git -c commit.gpgSign=false commit -qm "change body"
+sai anchor index
+# indexed 1 file(s), 1 symbol(s), 0 skipped, 0 removed
+
+sai anchor refresh
+# memory | symbol | verdict | reason
+# <id> | add | stale | body_changed
+# checked 1 anchor(s)
+
+sai anchor explain "$MID"
+#   lib.rs:function anchor_hash=<hash> current_hash=<hash> reason=body_changed commit=<sha>
+)
+```
+
+`body` ignores comments and formatting but treats a literal change as
+semantic. See [docs/symbol-anchoring.md](docs/symbol-anchoring.md) for the
+policy, qualified names and limitations.
 
 ## Docs
 
@@ -106,6 +162,7 @@ Run `sai bench` to verify on your hardware. The fixtures live in
 | [docs/cli.md](docs/cli.md) | Every command, project resolution and memory behavior |
 | [docs/mcp.md](docs/mcp.md) | Registering the MCP server and its tools |
 | [docs/checks.md](docs/checks.md) | Writing and running `.agents/checks` rules |
+| [docs/symbol-anchoring.md](docs/symbol-anchoring.md) | Symbol hashes, policies, qualified names and limitations |
 | [docs/lifecycle.md](docs/lifecycle.md) | Hooks, corrections and memory kinds |
 | [docs/bench.md](docs/bench.md) | What `sai bench` measures and how to read it |
 | [docs/build.md](docs/build.md) | Building, testing and releasing |

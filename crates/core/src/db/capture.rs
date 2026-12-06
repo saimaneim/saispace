@@ -200,7 +200,7 @@ impl Db {
                 )
                 .await?;
             if !commit.files.is_empty() {
-                self.set_memory_anchors(memory.id, root, &commit.files, &commit.sha)
+                self.set_memory_anchors_at_commit(memory.id, root, &commit.files, &commit.sha)
                     .await?;
             }
             report.saved += 1;

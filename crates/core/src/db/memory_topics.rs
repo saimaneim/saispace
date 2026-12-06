@@ -13,6 +13,30 @@ struct TopicRow {
 }
 
 impl Db {
+    /// Id of the memory that already owns `topic_key` in `project_name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the lookup fails.
+    pub async fn memory_id_for_topic(
+        &self,
+        project_name: &str,
+        topic_key: &str,
+    ) -> CoreResult<Option<Uuid>> {
+        if topic_key.is_empty() {
+            return Ok(None);
+        }
+        Ok(
+            sqlx::query_scalar(
+                "SELECT id FROM memories WHERE project_name = ?1 AND topic_key = ?2",
+            )
+            .bind(project_name)
+            .bind(topic_key)
+            .fetch_optional(&self.pool)
+            .await?,
+        )
+    }
+
     /// Rewrites stored `topic_key`s with the current convention
     /// ([`normalize_topic_key`]): separators unified, accents and project
     /// prefixes stripped, legacy `engram/<id>` keys cleared.

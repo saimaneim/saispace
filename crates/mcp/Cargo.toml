@@ -24,6 +24,7 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 rmcp = { version = "3.11.0", features = ["client", "server", "macros"] }
+sqlx = { workspace = true }
 
 [lints]
 workspace = true

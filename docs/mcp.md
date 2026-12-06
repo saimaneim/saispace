@@ -49,7 +49,10 @@ session start. To go back to the plain setup, uninstall the plugin first.
 `link_memories`, `consolidate_memories`, `delete_memory`, `list_projects`,
 `get_project_context` (re-detects the stack), `create_goal`, `update_goal`,
 `get_active_plan`, `create_task`, `update_task`, `complete_task`,
-`list_secrets`, `request_secret_access`.
+`list_secrets`, `request_secret_access`, `mem_anchor_status`.
+
+`mem_anchor_status` takes a memory id and reports whether its symbol anchors
+still match the code. An unknown id is an error, not an empty list.
 
 `save_memory` also takes `supersedes` (the id of the memory this one replaces:
 it stays for audit but leaves search, and its triggers move here when the new
