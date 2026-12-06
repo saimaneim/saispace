@@ -609,6 +609,45 @@ async fn backfill_keeps_a_bodyless_declaration_as_a_file_anchor() {
 }
 
 #[tokio::test]
+async fn backfill_keeps_a_bodyless_go_function_as_a_file_anchor() {
+    let repo = Repo::new();
+    repo.write("run.go", "package main\n\nfunc run() int\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "run", "run is provided by assembly.").await;
+    legacy_anchor(&db, id, &repo, "run.go").await;
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "a Go declaration without a body has no body hash to anchor"
+    );
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}
+
+#[tokio::test]
+async fn backfill_keeps_a_crlf_bodyless_declaration_as_a_file_anchor() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "pub trait Read {\r\n\r\n\r\n    fn read(&self) -> u8;\r\n}\r\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "read", "Read::read returns one.").await;
+    legacy_anchor(&db, id, &repo, "src/lib.rs").await;
+    assert_eq!(
+        db.backfill_file_anchors().await.expect("backfill"),
+        0,
+        "CRLF must not turn a bodyless declaration into a body anchor"
+    );
+    assert_eq!(db.memory_anchors(id).await.expect("anchors").len(), 1);
+}
+
+#[tokio::test]
 async fn backfill_counts_a_bare_turbofish_call() {
     let repo = Repo::new();
     repo.write("src/lib.rs", "pub fn run<T>() {}\npub fn reset() {}\n");

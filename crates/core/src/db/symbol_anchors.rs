@@ -444,33 +444,12 @@ async fn index_matches(
 }
 
 /// A body anchor cannot see a signature-only change in a declaration without
-/// a body (`trait Read { fn read(&self) -> u8; }`). Keep its file attachment.
-async fn symbol_has_no_body(
-    tx: &mut sqlx::SqliteConnection,
-    symbol_id: i64,
-    file: &str,
-    bytes: &[u8],
-) -> CoreResult<bool> {
-    let Some((start, end)): Option<(i64, i64)> =
-        sqlx::query_as("SELECT start_byte, end_byte FROM symbols WHERE id = ?1")
-            .bind(symbol_id)
-            .fetch_optional(&mut *tx)
-            .await?
-    else {
-        return Ok(false);
-    };
-    let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
-        return Ok(false);
-    };
-    let Some(source) = crate::anchor::decode_source(file, bytes) else {
-        return Ok(false);
-    };
-    // Stored offsets point at the original file, which may start with a BOM;
-    // the decoded text has it removed.
-    let bom = usize::from(bytes.starts_with(b"\xef\xbb\xbf")) * 3;
-    Ok(source
-        .get(start.saturating_sub(bom)..end.saturating_sub(bom))
-        .is_some_and(|slice| slice.trim_end().ends_with(';')))
+/// a body (`trait Read { fn read(&self) -> u8; }` or a bodyless Go `func`).
+/// The parser derives body presence from the syntax, so an empty body-token
+/// hash is the reliable marker: raw byte offsets break on CRLF and text that
+/// does not end in `;` still has no body.
+fn symbol_has_no_body(body_hash: &str) -> bool {
+    body_hash == crate::anchor::tokens::body_hash(&[])
 }
 
 /// The languages that spell a qualified path with a dot.
@@ -710,15 +689,30 @@ fn path_ends(right: &str) -> bool {
 }
 
 /// The parser stores Rust raw identifiers without `r#`; the memory may spell
-/// the same name either way.
+/// the same name either way, including `r#` on any path component
+/// (`r#type::value`, `module::r#type`, ...).
 fn name_spellings(name: &str) -> Vec<String> {
-    let mut spellings = vec![name.to_string()];
-    if let Some((prefix, last)) = name.rsplit_once("::") {
-        if !last.starts_with("r#") {
-            spellings.push(format!("{prefix}::r#{last}"));
-        }
-    } else if !name.starts_with("r#") {
-        spellings.push(format!("r#{name}"));
+    let parts: Vec<&str> = name.split("::").collect();
+    // A qualified name has few components; refuse to explode on a pathological
+    // one and keep only the plain spelling.
+    if parts.len() > 6 {
+        return vec![name.to_string()];
+    }
+    let mut spellings = Vec::with_capacity(1usize << parts.len());
+    for mask in 0..(1usize << parts.len()) {
+        let spelling = parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                if mask & (1 << index) != 0 && !part.starts_with("r#") {
+                    format!("r#{part}")
+                } else {
+                    (*part).to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("::");
+        spellings.push(spelling);
     }
     spellings
 }
@@ -1862,6 +1856,49 @@ impl Db {
         Ok(span.filter(|(start, end)| *start >= 1 && end >= start))
     }
 
+    /// Line span of a live indexed symbol, only when the index still
+    /// describes `HEAD`. `git log -L` reads `HEAD`, so applying a range from
+    /// an older index would attribute a neighbouring declaration's commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the row cannot be read.
+    pub async fn symbol_span_at_head(&self, symbol_id: i64) -> CoreResult<Option<(i64, i64)>> {
+        let row: Option<(String, String, i64, i64, Option<String>)> = sqlx::query_as(
+            "SELECT s.repo_root, s.file_path, s.start_line, s.end_line, p.blob_sha
+             FROM symbols s
+             LEFT JOIN symbol_parse_meta p
+               ON p.repo_root = s.repo_root AND p.file_path = s.file_path
+             WHERE s.id = ?1 AND s.removed_at IS NULL",
+        )
+        .bind(symbol_id)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((root, file, start, end, Some(indexed))) = row else {
+            return Ok(None);
+        };
+        if start < 1 || end < start {
+            return Ok(None);
+        }
+        let Some(root) = crate::db::memory_anchors::native_root(&root) else {
+            return Ok(None);
+        };
+        // The indexed range belongs to the bytes the index hashed. Only a
+        // clean worktree proves those are `HEAD`'s bytes.
+        let crate::db::memory_anchors::AnchorFile::Bytes(bytes) =
+            crate::db::memory_anchors::read_anchor_file_path(&root, &file)
+        else {
+            return Ok(None);
+        };
+        if blake3::hash(&bytes).to_hex().to_string() != indexed
+            || crate::db::memory_anchors::changed_paths(&root, "HEAD")
+                .is_none_or(|paths| paths.contains(&file))
+        {
+            return Ok(None);
+        }
+        Ok(Some((start, end)))
+    }
+
     /// # Errors
     ///
     /// Returns an error if the anchors cannot be read.
@@ -2041,7 +2078,7 @@ impl Db {
             let Some((symbol_id, body_hash)) = backfill_match(&text, &symbols, &file_path) else {
                 continue;
             };
-            if symbol_has_no_body(&mut tx, symbol_id, &file_path, &current).await? {
+            if symbol_has_no_body(&body_hash) {
                 continue;
             }
             let inserted = sqlx::query(
@@ -2219,6 +2256,11 @@ impl Db {
                 }
                 match self.anchor_row(row.anchor_id).await? {
                     Some(mut next) => {
+                        if next.memory_id != row.memory_id || next.symbol_id != row.symbol_id {
+                            // The row was deleted and its id reused by another
+                            // attachment: the verdict belongs to neither.
+                            break;
+                        }
                         cache.forget(&next.repo_root, &next.file_path);
                         if next.anchor_parser_version != crate::anchor::PARSER_VERSION
                             && let Some((hash, checked_at)) = self.rebaseline_hash(&next).await?
@@ -2357,6 +2399,23 @@ mod tests {
             backfill_match("Call Beta::r#type()", &raw, "src/alpha.rs"),
             None,
             "a raw identifier keeps its qualifier"
+        );
+
+        // A raw identifier can sit on any path component, not only the last.
+        let namespaced = vec![(
+            6,
+            "tools::run".to_string(),
+            "body6".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call r#tools::run()", &namespaced, "src/tools.rs"),
+            Some((6, "body6".to_string()))
+        );
+        assert_eq!(
+            backfill_match("Call reset::r#tools::run()", &namespaced, "src/tools.rs"),
+            None,
+            "a raw identifier does not weaken the full qualifier"
         );
     }
 

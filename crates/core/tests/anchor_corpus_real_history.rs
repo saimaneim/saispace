@@ -67,20 +67,32 @@ fn clone_repo(source: &std::ffi::OsStr, depth: usize) -> (tempfile::TempDir, Pat
     (temp, repo)
 }
 
+/// What reading one file at the current revision produced.
+enum CheckedOut {
+    Symbols(Vec<ParsedSymbol>),
+    /// The file is confirmed gone, which is an orphaned verdict.
+    Missing,
+    /// Unreadable or unparseable: neither fresh nor absent can be proven.
+    Unreadable,
+}
+
 /// Symbols of one file as it is checked out right now.
-fn parse_checked_out(repo: &Path, file: &str) -> Option<Vec<ParsedSymbol>> {
-    let saispace_core::db::memory_anchors::AnchorFile::Bytes(bytes) =
-        saispace_core::db::memory_anchors::read_anchor_file_path(repo, file)
-    else {
-        return None;
+fn parse_checked_out(repo: &Path, file: &str) -> CheckedOut {
+    let bytes = match saispace_core::db::memory_anchors::read_anchor_file_path(repo, file) {
+        saispace_core::db::memory_anchors::AnchorFile::Bytes(bytes) => bytes,
+        saispace_core::db::memory_anchors::AnchorFile::Missing => return CheckedOut::Missing,
+        saispace_core::db::memory_anchors::AnchorFile::Unreadable => return CheckedOut::Unreadable,
     };
-    let source = saispace_core::anchor::decode_source(file, &bytes)?;
-    let lang = Lang::from_path(Path::new(file))?;
-    let (symbols, broken) = saispace_core::anchor::parse_file_checked(file, &source, lang).ok()?;
-    if broken {
-        return None;
+    let Some(source) = saispace_core::anchor::decode_source(file, &bytes) else {
+        return CheckedOut::Unreadable;
+    };
+    let Some(lang) = Lang::from_path(Path::new(file)) else {
+        return CheckedOut::Unreadable;
+    };
+    match saispace_core::anchor::parse_file_checked(file, &source, lang) {
+        Ok((symbols, false)) => CheckedOut::Symbols(symbols),
+        Ok((_, true)) | Err(_) => CheckedOut::Unreadable,
     }
-    Some(symbols)
 }
 
 fn key(file: &str, symbol: &ParsedSymbol) -> (String, String, String) {
@@ -89,6 +101,24 @@ fn key(file: &str, symbol: &ParsedSymbol) -> (String, String, String) {
         symbol.qualified_name.clone(),
         symbol.kind.clone(),
     )
+}
+
+/// Sorted identity of every declaration: duplicate names must pair up
+/// one-to-one, so `[A, A]` and `[A, B]` are not the same file.
+fn symbol_signature(symbols: &[ParsedSymbol]) -> Vec<(String, String, String, String)> {
+    let mut signature: Vec<(String, String, String, String)> = symbols
+        .iter()
+        .map(|symbol| {
+            (
+                symbol.qualified_name.clone(),
+                symbol.kind.clone(),
+                symbol.body_hash.clone(),
+                symbol.signature_hash.clone(),
+            )
+        })
+        .collect();
+    signature.sort();
+    signature
 }
 
 #[tokio::test]
@@ -276,15 +306,32 @@ async fn anchor_corpus_real_cosmetic_history() {
     );
     let base = revs.remove(0);
 
-    let diff = git_bytes(&repo, &["diff", "--name-only", "-z", &base, "HEAD"]);
-    let files: Vec<String> = diff
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .filter_map(|path| std::str::from_utf8(path).ok())
-        .filter(|path| Lang::from_path(Path::new(path)).is_some())
-        .take(10)
-        .map(str::to_string)
-        .collect();
+    // Walk each step so a file changed and later reverted is still sampled:
+    // the endpoint diff alone would omit it.
+    let mut revs_with_base = vec![base.clone()];
+    revs_with_base.extend(revs.iter().cloned());
+    let mut files: Vec<String> = Vec::new();
+    for pair in revs_with_base.windows(2) {
+        let diff = git_bytes(&repo, &["diff", "--name-only", "-z", &pair[0], &pair[1]]);
+        for path in diff.split(|byte| *byte == 0) {
+            let Ok(path) = std::str::from_utf8(path) else {
+                continue;
+            };
+            if path.is_empty()
+                || Lang::from_path(Path::new(path)).is_none()
+                || files.iter().any(|seen| seen == path)
+            {
+                continue;
+            }
+            files.push(path.to_string());
+            if files.len() >= 10 {
+                break;
+            }
+        }
+        if files.len() >= 10 {
+            break;
+        }
+    }
     assert!(
         !files.is_empty(),
         "real-history corpus: the range changes no supported file"
@@ -300,10 +347,17 @@ async fn anchor_corpus_real_cosmetic_history() {
     let mut anchors: Vec<(String, String, String, uuid::Uuid, String)> = Vec::new();
     let mut previous: HashMap<String, Vec<ParsedSymbol>> = HashMap::new();
     for file in &files {
-        let Some(symbols) = parse_checked_out(&repo, file) else {
+        let CheckedOut::Symbols(symbols) = parse_checked_out(&repo, file) else {
             continue;
         };
+        // A file can define the same qualified name and kind twice; the index
+        // keeps the last one, so anchor that declaration, as the verdict will
+        // compare it.
+        let mut retained: HashMap<(String, String), &ParsedSymbol> = HashMap::new();
         for symbol in &symbols {
+            retained.insert((symbol.qualified_name.clone(), symbol.kind.clone()), symbol);
+        }
+        for symbol in retained.into_values() {
             if anchors.len() >= 120 {
                 break;
             }
@@ -368,9 +422,16 @@ async fn anchor_corpus_real_cosmetic_history() {
         git(&repo, &["checkout", "--quiet", rev]);
         index_repo(&db, &repo, false).await.expect("index rev");
         let mut current: HashMap<String, Vec<ParsedSymbol>> = HashMap::new();
+        let mut missing: std::collections::HashSet<String> = std::collections::HashSet::new();
         for file in &files {
-            if let Some(symbols) = parse_checked_out(&repo, file) {
-                current.insert(file.clone(), symbols);
+            match parse_checked_out(&repo, file) {
+                CheckedOut::Symbols(symbols) => {
+                    current.insert(file.clone(), symbols);
+                }
+                CheckedOut::Missing => {
+                    missing.insert(file.clone());
+                }
+                CheckedOut::Unreadable => {}
             }
         }
         let changed: std::collections::HashSet<String> =
@@ -383,15 +444,19 @@ async fn anchor_corpus_real_cosmetic_history() {
         let mut verdicts: HashMap<(String, String, String), String> = HashMap::new();
         for (file, qualified, kind, memory, old_body) in &anchors {
             let expected = match current.get(file) {
-                None => "stale",
                 Some(symbols) => match symbols
                     .iter()
+                    .rev()
                     .find(|symbol| symbol.qualified_name == *qualified && symbol.kind == *kind)
                 {
                     None => "orphaned",
                     Some(symbol) if symbol.body_hash == *old_body => "fresh",
                     Some(_) => "stale",
                 },
+                // A confirmed deletion is orphaned; an unreadable source is
+                // stale because its content cannot be proven.
+                None if missing.contains(file) => "orphaned",
+                None => "stale",
             };
             let rows = db.symbol_anchor_status(*memory).await.expect("status");
             let got = rows
@@ -419,15 +484,7 @@ async fn anchor_corpus_real_cosmetic_history() {
             else {
                 continue;
             };
-            let cosmetic = before_symbols.len() == after_symbols.len()
-                && before_symbols.iter().all(|old| {
-                    after_symbols.iter().any(|new| {
-                        new.qualified_name == old.qualified_name
-                            && new.kind == old.kind
-                            && new.body_hash == old.body_hash
-                            && new.signature_hash == old.signature_hash
-                    })
-                });
+            let cosmetic = symbol_signature(before_symbols) == symbol_signature(after_symbols);
             if !cosmetic {
                 continue;
             }
@@ -464,6 +521,10 @@ async fn anchor_corpus_real_cosmetic_history() {
         "the database verdict must match a fresh parse of the same file"
     );
     assert!(checked > 0, "no anchors compared");
+    assert!(
+        cosmetic_anchors > 0,
+        "no previously fresh anchor crossed a cosmetic edit: choose another range"
+    );
     println!(
         "commits={} cosmetic_file_commits={cosmetic_files} cosmetic_anchors={cosmetic_anchors} \
          checked={checked} false_positives={false_positives}",

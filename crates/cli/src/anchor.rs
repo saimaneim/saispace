@@ -100,7 +100,7 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
                 let mut scope = None;
                 if let Some(repo) = anchor_checkout(row) {
                     let span = match row.symbol_id {
-                        Some(symbol_id) => runtime.block_on(db.symbol_span(symbol_id))?,
+                        Some(symbol_id) => runtime.block_on(db.symbol_span_at_head(symbol_id))?,
                         None => None,
                     };
                     if let Some((commit, found)) = causing_commit(&repo, &row.file_path, span) {

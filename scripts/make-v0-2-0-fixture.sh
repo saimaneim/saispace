@@ -35,6 +35,7 @@ repo="$work/project"
 mkdir -p "$repo"
 git -C "$repo" init -q
 export SAISPACE_DB_PATH="$work/saispace.db"
+unset SAISPACE_PROJECT
 if [ -z "$sai" ]; then
   echo "could not find the built sai binary" >&2
   exit 1

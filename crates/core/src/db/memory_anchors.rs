@@ -276,6 +276,9 @@ pub fn relative_posix(root: &Path, file: &Path) -> Option<String> {
     let named = file
         .strip_prefix(root)
         .ok()
+        // Windows reports the root with a verbatim `\\?\` prefix while the
+        // path a user typed does not carry it: compare in one spelling first.
+        .or_else(|| file.strip_prefix(same_spelling(root)).ok())
         .filter(|path| {
             !path
                 .components()
@@ -295,6 +298,22 @@ pub fn relative_posix(root: &Path, file: &Path) -> Option<String> {
         parts.push(component.as_os_str().to_str()?.to_string());
     }
     Some(parts.join("/"))
+}
+
+/// `root` written without the Windows verbatim (`\\?\`) prefix, so it can be
+/// compared with a path the user typed. Elsewhere it is the root itself.
+fn same_spelling(root: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = root.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    root.to_path_buf()
 }
 
 /// A symlink's identity is its target path, not the bytes it resolves to.
@@ -1278,6 +1297,7 @@ fn symlink_check(anchor: &MemoryAnchor, head: Option<String>) -> AnchorCheck {
 
 /// Checks every file anchor against the checkout, keeping the commit and blob
 /// of the ones that can be refreshed.
+#[allow(clippy::too_many_lines)] // one branch per anchor kind and baseline.
 fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCheck)> {
     let mut checks = Vec::new();
     // Read each checkout's HEAD once: a commit landing mid-loop must not give
@@ -1366,6 +1386,17 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                     "commit"
                 };
                 if baseline == "worktree" && raw.is_none() {
+                    checks.push((anchor, AnchorCheck::Inconclusive));
+                    continue;
+                }
+                if baseline == "commit"
+                    && let Some(blob) = &committed
+                    && !(raw.as_deref() == Some(blob.as_str())
+                        || line_ending_blob_matches(&root, &anchor.file_path, &bytes, blob))
+                {
+                    // The worktree differs from the chosen commit: recording
+                    // the HEAD blob would count the row fresh while the live
+                    // check still sees a dirty file.
                     checks.push((anchor, AnchorCheck::Inconclusive));
                     continue;
                 }
@@ -1527,10 +1558,18 @@ async fn delete_refreshed_rows(
     tx: &mut sqlx::SqliteConnection,
     memory_id: Uuid,
     checks: &[(&MemoryAnchor, AnchorCheck)],
+    refreshed: &BTreeSet<(String, String)>,
 ) -> CoreResult<BTreeSet<(String, String)>> {
     let mut deleted = BTreeSet::new();
     for (anchor, check) in checks {
         if matches!(check, AnchorCheck::Inconclusive) {
+            continue;
+        }
+        if matches!(check, AnchorCheck::Refresh { .. })
+            && !refreshed.contains(&(anchor.repo_root.clone(), anchor.file_path.clone()))
+        {
+            // The digest filter dropped this replacement: deleting the row
+            // would commit the loss without storing anything in its place.
             continue;
         }
         if let AnchorCheck::Refresh {
@@ -2243,7 +2282,16 @@ impl Db {
         .bind(memory_id)
         .fetch_one(&mut *tx)
         .await?;
-        let deleted = delete_refreshed_rows(&mut tx, memory_id, &checks).await?;
+        let deleted = delete_refreshed_rows(
+            &mut tx,
+            memory_id,
+            &checks,
+            &refreshed
+                .iter()
+                .map(|(anchor, ..)| (anchor.repo_root.clone(), anchor.file_path.clone()))
+                .collect(),
+        )
+        .await?;
         let (inserted, advanced) =
             insert_refreshed(&mut tx, memory_id, &refreshed, &deleted, now).await?;
         if live_symbols > 0 {
@@ -2256,7 +2304,7 @@ impl Db {
             .fetch_all(&mut *tx)
             .await?
             .into_iter()
-            .filter(|root: &String| native_root(root).is_some_and(|path| path.is_dir()))
+            .filter(|root: &String| checkout_verified(root))
             .collect();
             let updated =
                 Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots, &digests).await?;

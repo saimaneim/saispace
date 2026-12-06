@@ -177,9 +177,10 @@ anchor. Phase 2's call-graph work will make moves resolvable with more context.
 commit with a `scope` saying where that commit came from. With `scope=symbol`
 the commit is the newest one that touched the symbol's own line range
 (`git log -L <start>,<end>:<file>`), so an edit to a neighbouring symbol no
-longer shows up as the cause. When the range cannot be resolved against `HEAD`
-— the symbol was removed or the file became shorter — the command falls back to
-`git log -1 --format=%H -- <file>`, the last commit that touched the file, and
-prints `scope=file`. `symbols.last_seen_commit` stays separate and records the
-index run. `current_hash` is `unavailable` when the file cannot be read or
-parsed.
+longer shows up as the cause. The indexed line range only belongs to `HEAD`
+when the working tree still holds the bytes the index parsed and no tracked
+change separates it from `HEAD`; if the file was edited, committed again, or
+shortened, the command falls back to `git log -1 --format=%H -- <file>`, the
+last commit that touched the file, and prints `scope=file`.
+`symbols.last_seen_commit` stays separate and records the index run.
+`current_hash` is `unavailable` when the file cannot be read or parsed.

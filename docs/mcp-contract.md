@@ -47,7 +47,7 @@ remains the source of truth for property types and defaults.
 | `link_memories` | Link two memories as `related` (default) or `depends_on`. | `from`, `to` | `{from, to, relation, added}` (short ids). | Unknown id, self-link, invalid relation, database constraint. |
 | `list_projects` | List every registered project. | none | Array of `Project`. | Database error. |
 | `list_secrets` | List stored secret names (never values) and this agent's access. | none | `{agent, secrets: [...], usage}`. | Vault/database error. |
-| `mem_anchor_status` | Read-only symbol-anchor verdicts for a memory. | `memory_id` | `{memory_id, anchors: [{symbol_id, file_path, qualified_name, kind, anchor_kind, anchor_hash, observed_hash, verdict, reason, commit}]}`. | Unknown/ambiguous memory id. |
+| `mem_anchor_status` | Read-only symbol-anchor verdicts for a memory. | `memory_id` | `{memory_id, anchors: [{symbol_id, repo_root, file_path, qualified_name, kind, anchor_kind, anchor_hash, observed_hash, verdict, reason, commit}]}`. `repo_root` identifies the checkout when one memory has anchors for the same symbol in several. | Unknown/ambiguous memory id. |
 | `memory_context` | Session-start index: preferences, host lessons, pinned, latest session, recent titles, duplicate hints. | none | Context sections with `id`, `kind`, `title`, `updated`, optional `preview`. | Project resolution error. |
 | `memory_timeline` | Project history by day. | none | Array of day views with goals, tasks, decisions, releases and merges. | Project resolution error. |
 | `register_project` | Register a directory and detect its stack. | `name`, `path` | `RegisterProjectResponse`: project fields plus `stack` and optional `stack_error`. | Invalid path, duplicate path, stack detection error (non-fatal). |

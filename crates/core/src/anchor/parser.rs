@@ -1387,17 +1387,19 @@ fn collect_grouped_arrow(
         return false;
     }
     let mut cursor = node.walk();
-    let children: Vec<_> = node
+    let Some(child) = node
         .named_children(&mut cursor)
-        .filter(|child| !child.kind().contains("comment"))
-        .collect();
-    let [child] = children.as_slice() else {
+        .find(|child| !child.kind().contains("comment"))
+    else {
         return false;
     };
-    if child.kind() != "arrow_function" {
+    let inner = unwrap_parenthesized(child);
+    // Any depth of grouping around the arrow is formatting: unwrap it all,
+    // but leave parentheses on a non-arrow expression intact.
+    if inner.kind() != "arrow_function" {
         return false;
     }
-    collect_tokens(*child, source, end_byte, depth, out, lang);
+    collect_tokens(inner, source, end_byte, depth, out, lang);
     true
 }
 
@@ -2255,15 +2257,21 @@ mod tools {
 
     #[test]
     fn parenthesized_arrow_initializers_keep_the_symbol() {
-        let plain = parse_file("a.js", "const run = x => x;\n", Lang::JavaScript).unwrap();
-        let grouped = parse_file("a.js", "const run = (x => x);\n", Lang::JavaScript).unwrap();
-        assert_eq!(plain.len(), 1);
-        assert_eq!(grouped.len(), 1);
-        assert_eq!(
-            plain[0].body_hash, grouped[0].body_hash,
-            "grouping the initializer must not orphan a body anchor"
-        );
-        assert_eq!(plain[0].signature_hash, grouped[0].signature_hash);
+        let parse = |initializer: &str| {
+            let source = format!("const run = {initializer};\n");
+            let mut symbols = parse_file("a.js", &source, Lang::JavaScript).unwrap();
+            assert_eq!(symbols.len(), 1, "{initializer}");
+            symbols.remove(0)
+        };
+        let plain = parse("x => x");
+        for wrapped in ["(x => x)", "((x => x))"] {
+            let grouped = parse(wrapped);
+            assert_eq!(
+                plain.body_hash, grouped.body_hash,
+                "{wrapped}: grouping the initializer must not orphan a body anchor"
+            );
+            assert_eq!(plain.signature_hash, grouped.signature_hash, "{wrapped}");
+        }
     }
 
     #[test]

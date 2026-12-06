@@ -632,6 +632,34 @@ async fn restoring_the_saved_content_after_head_advances_stays_fresh() {
 }
 
 #[tokio::test]
+async fn a_reanchor_keeps_a_dirty_commit_anchor_instead_of_storing_head() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    let db = Db::open(&repo.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, "app.rs", "Entry point").await;
+    let before = db.memory_anchors(id).await.expect("anchors");
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before[0].baseline_kind, "commit");
+
+    // A dirty worktree differs from HEAD: storing the HEAD blob would report
+    // a refresh that the next live check still calls stale.
+    std::fs::write(repo.path().join("app.rs"), "fn main() { run(); }\n").expect("edit");
+    assert!(
+        db.reanchor_memory(id).await.is_err(),
+        "a dirty commit anchor cannot be refreshed"
+    );
+
+    let after = db.memory_anchors(id).await.expect("anchors");
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0].anchor_commit, before[0].anchor_commit);
+    assert_eq!(after[0].blob_sha, before[0].blob_sha);
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Stale));
+}
+
+#[tokio::test]
 async fn an_untracked_legacy_file_is_never_fresh() {
     let repo = tempfile::tempdir().expect("tempdir");
     init_repo(repo.path());

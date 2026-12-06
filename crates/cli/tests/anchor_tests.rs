@@ -297,6 +297,51 @@ fn anchor_explain_reports_the_commit_that_touched_the_symbol() {
 }
 
 #[test]
+fn anchor_explain_does_not_apply_an_outdated_range_to_head() {
+    let sb = Sandbox::new("explain-outdated-range");
+    std::fs::write(
+        sb.repo().join("src.rs"),
+        "fn foo() -> i32 { 1 }\n\nfn bar() -> i32 { 2 }\n",
+    )
+    .expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "foo range",
+        "--content",
+        "foo returns one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src.rs",
+    ]));
+
+    // Commit B moves `foo` down and edits whatever now sits on its indexed
+    // line. The index still describes commit A, so those line numbers must not
+    // be applied to HEAD as if they were the symbol's.
+    std::fs::write(
+        sb.repo().join("src.rs"),
+        "fn bar() -> i32 { 3 }\n\nfn foo() -> i32 { 1 }\n",
+    )
+    .expect("write");
+    sb.commit("move foo");
+    let moved = sb.rev("HEAD");
+
+    let explain = sb.sai(&["anchor", "explain", &memory]);
+    assert_ok(&explain);
+    let text = stdout(&explain);
+    assert!(text.contains("scope=file"), "{text}");
+    assert!(text.contains(&format!("commit={moved}")), "{text}");
+}
+
+#[test]
 fn anchor_explain_falls_back_to_the_file_commit() {
     let sb = Sandbox::new("explain-fallback");
     std::fs::write(
