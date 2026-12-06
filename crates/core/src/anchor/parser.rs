@@ -1738,9 +1738,7 @@ fn collect_typescript_overloads(
         }
         let declaration = declaration_node(sibling);
         let same_name = declaration.kind() == sibling_kind
-            && declaration
-                .child_by_field_name("name")
-                .is_some_and(|name_node| text(name_node, source) == name);
+            && name_of(declaration, source, lang).is_some_and(|sibling| sibling == name);
         if same_name {
             collect_tokens(sibling, source, sibling.end_byte(), 0, out, lang);
         }
@@ -1930,6 +1928,26 @@ fn signature_start_line(signature_root: Node<'_>, attributes: &[Node<'_>]) -> Op
     i64::try_from(row + 1).ok()
 }
 
+/// The outermost wrapper (`export`, `declare`, decorators) whose syntax
+/// belongs to the declaration's signature.
+fn signature_root(node: Node<'_>, lang: Lang) -> Node<'_> {
+    let mut root = node;
+    while let Some(parent) = root.parent() {
+        if !matches!(
+            (lang, parent.kind()),
+            (Lang::Python, "decorated_definition")
+                | (
+                    Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+                    "export_statement" | "ambient_declaration"
+                )
+        ) {
+            break;
+        }
+        root = parent;
+    }
+    root
+}
+
 fn build_symbol(
     node: Node<'_>,
     source: &str,
@@ -1952,20 +1970,7 @@ fn build_symbol(
         body.map_or(node.end_byte(), |b| b.start_byte())
     };
     // Declarations keep syntax on wrappers: `export`, `declare`, decorators.
-    let mut signature_root = node;
-    while let Some(parent) = signature_root.parent() {
-        if !matches!(
-            (lang, parent.kind()),
-            (Lang::Python, "decorated_definition")
-                | (
-                    Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
-                    "export_statement" | "ambient_declaration"
-                )
-        ) {
-            break;
-        }
-        signature_root = parent;
-    }
+    let signature_root = signature_root(node, lang);
     let mut signature_tokens = Vec::new();
     collect_arrow_binding_header(node, source, lang, &mut signature_tokens);
     let attributes = attributes_before(node);
@@ -2247,18 +2252,73 @@ fn hash_budget(charged_bytes: usize) -> usize {
         .clamp(64 * 1024, 64 * 1024 * 1024)
 }
 
-/// Bytes a parse can charge: the union of the captured spans, without
-/// comments. Nested captures name the same bytes once.
+/// Bytes a parse can charge: the union of the captured spans and the
+/// attributes, decorators and container headers collected with each symbol,
+/// without comments. Nested captures name the same bytes once.
 fn charged_bytes(nodes: &[Node<'_>], root: Node<'_>, source: &str, lang: Lang) -> usize {
-    let spans = merged_ranges(
-        nodes
-            .iter()
-            .map(|node| (node.start_byte(), node.end_byte()))
-            .filter(|(start, end)| start < end)
-            .collect(),
-    );
+    let mut ranges = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        ranges.extend(signature_input_spans(*node, lang));
+        if node.start_byte() < node.end_byte() {
+            ranges.push((node.start_byte(), node.end_byte()));
+        }
+    }
+    let spans = merged_ranges(ranges);
     let comments = comment_spans(root, source, lang);
     uncovered_len(&spans, &comments)
+}
+
+/// Spans `build_symbol` charges besides the captured node: attributes and
+/// decorators before it, its wrapper prefix, and the container headers it
+/// borrows for methods.
+fn signature_input_spans(node: Node<'_>, lang: Lang) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    for attribute in attributes_before(node) {
+        spans.push((attribute.start_byte(), attribute.end_byte()));
+    }
+    let wrapper = signature_root(node, lang);
+    if wrapper.start_byte() < node.start_byte() {
+        spans.push((wrapper.start_byte(), node.start_byte()));
+    }
+    if lang == Lang::Rust {
+        let mut ancestor = node.parent();
+        while let Some(parent) = ancestor {
+            if matches!(
+                parent.kind(),
+                "impl_item" | "trait_item" | "foreign_mod_item" | "mod_item"
+            ) {
+                let body = parent.child_by_field_name("body").or_else(|| {
+                    let mut cursor = parent.walk();
+                    parent
+                        .children(&mut cursor)
+                        .find(|child| child.kind() == "declaration_list")
+                });
+                let end = body.map_or(parent.end_byte(), |body| body.start_byte());
+                spans.push((parent.start_byte(), end));
+                for attribute in attributes_before(parent) {
+                    spans.push((attribute.start_byte(), attribute.end_byte()));
+                }
+            }
+            ancestor = parent.parent();
+        }
+    }
+    if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript) {
+        let mut ancestor = node.parent();
+        while let Some(parent) = ancestor {
+            if matches!(
+                parent.kind(),
+                "class_declaration"
+                    | "abstract_class_declaration"
+                    | "class"
+                    | "interface_declaration"
+            ) && let Some(parameters) = parent.child_by_field_name("type_parameters")
+            {
+                spans.push((parameters.start_byte(), parameters.end_byte()));
+            }
+            ancestor = parent.parent();
+        }
+    }
+    spans
 }
 
 /// Merged, sorted half-open byte ranges.
@@ -2991,6 +3051,15 @@ mod tools {
     }
 
     #[test]
+    fn an_attribute_is_inside_the_hash_budget() {
+        let source = format!("#[doc = \"{}\"]\npub fn f() {{}}\n", "x".repeat(70_000));
+        let (symbols, incomplete) = parse_file_checked("a.rs", &source, Lang::Rust).unwrap();
+        assert!(!incomplete, "an attribute the symbol charges is budgeted");
+        assert_eq!(symbols.len(), 1);
+        assert_eq!(symbols[0].qualified_name, "f");
+    }
+
+    #[test]
     fn a_file_past_its_hash_budget_is_incomplete() {
         let mut source = String::new();
         for _ in 0..300 {
@@ -3391,6 +3460,27 @@ mod tools {
             run.signature_hash
         };
         assert_ne!(signature("string"), signature("boolean"));
+    }
+
+    #[test]
+    fn quoted_ambient_method_overloads_keep_their_signatures() {
+        let signature = |first: &str| {
+            let source = format!(
+                "declare class API {{ \"run\"(x: {first}): void; \"run\"(x: number): void; }}\n"
+            );
+            let mut runs = parse_file("api.d.ts", &source, Lang::TypeScript)
+                .unwrap()
+                .into_iter()
+                .filter(|symbol| symbol.qualified_name == "API::run");
+            let run = runs.next().expect("run");
+            assert!(runs.next().is_none(), "one row per quoted overload");
+            run.signature_hash
+        };
+        assert_ne!(
+            signature("string"),
+            signature("boolean"),
+            "an earlier quoted overload stays in the signature"
+        );
     }
 
     #[test]

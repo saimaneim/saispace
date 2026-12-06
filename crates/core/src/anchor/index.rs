@@ -348,6 +348,20 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             root.display()
         )));
     }
+    // A replacement checkout can change a file that still has symbols and
+    // delete another. Check its history before publishing the changed file:
+    // the retirement refusal below would otherwise leave that file tombstoned
+    // under the old commit marker, and a later run could skip it.
+    if !to_retire.is_empty()
+        && let Some(stored) = stored_commit.as_deref()
+        && !history_intact(root, Some(stored), head.as_deref())
+    {
+        return Err(CoreError::Validation(format!(
+            "checkout {} does not contain the indexed commit {stored}; refusing to retire its \
+             symbols",
+            root.display()
+        )));
+    }
     // Parsing and retirement are separate writes: a retirement failure can
     // leave the new symbols published with the old marker. One encompassing
     // transaction would roll both back; the insert and removal paths are
@@ -730,6 +744,87 @@ mod tests {
         .await
         .expect("count");
         assert_eq!(live, 1, "the previous checkout keeps its symbols");
+    }
+
+    #[tokio::test]
+    async fn a_replacement_checkout_keeps_the_changed_files_symbols() {
+        let dir = repo();
+        let git = |args: &[&str]| {
+            let mut command = Command::new("git");
+            command
+                .args(["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"])
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com");
+            for var in crate::git_history::REPO_ENV_VARS {
+                command.env_remove(var);
+            }
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("GIT_CONFIG_") {
+                    command.env_remove(key);
+                }
+            }
+            assert!(command.status().expect("git").success());
+        };
+        std::fs::write(dir.path().join("old.rs"), "pub fn old() -> i32 { 1 }\n").expect("write");
+        git(&["add", "old.rs"]);
+        git(&[
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=.git/no-hooks",
+            "commit",
+            "-qm",
+            "old",
+        ]);
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        index_repo(&db, dir.path(), true).await.expect("index");
+        let original: String = sqlx::query_scalar(
+            "SELECT signature_hash FROM symbols
+             WHERE file_path = 'lib.rs' AND qualified_name = 'a'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("hash");
+
+        // The replacement changes one indexed file and deletes another, so
+        // the deletion guard must refuse before the changed file is stored.
+        std::fs::remove_dir_all(dir.path().join(".git")).expect("remove git");
+        std::fs::remove_file(dir.path().join("old.rs")).expect("remove old");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn changed() -> i32 { 2 }\n")
+            .expect("write");
+        git(&["init", "-q", "--template="]);
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=.git/no-hooks",
+            "commit",
+            "-qm",
+            "replacement",
+        ]);
+
+        let err = index_repo(&db, dir.path(), false)
+            .await
+            .expect_err("refuse to retire");
+        assert!(err.to_string().contains("refusing to retire"), "{err}");
+        let live: Vec<(String, String)> = sqlx::query_as(
+            "SELECT qualified_name, signature_hash FROM symbols
+             WHERE file_path = 'lib.rs' AND removed_at IS NULL",
+        )
+        .fetch_all(db.pool())
+        .await
+        .expect("rows");
+        assert_eq!(
+            live,
+            [("a".to_string(), original)],
+            "the refusal preserves every previous symbol"
+        );
     }
 
     #[tokio::test]
