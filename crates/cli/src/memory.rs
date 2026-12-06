@@ -483,6 +483,35 @@ struct SaveRequest {
     files: Vec<String>,
 }
 
+/// Rejects a supersede that would fail after the replacement's visibility is
+/// already written.
+async fn validate_supersede(
+    db: &Db,
+    old: Uuid,
+    replacement: &Memory,
+    personal: bool,
+) -> CliResult<()> {
+    let previous = db.get_memory(old).await?;
+    if previous.superseded_by.is_some() {
+        return Err(CliError::Usage(format!(
+            "memory {} was already superseded",
+            short_id(old)
+        )));
+    }
+    let scope = if personal {
+        Visibility::Personal
+    } else {
+        replacement.scope
+    };
+    if previous.project_id != replacement.project_id || previous.scope != scope {
+        return Err(CliError::Usage(
+            "superseded and replacement must share project and visibility".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)] // one linear save: scope, anchors, activity, supersede.
 async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
     let SaveRequest {
         title,
@@ -529,6 +558,11 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
     // must share it, and a failure must not leave the replacement exportable.
     // Scope is still a second write; carrying it in the insert (or deleting the
     // row when this update fails) would close the remaining window.
+    if let Some(old) = supersedes
+        && old != saved.id
+    {
+        validate_supersede(db, old, &saved, personal).await?;
+    }
     if personal {
         db.set_memory_scope(saved.id, Visibility::Personal).await?;
     }

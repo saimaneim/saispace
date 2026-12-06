@@ -79,7 +79,10 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
         }
         super::AnchorCommand::Refresh(args) => {
             let db = runtime.block_on(Db::open(&db_path))?;
-            let _ = runtime.block_on(index_repo(&db, &root, false))?;
+            // A failed reindex still leaves the stored index worth checking.
+            if let Err(err) = runtime.block_on(index_repo(&db, &root, false)) {
+                eprintln!("warning: could not index {}: {err}", root.display());
+            }
             let report = runtime.block_on(db.refresh_symbol_anchors())?;
             print_rows(&report.rows, &[], args.explain);
             out!("checked {} anchor(s)", report.checked);
@@ -191,8 +194,14 @@ fn normalized_gone_file(root: &std::path::Path, file: &str) -> CliResult<String>
         .map_err(|_| CliError::Usage(format!("{file} is outside {}", root.display())))?;
     Ok(relative
         .components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
+        .map(|component| {
+            component.as_os_str().to_str().map(str::to_string).ok_or_else(|| {
+                CliError::Usage(format!(
+                    "{file} has a path component that is not valid UTF-8; rename it to replace this anchor"
+                ))
+            })
+        })
+        .collect::<CliResult<Vec<_>>>()?
         .join("/"))
 }
 
@@ -277,9 +286,19 @@ async fn add(db: &Db, root: &std::path::Path, args: &AddArgs) -> CliResult<()> {
                 .symbol_id_local(memory_id, &repo_root, &old_file, old_symbol)
                 .await?;
             if old_id.is_none() && old_lookup != old_file {
-                old_id = db
+                // The alias resolves somewhere else now, so a binding at its
+                // target is not the one the memory recorded: replacing it
+                // would move the anchor to a file the memory never named.
+                if db
                     .symbol_id_local(memory_id, &repo_root, &old_lookup, old_symbol)
-                    .await?;
+                    .await?
+                    .is_some()
+                {
+                    return Err(CliError::Usage(format!(
+                        "old symbol '{old_symbol}' is not anchored in {old_file}; the path now \
+                         resolves to {old_lookup}, so name the file the memory recorded"
+                    )));
+                }
             }
             if old_id.is_none() {
                 let named = db
