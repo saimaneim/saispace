@@ -10,10 +10,10 @@ use super::tokens::{Token, body_hash, content_hash, signature_hash};
 use crate::error::{CoreError, CoreResult};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator};
+use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator, TreeCursor};
 
 pub const PARSER_VERSION: &str = "tree-sitter-0.27.2/rust-0.24.2/python-0.25.0/\
-typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-44";
+typescript-0.23.2/javascript-0.25.0/go-0.25.0/tokens-45";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lang {
@@ -558,7 +558,11 @@ fn ancestor_name(node: Node<'_>, source: &str, lang: Lang) -> Option<String> {
                 .map(|node| normalized_text(node, source, lang)),
             (
                 Lang::Python | Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
-                "class_definition" | "class_declaration" | "abstract_class_declaration" | "class",
+                "class_definition"
+                | "class_declaration"
+                | "abstract_class_declaration"
+                | "class"
+                | "interface_declaration",
             ) => {
                 // The owning class decides the method name even when it is
                 // anonymous: never borrow an outer class's key.
@@ -1054,6 +1058,9 @@ enum DeepItem<'t> {
     Exit(Node<'t>),
     End(&'static str),
     Marker(Token),
+    /// A resumable walk over one node's children: the cap can stop between
+    /// siblings without staging the whole array.
+    Children(TreeCursor<'t>),
 }
 
 fn deep_debug_items<'t>(
@@ -1263,10 +1270,16 @@ fn collect_deep(
                     stack.push(DeepItem::Exit(current));
                 }
                 let mut cursor = current.walk();
-                let children: Vec<Node<'_>> = current.children(&mut cursor).collect();
-                for child in children.into_iter().rev() {
-                    stack.push(DeepItem::Enter(child));
+                if cursor.goto_first_child() {
+                    stack.push(DeepItem::Children(cursor));
                 }
+            }
+            DeepItem::Children(mut cursor) => {
+                let child = cursor.node();
+                if cursor.goto_next_sibling() {
+                    stack.push(DeepItem::Children(cursor));
+                }
+                stack.push(DeepItem::Enter(child));
             }
         }
     }
@@ -1430,12 +1443,11 @@ fn collect_tokens(
         return;
     }
     // `func (t T) f()` and `func (t (T)) f()` declare the same receiver.
+    // Unwrap the whole chain without recursing, so a long chain cannot bypass
+    // the depth cap.
     if lang == Lang::Go && node.kind() == "parenthesized_type" {
-        let mut cursor = node.walk();
-        if let Some(inner) = node
-            .named_children(&mut cursor)
-            .find(|child| !child.kind().contains("comment"))
-        {
+        let inner = unwrap_parenthesized(node);
+        if inner != node {
             collect_tokens(inner, source, end_byte, depth, out, lang);
             return;
         }
@@ -1632,7 +1644,10 @@ impl TypeScriptDeclarations {
     fn observe(&mut self, node: Node<'_>, source: &str) {
         if !matches!(
             node.kind(),
-            "function_signature" | "function_declaration" | "generator_function_declaration"
+            "function_signature"
+                | "function_declaration"
+                | "generator_function_declaration"
+                | "method_signature"
         ) {
             return;
         }
@@ -1644,7 +1659,7 @@ impl TypeScriptDeclarations {
     }
 
     fn absorbed(&self, node: Node<'_>, source: &str) -> bool {
-        if node.kind() != "function_signature" {
+        if !matches!(node.kind(), "function_signature" | "method_signature") {
             return false;
         }
         let Some(key) = Self::key(node, source) else {
@@ -1708,7 +1723,13 @@ fn collect_typescript_overloads(
     out: &mut Vec<Token>,
     lang: Lang,
 ) {
-    let anchor = declaration_wrapper(node);
+    // A method signature's overloads are its siblings in the class or
+    // interface body; a function's are previous siblings of its declaration.
+    let (anchor, sibling_kind) = if node.kind() == "method_signature" {
+        (node, "method_signature")
+    } else {
+        (declaration_wrapper(node), "function_signature")
+    };
     let mut previous = anchor.prev_sibling();
     while let Some(sibling) = previous {
         if sibling.kind().contains("comment") {
@@ -1716,10 +1737,8 @@ fn collect_typescript_overloads(
             continue;
         }
         let declaration = declaration_node(sibling);
-        let same_name = declaration.kind() == "function_signature"
-            && declaration
-                .child_by_field_name("name")
-                .is_some_and(|name_node| text(name_node, source) == name);
+        let same_name = declaration.kind() == sibling_kind
+            && name_of(declaration, source, lang).is_some_and(|sibling| sibling == name);
         if same_name {
             collect_tokens(sibling, source, sibling.end_byte(), 0, out, lang);
         }
@@ -1909,6 +1928,26 @@ fn signature_start_line(signature_root: Node<'_>, attributes: &[Node<'_>]) -> Op
     i64::try_from(row + 1).ok()
 }
 
+/// The outermost wrapper (`export`, `declare`, decorators) whose syntax
+/// belongs to the declaration's signature.
+fn signature_root(node: Node<'_>, lang: Lang) -> Node<'_> {
+    let mut root = node;
+    while let Some(parent) = root.parent() {
+        if !matches!(
+            (lang, parent.kind()),
+            (Lang::Python, "decorated_definition")
+                | (
+                    Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
+                    "export_statement" | "ambient_declaration"
+                )
+        ) {
+            break;
+        }
+        root = parent;
+    }
+    root
+}
+
 fn build_symbol(
     node: Node<'_>,
     source: &str,
@@ -1931,20 +1970,7 @@ fn build_symbol(
         body.map_or(node.end_byte(), |b| b.start_byte())
     };
     // Declarations keep syntax on wrappers: `export`, `declare`, decorators.
-    let mut signature_root = node;
-    while let Some(parent) = signature_root.parent() {
-        if !matches!(
-            (lang, parent.kind()),
-            (Lang::Python, "decorated_definition")
-                | (
-                    Lang::TypeScript | Lang::Tsx | Lang::JavaScript,
-                    "export_statement" | "ambient_declaration"
-                )
-        ) {
-            break;
-        }
-        signature_root = parent;
-    }
+    let signature_root = signature_root(node, lang);
     let mut signature_tokens = Vec::new();
     collect_arrow_binding_header(node, source, lang, &mut signature_tokens);
     let attributes = attributes_before(node);
@@ -2104,7 +2130,6 @@ impl ParserCache {
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
         let mut incomplete = tree.root_node().has_error();
-        let mut budget = HashBudget::new(hash_budget(source.len()));
         let mut seen = BTreeSet::new();
         let mut nodes = Vec::new();
         while let Some(m) = matches.next() {
@@ -2116,6 +2141,15 @@ impl ParserCache {
             }
         }
         nodes.sort_by_key(Node::start_byte);
+        // Nested symbols walk the same bytes again. Bound the total by the
+        // bytes that can be charged, not the raw source: comments are trivia,
+        // and counting them let their removal shrink the limit below the work.
+        let mut budget = HashBudget::new(hash_budget(charged_bytes(
+            &nodes,
+            tree.root_node(),
+            source,
+            lang,
+        )));
         let mut declarations = TypeScriptDeclarations::default();
         if matches!(lang, Lang::TypeScript | Lang::Tsx) {
             for &node in &nodes {
@@ -2212,10 +2246,146 @@ impl HashBudget {
 
 /// Bounds repeated token walks in one file. Normal files stay far below it;
 /// deep nesting that would walk the same subtree many times is skipped whole.
-fn hash_budget(source_len: usize) -> usize {
-    source_len
+fn hash_budget(charged_bytes: usize) -> usize {
+    charged_bytes
         .saturating_mul(32)
         .clamp(64 * 1024, 64 * 1024 * 1024)
+}
+
+/// Bytes a parse can charge: the union of the captured spans and the
+/// attributes, decorators and container headers collected with each symbol,
+/// without comments. Nested captures name the same bytes once.
+fn charged_bytes(nodes: &[Node<'_>], root: Node<'_>, source: &str, lang: Lang) -> usize {
+    let mut ranges = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        ranges.extend(signature_input_spans(*node, lang));
+        if node.start_byte() < node.end_byte() {
+            ranges.push((node.start_byte(), node.end_byte()));
+        }
+    }
+    let spans = merged_ranges(ranges);
+    let comments = comment_spans(root, source, lang);
+    uncovered_len(&spans, &comments)
+}
+
+/// Spans `build_symbol` charges besides the captured node: attributes and
+/// decorators before it, its wrapper prefix, and the container headers it
+/// borrows for methods.
+fn signature_input_spans(node: Node<'_>, lang: Lang) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    for attribute in attributes_before(node) {
+        spans.push((attribute.start_byte(), attribute.end_byte()));
+    }
+    let wrapper = signature_root(node, lang);
+    if wrapper.start_byte() < node.start_byte() {
+        spans.push((wrapper.start_byte(), node.start_byte()));
+    }
+    if lang == Lang::Rust {
+        let mut ancestor = node.parent();
+        while let Some(parent) = ancestor {
+            if matches!(
+                parent.kind(),
+                "impl_item" | "trait_item" | "foreign_mod_item" | "mod_item"
+            ) {
+                let body = parent.child_by_field_name("body").or_else(|| {
+                    let mut cursor = parent.walk();
+                    parent
+                        .children(&mut cursor)
+                        .find(|child| child.kind() == "declaration_list")
+                });
+                let end = body.map_or(parent.end_byte(), |body| body.start_byte());
+                spans.push((parent.start_byte(), end));
+                for attribute in attributes_before(parent) {
+                    spans.push((attribute.start_byte(), attribute.end_byte()));
+                }
+            }
+            ancestor = parent.parent();
+        }
+    }
+    if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript) {
+        let mut ancestor = node.parent();
+        while let Some(parent) = ancestor {
+            if matches!(
+                parent.kind(),
+                "class_declaration"
+                    | "abstract_class_declaration"
+                    | "class"
+                    | "interface_declaration"
+            ) && let Some(parameters) = parent.child_by_field_name("type_parameters")
+            {
+                spans.push((parameters.start_byte(), parameters.end_byte()));
+            }
+            ancestor = parent.parent();
+        }
+    }
+    spans
+}
+
+/// Merged, sorted half-open byte ranges.
+fn merged_ranges(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    ranges.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
+/// Comment ranges in source order. Rust macro doc comments are charged, so
+/// they stay with the code.
+fn comment_spans(root: Node<'_>, source: &str, lang: Lang) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        if node.kind().contains("comment") && !macro_doc_comment(node, source, lang) {
+            let range = node.byte_range();
+            if range.start < range.end {
+                ranges.push((range.start, range.end));
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return merged_ranges(ranges);
+            }
+        }
+    }
+}
+
+/// Bytes of `spans` no comment covers.
+fn uncovered_len(spans: &[(usize, usize)], comments: &[(usize, usize)]) -> usize {
+    let mut total = 0;
+    let mut comment = 0;
+    for &(start, end) in spans {
+        while comment < comments.len() && comments[comment].1 <= start {
+            comment += 1;
+        }
+        let mut cursor = start;
+        let mut probe = comment;
+        while probe < comments.len() && comments[probe].0 < end {
+            let overlap_start = comments[probe].0.max(cursor);
+            let overlap_end = comments[probe].1.min(end);
+            if overlap_start < overlap_end {
+                total += overlap_start - cursor;
+                cursor = overlap_end;
+            }
+            probe += 1;
+        }
+        total += end - cursor;
+    }
+    total
 }
 
 /// Parses one file and returns its symbols in source order.
@@ -2417,6 +2587,30 @@ mod tools {
     }
 
     #[test]
+    fn a_long_go_parenthesized_type_chain_stays_iterative() {
+        let source = format!(
+            "package p\ntype T {}struct{{ X int }}{}\n",
+            "(".repeat(300),
+            ")".repeat(300)
+        );
+        let symbols = parse_file("a.go", &source, Lang::Go).unwrap();
+        let struct_symbol = symbols
+            .iter()
+            .find(|symbol| symbol.qualified_name == "T")
+            .expect("struct");
+        assert_eq!(struct_symbol.kind, "struct");
+        assert_eq!(
+            struct_symbol.signature_hash,
+            parse_file("a.go", "package p\ntype T struct{ X int }\n", Lang::Go)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.qualified_name == "T")
+                .expect("struct")
+                .signature_hash
+        );
+    }
+
+    #[test]
     fn a_non_breaking_space_does_not_start_a_cookie() {
         let mut source = "# coding:\u{a0}latin-1\nx = '".as_bytes().to_vec();
         source.push(0xe9);
@@ -2573,6 +2767,29 @@ mod tools {
                 .clone()
         };
         assert_ne!(body("probe!(+ +)"), body("probe!(++)"));
+    }
+
+    #[test]
+    fn deep_wide_nodes_keep_their_order_and_drop_comments() {
+        let body = |array: &str| {
+            let mut inner = array.to_string();
+            for _ in 0..300 {
+                inner = format!("[{inner}]");
+            }
+            let source = format!("function f() {{ const pad = {inner}; }}");
+            parse_file("a.js", &source, Lang::JavaScript)
+                .unwrap()
+                .into_iter()
+                .find(|symbol| symbol.qualified_name == "f")
+                .expect("function")
+                .body_hash
+        };
+        assert_eq!(
+            body("1, 2, 3"),
+            body("1, /* note */ 2, 3"),
+            "past the depth cap, comments are still trivia"
+        );
+        assert_ne!(body("1, 2, 3"), body("1, 2, 4"));
     }
 
     #[test]
@@ -2834,6 +3051,15 @@ mod tools {
     }
 
     #[test]
+    fn an_attribute_is_inside_the_hash_budget() {
+        let source = format!("#[doc = \"{}\"]\npub fn f() {{}}\n", "x".repeat(70_000));
+        let (symbols, incomplete) = parse_file_checked("a.rs", &source, Lang::Rust).unwrap();
+        assert!(!incomplete, "an attribute the symbol charges is budgeted");
+        assert_eq!(symbols.len(), 1);
+        assert_eq!(symbols[0].qualified_name, "f");
+    }
+
+    #[test]
     fn a_file_past_its_hash_budget_is_incomplete() {
         let mut source = String::new();
         for _ in 0..300 {
@@ -2887,6 +3113,24 @@ mod tools {
                 .clone()
         };
         assert_eq!(body(&thin), body(&fat));
+    }
+
+    #[test]
+    fn removing_a_comment_does_not_change_the_hash_budget() {
+        let incomplete = |comment: &str| {
+            let inner = (0..100).fold(
+                format!("const pad = \"{}\";{comment}", "p".repeat(4 * 1024)),
+                |inner, level| format!("function g{level}() {{ {inner} }}"),
+            );
+            parse_file_checked("a.js", &inner, Lang::JavaScript)
+                .unwrap()
+                .1
+        };
+        assert_eq!(
+            incomplete(""),
+            incomplete(&format!("/* {} */", "x".repeat(64 * 1024))),
+            "the budget counts charged bytes, not comments"
+        );
     }
 
     #[test]
@@ -3182,6 +3426,60 @@ mod tools {
                 .iter()
                 .any(|symbol| symbol.qualified_name == "API::run"),
             "{symbols:?}"
+        );
+    }
+
+    #[test]
+    fn interface_methods_keep_their_own_scope() {
+        let symbols = parse_file(
+            "a.ts",
+            "interface A { run(x: string): void }\ninterface B { run(x: number): void }\n",
+            Lang::TypeScript,
+        )
+        .unwrap();
+        let names: Vec<_> = symbols
+            .iter()
+            .filter(|symbol| symbol.kind == "method")
+            .map(|symbol| symbol.qualified_name.as_str())
+            .collect();
+        assert!(names.contains(&"A::run"), "{names:?}");
+        assert!(names.contains(&"B::run"), "{names:?}");
+    }
+
+    #[test]
+    fn ambient_method_overloads_share_one_signature() {
+        let signature = |first: &str| {
+            let source =
+                format!("declare class API {{ run(x: {first}): void; run(x: number): void; }}\n");
+            let mut runs = parse_file("api.d.ts", &source, Lang::TypeScript)
+                .unwrap()
+                .into_iter()
+                .filter(|symbol| symbol.qualified_name == "API::run");
+            let run = runs.next().expect("run");
+            assert!(runs.next().is_none(), "one row per ambient overload");
+            run.signature_hash
+        };
+        assert_ne!(signature("string"), signature("boolean"));
+    }
+
+    #[test]
+    fn quoted_ambient_method_overloads_keep_their_signatures() {
+        let signature = |first: &str| {
+            let source = format!(
+                "declare class API {{ \"run\"(x: {first}): void; \"run\"(x: number): void; }}\n"
+            );
+            let mut runs = parse_file("api.d.ts", &source, Lang::TypeScript)
+                .unwrap()
+                .into_iter()
+                .filter(|symbol| symbol.qualified_name == "API::run");
+            let run = runs.next().expect("run");
+            assert!(runs.next().is_none(), "one row per quoted overload");
+            run.signature_hash
+        };
+        assert_ne!(
+            signature("string"),
+            signature("boolean"),
+            "an earlier quoted overload stays in the signature"
         );
     }
 

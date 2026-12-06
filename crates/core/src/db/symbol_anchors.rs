@@ -463,7 +463,7 @@ fn backfill_match(
     symbols: &[(i64, String, String, String)],
     file_path: &str,
 ) -> Option<(i64, String)> {
-    let crate_root = matches!(file_path, "src/lib.rs" | "src/main.rs");
+    let crate_module = rust_module_path(file_path);
     // A `crate::` or `self::` path can only be resolved inside Rust; a memory
     // naming one cannot select a Python or JS symbol, so keep its file anchor.
     if text.contains("super::") {
@@ -490,7 +490,8 @@ fn backfill_match(
                     rest.replace_range(range, &blank);
                 }
                 if lang.as_str() == "rust" {
-                    for range in crate_mentions(text, &spelling, crate_root)
+                    let crate_ranges = crate_mentions(text, &spelling, crate_module.as_deref())?;
+                    for range in crate_ranges
                         .into_iter()
                         .chain(self_mentions(text, &spelling))
                     {
@@ -515,6 +516,15 @@ fn backfill_match(
             }
         }
     }
+    // A turbofish call with other arguments still names one generic
+    // implementation, but the stored name cannot tell which. Keeping the file
+    // anchor is safer than selecting a sibling mention it never named.
+    if symbols
+        .iter()
+        .any(|(_, qualified, _, _)| unresolved_turbofish(&rest, qualified))
+    {
+        return None;
+    }
     let matches: Vec<&(i64, String, String, String)> = symbols
         .iter()
         .filter(|(_, qualified, _, lang)| {
@@ -529,7 +539,8 @@ fn backfill_match(
                 spellings.into_iter().any(|spelling| {
                     !qualified_mentions(text, &spelling).is_empty()
                         || (is_rust
-                            && (!crate_mentions(text, &spelling, crate_root).is_empty()
+                            && (crate_mentions(text, &spelling, crate_module.as_deref())
+                                .is_some_and(|ranges| !ranges.is_empty())
                                 || !self_mentions(text, &spelling).is_empty()))
                 }) || (name.contains("::")
                     && dotted_paths(lang)
@@ -561,32 +572,90 @@ fn backfill_match(
 /// `<X as Trait>` stays because it names the impl.
 fn backfill_aliases(qualified: &str) -> Vec<String> {
     let mut names = vec![qualified.to_string()];
-    let Some((prefix, suffix)) = qualified.rsplit_once("::") else {
-        return names;
-    };
-    if prefix.starts_with('<') || !prefix.contains('<') {
-        return names;
-    }
-    let mut plain = String::new();
-    let mut depth = 0usize;
-    for character in prefix.chars() {
-        match character {
-            '<' => depth += 1,
-            '>' if depth > 0 => depth -= 1,
-            _ if depth == 0 => plain.push(character),
-            _ => {}
+    if let Some((prefix, suffix)) = qualified.rsplit_once("::")
+        && !prefix.starts_with('<')
+        && prefix.contains('<')
+    {
+        let mut plain = String::new();
+        let mut depth = 0usize;
+        for character in prefix.chars() {
+            match character {
+                '<' => depth += 1,
+                '>' if depth > 0 => depth -= 1,
+                _ if depth == 0 => plain.push(character),
+                _ => {}
+            }
+        }
+        if depth == 0 && !plain.is_empty() {
+            names.push(format!("{plain}::{suffix}"));
+        }
+        if let Some(open) = prefix.find('<') {
+            // `Foo<u8>::run` is called as `Foo::<u8>::run` in Rust (turbofish).
+            let mut turbofish = prefix.to_string();
+            turbofish.insert_str(open, "::");
+            names.push(format!("{turbofish}::{suffix}"));
         }
     }
-    if depth == 0 && !plain.is_empty() {
-        names.push(format!("{plain}::{suffix}"));
-    }
-    if let Some(open) = prefix.find('<') {
-        // `Foo<u8>::run` is called as `Foo::<u8>::run` in Rust (turbofish).
-        let mut turbofish = prefix.to_string();
-        turbofish.insert_str(open, "::");
-        names.push(format!("{turbofish}::{suffix}"));
-    }
+    // `A::` names no method: `.` would make it match prose `A.`.
+    names.retain(|name| !name.ends_with("::"));
     names
+}
+
+/// Whether `text` calls a qualified name with turbofish arguments the stored
+/// name cannot resolve: `Foo<T>::run` may be called as `Foo::<u8>::run`, and
+/// selecting another mention would drop the file anchor for the wrong scope.
+fn unresolved_turbofish(text: &str, qualified: &str) -> bool {
+    let Some((prefix, suffix)) = qualified.rsplit_once("::") else {
+        return false;
+    };
+    let Some(open) = prefix.find('<') else {
+        return false;
+    };
+    if prefix.starts_with('<') || suffix.is_empty() {
+        return false;
+    }
+    let base = &prefix[..open];
+    let needle = format!("{base}::<");
+    text.match_indices(&needle).any(|(start, _)| {
+        if text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(identifier_continue)
+        {
+            return false;
+        }
+        let Some(end) = matching_angle(text, start + needle.len()) else {
+            return false;
+        };
+        let rest = text[end..].trim_start();
+        let Some(rest) = rest.strip_prefix("::") else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        rest.strip_prefix(suffix)
+            .is_some_and(|after| !after.chars().next().is_some_and(identifier_continue))
+    })
+}
+
+/// The byte just past the `>` that closes a generic argument list.
+fn matching_angle(text: &str, start: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut previous = '\0';
+    for (index, character) in text[start..].char_indices() {
+        match character {
+            '<' => depth += 1,
+            '>' if previous == '-' => {}
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start + index + 1);
+                }
+            }
+            _ => {}
+        }
+        previous = character;
+    }
+    None
 }
 
 /// Whether the span sits inside a longer identifier or a `Type::name` path.
@@ -613,6 +682,7 @@ fn exact_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
             // `tools::run::<u8>()` still names `tools::run`.
             let turbofish = right.trim_start().starts_with("::<") && path_ends(right);
             !inside_identifier_at(text, range.start, range.end, turbofish)
+                && !inside_property_key(text, range.start)
         })
         .collect()
 }
@@ -630,7 +700,7 @@ fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
             continue;
         };
         let turbofish = text[end..].trim_start().starts_with("::<") && path_ends(&text[end..]);
-        if !inside_identifier_at(text, start, end, turbofish) {
+        if !inside_identifier_at(text, start, end, turbofish) && !inside_property_key(text, start) {
             ranges.push(start..end);
         }
     }
@@ -651,17 +721,166 @@ fn match_path(text: &str, start: usize, first_len: usize, parts: &[&str]) -> Opt
     Some(pos)
 }
 
-/// `crate::name` paths. A bare name can only resolve to the crate root; a
-/// qualified name already carries its module path.
+/// `crate::name` paths. `src/db/run.rs` only matches
+/// `crate::db::run::name`: a `crate::` reference is relative to the crate root,
+/// so resolving it through this file's module path keeps it from selecting a
+/// same-named item in another module.
 ///
-/// Only `src/lib.rs` and `src/main.rs` count as roots. A workspace member under
-/// `crates/*/src/lib.rs` and the module tree inside a crate are not resolved, so
-/// a `crate::` reference that names a sibling file still matches this one.
-fn crate_mentions(text: &str, name: &str, crate_root: bool) -> Vec<std::ops::Range<usize>> {
-    if !crate_root && !name.contains("::") {
-        return Vec::new();
+/// `None` means a `crate::` path may name this declaration but cannot be
+/// proven to: the file has no module path, or the stored method key drops the
+/// `mod` around it. Callers then keep the file anchor instead of selecting
+/// another mention.
+fn crate_mentions(
+    text: &str,
+    name: &str,
+    module_path: Option<&str>,
+) -> Option<Vec<std::ops::Range<usize>>> {
+    let module: Vec<&str> = module_path.map_or_else(Vec::new, |path| {
+        path.split("::").filter(|part| !part.is_empty()).collect()
+    });
+    let name_parts: Vec<&str> = name.split("::").collect();
+    let may_name = crate_path_tails(text)
+        .iter()
+        .any(|tail| tail.starts_with(&module) && tail.ends_with(&name_parts));
+    if may_name && (module_path.is_none() || name.contains("::")) {
+        return None;
     }
-    path_mentions(text, "crate::", name)
+    let Some(module_path) = module_path else {
+        return Some(Vec::new());
+    };
+    let full_path = if module_path.is_empty() {
+        name.to_string()
+    } else {
+        format!("{module_path}::{name}")
+    };
+    Some(path_mentions(text, "crate::", &full_path))
+}
+
+/// The `::`-separated components after each `crate::` token, skipping bracket
+/// property keys, where the text names another object's property.
+fn crate_path_tails(text: &str) -> Vec<Vec<&str>> {
+    let mut tails = Vec::new();
+    for (start, _) in text.match_indices("crate::") {
+        if text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(identifier_continue)
+            || inside_property_key(text, start)
+        {
+            continue;
+        }
+        let mut components = Vec::new();
+        let mut rest = text[start + "crate::".len()..].trim_start();
+        loop {
+            // A raw identifier's `#` stays inside its component.
+            let len = rest
+                .find(|character: char| !(identifier_continue(character) || character == '#'))
+                .unwrap_or(rest.len());
+            if len == 0 {
+                break;
+            }
+            components.push(&rest[..len]);
+            rest = rest[len..].trim_start();
+            let Some(after) = rest.strip_prefix("::") else {
+                break;
+            };
+            rest = after.trim_start();
+        }
+        tails.push(components);
+    }
+    tails
+}
+
+/// The crate root files that could declare a `#[path]` module for
+/// `file_path`. Binaries name their root after the target, so a module next
+/// to `src/bin/<name>/main.rs` belongs to that crate.
+fn crate_root_files(file_path: &str) -> Vec<String> {
+    let parts: Vec<&str> = file_path.split('/').collect();
+    let Some(src) = parts.iter().position(|part| *part == "src") else {
+        return Vec::new();
+    };
+    // A workspace member keeps its crate prefix: `crates/api/src/lib.rs`.
+    let prefix = parts[..=src].join("/");
+    let relative = &parts[src + 1..];
+    if relative.first() == Some(&"bin") {
+        return match relative {
+            [_, file] => vec![format!("{prefix}/bin/{file}")],
+            [_, name, ..] => vec![format!("{prefix}/bin/{name}/main.rs")],
+            _ => Vec::new(),
+        };
+    }
+    vec![format!("{prefix}/lib.rs"), format!("{prefix}/main.rs")]
+}
+
+/// Whether the text declares a `#[path = "..."]` module.
+fn has_path_attribute(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(index) = rest.find('#') {
+        rest = &rest[index + 1..];
+        let Some(after_bracket) = rest.trim_start().strip_prefix('[') else {
+            continue;
+        };
+        if after_bracket.trim_start().starts_with("path") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the owning crate declares a `#[path]` module. The filename then
+/// does not prove the module binding, so symbol matching keeps the file anchor.
+fn crate_declares_path_modules(repo_root: &str, file_path: &str) -> bool {
+    crate_root_files(file_path).iter().any(|root_file| {
+        let AnchorFile::Bytes(bytes) = read_anchor_file(repo_root, root_file) else {
+            return false;
+        };
+        has_path_attribute(&String::from_utf8_lossy(&bytes))
+    })
+}
+
+/// The module path of a Rust file inside its crate: `src/db/run.rs` is
+/// `db::run`, `src/lib.rs` and `src/main.rs` are the root, and a `mod.rs`
+/// names its directory. `main` and `lib` name the root only at the crate
+/// root, so `src/db/main.rs` is `db::main`.
+///
+/// `src/bin/<name>.rs` and `src/bin/<name>/main.rs` root their own binary
+/// crate, so their modules resolve from there. A crate boundary with two `src`
+/// components is ambiguous, and no module path keeps the file attachment.
+fn rust_module_path(file_path: &str) -> Option<String> {
+    let parts: Vec<&str> = file_path.split('/').collect();
+    let src = parts.iter().rposition(|part| *part == "src")?;
+    if parts[..src].contains(&"src") {
+        return None;
+    }
+    let relative = parts.get(src + 1..)?;
+    if relative.first() == Some(&"bin") {
+        let below = relative.get(2..)?;
+        if below.is_empty() || below == ["main.rs"] {
+            return Some(String::new());
+        }
+        // `lib.rs` next to a binary's `main.rs` is a module of that crate, not
+        // its root.
+        let (last, directories) = below.split_last()?;
+        let file = last.strip_suffix(".rs")?;
+        let mut modules = directories.to_vec();
+        if file != "mod" {
+            modules.push(file);
+        }
+        return Some(modules.join("::"));
+    }
+    modules_path(relative)
+}
+
+/// The modules a `.rs` file names below its crate root, with `mod.rs` naming
+/// its directory and a root `lib.rs` or `main.rs` naming none.
+fn modules_path(relative: &[&str]) -> Option<String> {
+    let (last, directories) = relative.split_last()?;
+    let file = last.strip_suffix(".rs")?;
+    let mut modules = directories.to_vec();
+    if !(modules.is_empty() && matches!(file, "lib" | "main")) && file != "mod" {
+        modules.push(file);
+    }
+    Some(modules.join("::"))
 }
 
 /// `self::name` paths. Inside one file `self` is that file's module, so the
@@ -681,7 +900,7 @@ fn path_mentions(text: &str, prefix: &str, name: &str) -> Vec<std::ops::Range<us
             let right = &text[range.end..];
             let right_ok =
                 !right.chars().next().is_some_and(identifier_continue) && path_ends(right);
-            left_ok && right_ok
+            left_ok && right_ok && !inside_property_key(text, range.start)
         })
         .collect()
 }
@@ -696,9 +915,12 @@ fn path_ends(right: &str) -> bool {
         return !trimmed.starts_with("::");
     };
     let mut depth = 1usize;
+    let mut previous = '\0';
     for (index, character) in rest.char_indices() {
         match character {
             '<' => depth += 1,
+            // The `>` of a function type's `->` does not close the turbofish.
+            '>' if previous == '-' => {}
             '>' => {
                 depth -= 1;
                 if depth == 0 {
@@ -709,6 +931,7 @@ fn path_ends(right: &str) -> bool {
             }
             _ => {}
         }
+        previous = character;
     }
     false
 }
@@ -1559,6 +1782,7 @@ impl Db {
     ///
     /// Returns an error if the old anchor is missing or the new symbol is
     /// removed.
+    #[allow(clippy::too_many_lines)] // the kind-aware shortcut keeps one lock.
     pub async fn replace_symbol_anchor(
         &self,
         memory_id: Uuid,
@@ -1597,17 +1821,40 @@ impl Db {
                 ));
             }
         };
-        let exists: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2",
+        let exists: Option<String> = sqlx::query_scalar(
+            "SELECT anchor_kind FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2",
         )
         .bind(memory_id)
         .bind(new_symbol_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if exists.is_some() {
-            return Err(CoreError::Validation(
-                "the memory already anchors the destination symbol".to_string(),
-            ));
+        // Replacing with the binding the destination already has only needs to
+        // drop the old one: keeping the destination preserves its baseline.
+        if let Some(existing_kind) = exists {
+            if existing_kind != kind.as_str() {
+                return Err(CoreError::Validation(
+                    "the memory already anchors the destination symbol with another kind"
+                        .to_string(),
+                ));
+            }
+            // Replacing a symbol with itself keeps its baseline: deleting the
+            // old anchor would drop the destination too.
+            if old_symbol_id == new_symbol_id {
+                return Ok(());
+            }
+            let deleted =
+                sqlx::query("DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2")
+                    .bind(memory_id)
+                    .bind(old_symbol_id)
+                    .execute(&mut *tx)
+                    .await?;
+            if deleted.rows_affected() == 0 {
+                return Err(CoreError::Validation(format!(
+                    "memory {memory_id} has no anchor on the old symbol"
+                )));
+            }
+            tx.commit().await?;
+            return Ok(());
         }
         let deleted =
             sqlx::query("DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2")
@@ -2128,7 +2375,17 @@ impl Db {
             .bind(&file_path)
             .fetch_all(&mut *tx)
             .await?;
-            let Some((symbol_id, body_hash)) = backfill_match(&text, &symbols, &file_path) else {
+            let Some((symbol_id, body_hash)) =
+                (if symbols.iter().any(|(_, _, _, lang)| lang == "rust")
+                    && crate_declares_path_modules(&repo_root, &file_path)
+                {
+                    // A `#[path]` module makes the filename a poor module path:
+                    // keep the file anchor instead of guessing a binding.
+                    None
+                } else {
+                    backfill_match(&text, &symbols, &file_path)
+                })
+            else {
                 continue;
             };
             if symbol_has_no_body(&body_hash) {
@@ -2385,6 +2642,205 @@ mod tests {
     }
 
     #[test]
+    fn crate_paths_resolve_through_the_file_module() {
+        let symbols = vec![(
+            1,
+            "run".to_string(),
+            "body1".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call crate::db::run()", &symbols, "src/db.rs"),
+            Some((1, "body1".to_string()))
+        );
+        assert_eq!(
+            backfill_match("Call crate::db::run()", &symbols, "src/db/mod.rs"),
+            Some((1, "body1".to_string())),
+            "a mod.rs names its directory"
+        );
+        assert_eq!(
+            backfill_match("Call crate::other::run()", &symbols, "src/db.rs"),
+            None,
+            "another module's run is not this file's"
+        );
+        assert_eq!(
+            backfill_match("Call crate::run()", &symbols, "src/db.rs"),
+            None,
+            "the crate root is not src/db.rs"
+        );
+        assert_eq!(
+            backfill_match("Call crate::db::run()", &symbols, "tests/a.rs"),
+            None,
+            "a file outside src has no resolvable module path"
+        );
+        let api = vec![(
+            2,
+            "Client::run".to_string(),
+            "body2".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call crate::api::Client::run()", &api, "src/api.rs"),
+            None,
+            "a method key drops its enclosing mod, so the crate path proves nothing"
+        );
+    }
+
+    #[test]
+    fn bin_roots_do_not_promote_an_unproven_crate_method() {
+        let symbols = vec![
+            (
+                1,
+                "Client::run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "reset".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match(
+                "Call crate::Client::run() before reset()",
+                &symbols,
+                "src/bin/tool.rs"
+            ),
+            None,
+            "the method key proves nothing, so reset must not drop the file anchor"
+        );
+        let only = vec![(
+            3,
+            "reset".to_string(),
+            "body3".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call crate::reset()", &only, "src/bin/tool.rs"),
+            Some((3, "body3".to_string())),
+            "a bin root resolves crate paths from its own top level"
+        );
+    }
+
+    #[test]
+    fn nested_module_methods_do_not_match_a_crate_path() {
+        let symbols = vec![
+            (
+                1,
+                "Client::run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "reset".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match(
+                "Call crate::api::Client::run() before reset()",
+                &symbols,
+                "src/api.rs"
+            ),
+            None,
+            "`Client::run` in `mod internal` also stores `Client::run`"
+        );
+        assert_eq!(
+            backfill_match("Call Client::run()", &symbols, "src/api.rs"),
+            Some((1, "body1".to_string())),
+            "a plain qualified mention still names the method"
+        );
+    }
+
+    #[test]
+    fn bracketed_property_keys_do_not_match_crate_paths() {
+        let symbols = vec![(
+            1,
+            "run".to_string(),
+            "body1".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call client[\"crate::api::run\"]()", &symbols, "src/api.rs"),
+            None,
+            "a bracket key names another object's property"
+        );
+        assert_eq!(
+            backfill_match("Call crate::api::run()", &symbols, "src/api.rs"),
+            Some((1, "body1".to_string()))
+        );
+    }
+
+    #[test]
+    fn ambiguous_crate_boundaries_have_no_module_path() {
+        assert_eq!(rust_module_path("src/src/api.rs"), None);
+        assert_eq!(rust_module_path("src/api.rs"), Some("api".to_string()));
+    }
+
+    #[test]
+    fn main_and_lib_name_the_root_only_at_the_crate_root() {
+        assert_eq!(
+            rust_module_path("src/db/main.rs"),
+            Some("db::main".to_string())
+        );
+        assert_eq!(rust_module_path("src/lib.rs"), Some(String::new()));
+        assert_eq!(rust_module_path("src/main.rs"), Some(String::new()));
+        assert_eq!(rust_module_path("src/db/mod.rs"), Some("db".to_string()));
+    }
+
+    #[test]
+    fn binary_sibling_lib_is_a_module() {
+        assert_eq!(
+            rust_module_path("src/bin/tool/main.rs"),
+            Some(String::new())
+        );
+        assert_eq!(
+            rust_module_path("src/bin/tool/lib.rs"),
+            Some("lib".to_string())
+        );
+        assert_eq!(
+            rust_module_path("src/bin/tool/db.rs"),
+            Some("db".to_string())
+        );
+        assert_eq!(rust_module_path("src/bin/tool.rs"), Some(String::new()));
+    }
+
+    #[test]
+    fn path_attributes_are_detected() {
+        assert!(has_path_attribute("#[path = \"api.rs\"]\nmod internal;"));
+        assert!(has_path_attribute("#[ path=\"api.rs\"] mod internal;"));
+        assert!(!has_path_attribute("#[derive(Debug)]\nmod normal;"));
+        assert!(!has_path_attribute("mod normal;"));
+    }
+
+    #[test]
+    fn crate_roots_include_binary_targets() {
+        assert_eq!(
+            crate_root_files("src/db/run.rs"),
+            ["src/lib.rs".to_string(), "src/main.rs".to_string()]
+        );
+        assert_eq!(
+            crate_root_files("src/bin/tool/lib.rs"),
+            ["src/bin/tool/main.rs".to_string()]
+        );
+        assert_eq!(
+            crate_root_files("crates/api/src/db/run.rs"),
+            [
+                "crates/api/src/lib.rs".to_string(),
+                "crates/api/src/main.rs".to_string()
+            ]
+        );
+        assert_eq!(
+            crate_root_files("crates/api/src/bin/tool/lib.rs"),
+            ["crates/api/src/bin/tool/main.rs".to_string()]
+        );
+    }
+
+    #[test]
     fn qualified_references_allow_spaces_around_separators() {
         let symbols = vec![(
             1,
@@ -2427,6 +2883,134 @@ mod tests {
         assert_eq!(
             backfill_match("Call run()", &symbols, "src/wrapper.js"),
             Some((1, "body1".to_string()))
+        );
+    }
+
+    #[test]
+    fn bracketed_property_keys_do_not_match_qualified_paths() {
+        let symbols = vec![(
+            1,
+            "tools::run".to_string(),
+            "body1".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call client[\"tools::run\"]()", &symbols, "src/a.rs"),
+            None,
+            "a bracket key names another object's property"
+        );
+        assert_eq!(
+            backfill_match("Call client['tools::run']()", &symbols, "src/a.rs"),
+            None
+        );
+        assert_eq!(
+            backfill_match("Call tools::run()", &symbols, "src/a.rs"),
+            Some((1, "body1".to_string()))
+        );
+    }
+
+    #[test]
+    fn bracketed_property_keys_do_not_match_dotted_paths() {
+        let symbols = vec![(
+            1,
+            "Client::run".to_string(),
+            "body1".to_string(),
+            "typescript".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call client[\"Client.run\"]()", &symbols, "src/wrapper.js"),
+            None,
+            "a bracket key names another object's property"
+        );
+        assert_eq!(
+            backfill_match("Call client['Client.run']()", &symbols, "src/wrapper.js"),
+            None
+        );
+        assert_eq!(
+            backfill_match("Call Client.run()", &symbols, "src/wrapper.js"),
+            Some((1, "body1".to_string()))
+        );
+    }
+
+    #[test]
+    fn function_types_in_turbofish_keep_the_mention() {
+        let symbols = vec![
+            (
+                1,
+                "tools::run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "reset".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("Call tools::run::<fn() -> u8>()", &symbols, "src/a.rs"),
+            Some((1, "body1".to_string()))
+        );
+        assert_eq!(
+            backfill_match(
+                "Call tools::run::<fn() -> u8>() before reset()",
+                &symbols,
+                "src/a.rs"
+            ),
+            None,
+            "both mentions count"
+        );
+        assert_eq!(
+            backfill_match("Call tools::run::<fn() -> u8>::LEN", &symbols, "src/a.rs"),
+            None,
+            "a path past the turbofish names another item"
+        );
+    }
+
+    #[test]
+    fn concrete_turbofish_calls_keep_the_file_anchor() {
+        let symbols = vec![
+            (
+                1,
+                "Foo<T>::run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "reset".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match(
+                "Call Foo::<u8>::run() before reset()",
+                &symbols,
+                "src/lib.rs"
+            ),
+            None,
+            "an unresolved generic call must not promote the other mention"
+        );
+        let concrete = vec![
+            (
+                1,
+                "Foo<T>::run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "Foo<u8>::run".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("Call Foo::<u8>::run()", &concrete, "src/lib.rs"),
+            Some((2, "body2".to_string())),
+            "the exact impl still wins"
         );
     }
 
@@ -2530,6 +3114,30 @@ mod tests {
             backfill_match("Ends with!", &empty, "src/a.ts"),
             None,
             "an empty method key is not a mention"
+        );
+        assert_eq!(
+            backfill_match("See A.", &empty, "src/a.ts"),
+            None,
+            "its dotted alias must not match prose"
+        );
+        let named = vec![
+            (
+                2,
+                "A".to_string(),
+                "bodyA".to_string(),
+                "typescript".to_string(),
+            ),
+            (
+                3,
+                "A::".to_string(),
+                "bodyB".to_string(),
+                "typescript".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("See A.", &named, "src/a.ts"),
+            Some((2, "bodyA".to_string())),
+            "the class name still matches"
         );
 
         let raw = vec![
@@ -2734,5 +3342,77 @@ mod tests {
                 .await
                 .expect("state");
         assert_eq!(state, "fresh");
+    }
+
+    async fn verified_anchored_symbol() -> (tempfile::TempDir, Db, Uuid) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = b"pub fn run() -> u8 { 1 }\n";
+        std::fs::write(dir.path().join("a.rs"), source).expect("write");
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        let root = crate::db::memory_anchors::root_key(dir.path());
+        let blob = blake3::hash(source).to_hex().to_string();
+        sqlx::query(
+            "INSERT INTO symbols
+             (id, repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
+              start_line, end_line, content_hash, signature_hash, body_hash,
+              last_seen_commit, removed_at)
+             VALUES (1, ?1, 'a.rs', 'rust', 'function', 'run', 0, 1, 1, 1,
+                     'content', 'signature', 'body', NULL, NULL)",
+        )
+        .bind(&root)
+        .execute(db.pool())
+        .await
+        .expect("symbol");
+        sqlx::query(
+            "INSERT INTO symbol_parse_meta
+             (repo_root, file_path, blob_sha, parser_version, parsed_at)
+             VALUES (?1, 'a.rs', ?2, ?3, 'now')",
+        )
+        .bind(&root)
+        .bind(blob)
+        .bind(crate::anchor::PARSER_VERSION)
+        .execute(db.pool())
+        .await
+        .expect("meta");
+        let memory = db
+            .save_memory(crate::SaveMemoryInput {
+                project_id: None,
+                project_name: None,
+                kind: crate::MemoryKind::Note,
+                title: "run".to_string(),
+                content: "run returns one.".to_string(),
+                topic_key: None,
+            })
+            .await
+            .expect("memory")
+            .id;
+        sqlx::query(
+            "INSERT INTO symbol_anchors
+             (memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, created_at)
+             VALUES (?1, 1, 'body', 'body', 'stale', 'now')",
+        )
+        .bind(memory)
+        .execute(db.pool())
+        .await
+        .expect("anchor");
+        (dir, db, memory)
+    }
+
+    #[tokio::test]
+    async fn replacing_an_anchor_with_itself_keeps_its_baseline() {
+        let (_dir, db, memory_id) = verified_anchored_symbol().await;
+        db.replace_symbol_anchor(memory_id, 1, 1, AnchorKind::Body)
+            .await
+            .expect("replacing a symbol with itself is a no-op");
+        let anchor: (String, String) = sqlx::query_as(
+            "SELECT anchor_hash, staleness_state FROM symbol_anchors
+             WHERE memory_id = ?1 AND symbol_id = 1",
+        )
+        .bind(memory_id)
+        .fetch_one(db.pool())
+        .await
+        .expect("the baseline survives");
+        assert_eq!(anchor, ("body".to_string(), "stale".to_string()));
     }
 }

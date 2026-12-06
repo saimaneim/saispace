@@ -57,10 +57,14 @@ impl Sandbox {
     }
 
     fn git(&self, args: &[&str]) {
+        Self::git_in(&self.repo(), args);
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) {
         let mut command = Command::new("git");
         command
             .args(args)
-            .current_dir(self.repo())
+            .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "test")
@@ -128,6 +132,19 @@ fn assert_ok(out: &Output) {
     );
 }
 
+/// Verdict column of the `anchor refresh` table, without its header.
+fn verdicts(out: &Output) -> Vec<String> {
+    stdout(out)
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            line.split(" | ")
+                .nth(2)
+                .map(|verdict| verdict.trim().to_string())
+        })
+        .collect()
+}
+
 async fn latest_memory(db: &Path) -> String {
     let options = sqlx::sqlite::SqliteConnectOptions::new().filename(db);
     let pool = sqlx::SqlitePool::connect_with(options).await.expect("pool");
@@ -138,6 +155,32 @@ async fn latest_memory(db: &Path) -> String {
             .expect("memory");
     pool.close().await;
     id.to_string()
+}
+
+async fn latest_memory_scope(db: &Path) -> String {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(db);
+    let pool = sqlx::SqlitePool::connect_with(options).await.expect("pool");
+    let scope: String =
+        sqlx::query_scalar("SELECT scope FROM memories ORDER BY created_at DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("scope");
+    pool.close().await;
+    scope
+}
+
+async fn latest_memory_anchors(db: &Path) -> Vec<String> {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(db);
+    let pool = sqlx::SqlitePool::connect_with(options).await.expect("pool");
+    let paths: Vec<String> = sqlx::query_scalar(
+        "SELECT file_path FROM memory_anchors WHERE memory_id = \
+         (SELECT id FROM memories ORDER BY created_at DESC LIMIT 1) ORDER BY file_path",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("anchors");
+    pool.close().await;
+    paths
 }
 
 #[test]
@@ -174,8 +217,9 @@ fn anchor_cli_add_refresh_explain_and_status() {
     sb.commit("comment");
     let refreshed = sb.sai(&["anchor", "refresh"]);
     assert_ok(&refreshed);
-    assert!(
-        stdout(&refreshed).contains("fresh"),
+    assert_eq!(
+        verdicts(&refreshed),
+        vec!["fresh"],
         "{}",
         stdout(&refreshed)
     );
@@ -425,6 +469,62 @@ fn memory_refresh_reindexes_its_repo_and_rejects_another() {
 }
 
 #[test]
+fn memory_refresh_reaches_a_live_checkout_when_another_is_missing() {
+    let sb = Sandbox::new("refresh-partial");
+    fs::write(sb.repo().join("src.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--global",
+        "--title",
+        "foo",
+        "--content",
+        "returns one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src.rs",
+    ]));
+
+    // A second checkout, inside the first only to keep the sandbox together,
+    // anchors another symbol to the same memory.
+    let other = sb.repo().join("other");
+    fs::create_dir_all(&other).expect("other");
+    Sandbox::git_in(&other, &["init", "-q"]);
+    fs::write(other.join("lib.rs"), "fn bar() -> i32 { 2 }\n").expect("write");
+    Sandbox::git_in(&other, &["add", "-A"]);
+    Sandbox::git_in(
+        &other,
+        &["-c", "commit.gpgSign=false", "commit", "-qm", "first"],
+    );
+    assert_ok(&sb.sai_in(&other, &["anchor", "index", "--full"]));
+    assert_ok(&sb.sai_in(
+        &other,
+        &[
+            "anchor", "add", &memory, "--symbol", "bar", "--file", "lib.rs",
+        ],
+    ));
+
+    // The missing checkout keeps its stored root but must not block the other.
+    fs::remove_dir_all(&other).expect("remove other");
+    fs::write(sb.repo().join("src.rs"), "fn foo() -> i32 { 2 }\n").expect("write");
+    sb.commit("body");
+    let refreshed = sb.sai(&["memory", "anchors", "--refresh", &memory]);
+    assert_ok(&refreshed);
+    assert!(
+        stdout(&refreshed).contains("1 symbol anchor"),
+        "{}",
+        stdout(&refreshed)
+    );
+}
+
+#[test]
 fn anchor_add_replace_swaps_a_moved_symbol() {
     let sb = Sandbox::new("replace");
     fs::create_dir_all(sb.repo().join("src")).expect("src");
@@ -658,5 +758,257 @@ fn anchor_list_limits_must_be_positive() {
         String::from_utf8_lossy(&out.stderr).contains("greater than zero"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn anchor_refresh_continues_when_indexing_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let sb = Sandbox::new("refresh-index-fails");
+    fs::write(sb.repo().join("src.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+    fs::create_dir_all(sb.repo().join("locked")).expect("locked");
+    fs::write(sb.repo().join("locked/hidden.rs"), "fn hidden() {}\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "foo",
+        "--content",
+        "returns one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src.rs",
+    ]));
+
+    // An unreadable directory makes the index fail without touching the
+    // anchors already stored, so the refresh must still report their verdict.
+    let locked = sb.repo().join("locked");
+    let original = fs::metadata(&locked).expect("metadata").permissions();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let refreshed = sb.sai(&["anchor", "refresh"]);
+    fs::set_permissions(&locked, original).expect("restore");
+    assert_ok(&refreshed);
+    assert!(
+        String::from_utf8_lossy(&refreshed.stderr).contains("warning"),
+        "{}",
+        String::from_utf8_lossy(&refreshed.stderr)
+    );
+    assert_eq!(
+        verdicts(&refreshed),
+        vec!["fresh"],
+        "{}",
+        stdout(&refreshed)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn anchor_add_rejects_a_non_utf8_replace_file() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let sb = Sandbox::new("replace-non-utf8");
+    fs::write(sb.repo().join("src.rs"), "fn foo() {}\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&["memory", "save", "--title", "foo", "--content", "foo"]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+
+    let nested = sb.repo().join(OsString::from_vec(b"nested-\xff".to_vec()));
+    fs::create_dir_all(&nested).expect("nested");
+    let out = sb.sai_in(
+        &nested,
+        &[
+            "anchor",
+            "add",
+            &memory,
+            "--symbol",
+            "foo",
+            "--file",
+            "../src.rs",
+            "--replace",
+            "foo",
+            "--replace-file",
+            "absent.rs",
+        ],
+    );
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("UTF-8"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn anchor_add_replace_rejects_a_retargeted_symlink() {
+    let sb = Sandbox::new("replace-retargeted-link");
+    fs::create_dir_all(sb.repo().join("src")).expect("src");
+    fs::write(sb.repo().join("src/old.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+    fs::write(sb.repo().join("src/new.rs"), "fn foo() -> i32 { 2 }\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "foo",
+        "--content",
+        "returns one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor",
+        "add",
+        &memory,
+        "--symbol",
+        "foo",
+        "--file",
+        "src/old.rs",
+    ]));
+
+    // The link resolves to the anchored file, but the memory records the
+    // target: a replacement named through the link cannot prove it is the
+    // file that was anchored, so it must not retarget the binding.
+    std::os::unix::fs::symlink("old.rs", sb.repo().join("src/link.rs")).expect("symlink");
+    let out = sb.sai(&[
+        "anchor",
+        "add",
+        &memory,
+        "--symbol",
+        "foo",
+        "--file",
+        "src/new.rs",
+        "--replace",
+        "foo",
+        "--replace-file",
+        "src/link.rs",
+    ]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("not anchored") && stderr.contains("src/link.rs"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_rejected_supersede_keeps_the_committed_saves_anchors() {
+    let sb = Sandbox::new("supersede-anchors");
+    fs::write(sb.repo().join("a.rs"), "fn a() {}\n").expect("write");
+    fs::write(sb.repo().join("b.rs"), "fn b() {}\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--global",
+        "--personal",
+        "--title",
+        "old",
+        "--content",
+        "old",
+    ]));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let old = runtime.block_on(latest_memory(&sb.db()));
+
+    // A topic row anchored to a.rs, then an update anchored to b.rs whose
+    // supersede fails: the committed content keeps matching anchors.
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--personal",
+        "--topic",
+        "notes",
+        "--title",
+        "notes",
+        "--content",
+        "one",
+        "--file",
+        "a.rs",
+    ]));
+    let failed = sb.sai(&[
+        "memory",
+        "save",
+        "--personal",
+        "--topic",
+        "notes",
+        "--title",
+        "notes",
+        "--content",
+        "two",
+        "--file",
+        "b.rs",
+        "--supersedes",
+        &old,
+    ]);
+    assert!(!failed.status.success(), "{}", stdout(&failed));
+    let anchors = runtime.block_on(latest_memory_anchors(&sb.db()));
+    assert_eq!(
+        anchors,
+        vec!["b.rs".to_string()],
+        "the committed update keeps anchors for its content"
+    );
+}
+
+#[test]
+fn memory_save_keeps_personal_scope_when_superseding_fails() {
+    let sb = Sandbox::new("supersede-scope");
+    fs::write(sb.repo().join("src.rs"), "fn foo() {}\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--global",
+        "--personal",
+        "--title",
+        "old",
+        "--content",
+        "old",
+    ]));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let old = runtime.block_on(latest_memory(&sb.db()));
+
+    // The scopes match, so the supersede is only rejected for its project
+    // after the replacement has been saved as personal.
+    let failed = sb.sai(&[
+        "memory",
+        "save",
+        "--personal",
+        "--title",
+        "new",
+        "--content",
+        "new",
+        "--supersedes",
+        &old,
+    ]);
+    assert!(!failed.status.success(), "{}", stdout(&failed));
+    let scope = runtime.block_on(latest_memory_scope(&sb.db()));
+    assert_eq!(
+        scope, "personal",
+        "a failed supersede must leave the replacement unexportable"
     );
 }

@@ -483,6 +483,35 @@ struct SaveRequest {
     files: Vec<String>,
 }
 
+/// Rejects a supersede that would fail after the replacement's visibility is
+/// already written.
+async fn validate_supersede(
+    db: &Db,
+    old: Uuid,
+    replacement: &Memory,
+    personal: bool,
+) -> CliResult<()> {
+    let previous = db.get_memory(old).await?;
+    if previous.superseded_by.is_some() {
+        return Err(CliError::Usage(format!(
+            "memory {} was already superseded",
+            short_id(old)
+        )));
+    }
+    let scope = if personal {
+        Visibility::Personal
+    } else {
+        replacement.scope
+    };
+    if previous.project_id != replacement.project_id || previous.scope != scope {
+        return Err(CliError::Usage(
+            "superseded and replacement must share project and visibility".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)] // one linear save: scope, anchors, activity, supersede.
 async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
     let SaveRequest {
         title,
@@ -526,12 +555,15 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
         })
         .await?;
     // Apply the scope before superseding: the old and replacement memories
-    // must share it, and a failure must not leave the replacement exportable.
-    // Scope is still a second write; carrying it in the insert (or deleting the
-    // row when this update fails) would close the remaining window.
+    // must share it, and a failed supersede must not leave the replacement
+    // exportable.
     if personal {
         db.set_memory_scope(saved.id, Visibility::Personal).await?;
     }
+    // The row is committed at this point, so its activity must be recorded
+    // even when the supersede check rejects the replacement.
+    // The save is committed, so its anchors must match the stored content even
+    // when the activity record or the supersede check fails.
     anchor_saved(db, &saved, project.as_ref(), &files).await;
     let action = if saved.created_at == saved.updated_at {
         ActionKind::Create
@@ -547,7 +579,14 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
         details: Some(serde_json::json!({ "title": saved.title })),
     })
     .await?;
+    // Print before the supersede check: a rejected save still tells the caller
+    // which committed row to reconcile.
     print_memory_line(&saved);
+    if let Some(old) = supersedes
+        && old != saved.id
+    {
+        validate_supersede(db, old, &saved, personal).await?;
+    }
     // Replacing a topic updates that row, so only a different id is archived.
     if let Some(old) = supersedes
         && old != saved.id
@@ -1239,24 +1278,29 @@ async fn get(db: &Db, id: &str, json: bool) -> CliResult<()> {
 
 /// Reindexes the repository behind a memory's symbol anchors, so a refresh
 /// never records hashes from an outdated index.
-async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
+async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<Vec<String>> {
     let symbols = db.symbol_anchor_status(id).await?;
+    let file_anchors = db.memory_anchors(id).await?;
+    let stored: std::collections::BTreeSet<String> = symbols
+        .iter()
+        .map(|symbol| symbol.repo_root.clone())
+        .chain(file_anchors.iter().map(|anchor| anchor.repo_root.clone()))
+        .filter(|root| !root.is_empty())
+        .collect();
     let roots: std::collections::BTreeSet<PathBuf> = symbols
         .iter()
         .filter(|symbol| !symbol.repo_root.is_empty())
         .filter_map(|symbol| saispace_core::db::memory_anchors::native_root(&symbol.repo_root))
         .filter(|root| root.is_dir())
         .collect();
-    let file_roots: std::collections::BTreeSet<PathBuf> = db
-        .memory_anchors(id)
-        .await?
+    let file_roots: std::collections::BTreeSet<PathBuf> = file_anchors
         .iter()
         .filter_map(|anchor| saispace_core::db::memory_anchors::native_root(&anchor.repo_root))
         .filter(|root| root.is_dir())
         .collect();
     if roots.is_empty() && file_roots.is_empty() {
         if symbols.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         return Err(CliError::Usage(
             "the anchored symbols have no repository; re-anchor them from their checkout"
@@ -1305,7 +1349,7 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
         }
         eprintln!("warning: one anchored checkout could not be indexed: {err}");
     }
-    Ok(())
+    Ok(stored.into_iter().collect())
 }
 
 async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> CliResult<()> {
@@ -1316,8 +1360,8 @@ async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> Cl
     }
     if let Some(raw) = refresh {
         let id = db.resolve_memory_id(&raw).await?;
-        index_anchored_repo(db, id).await?;
-        let (files, symbols) = db.reanchor_memory_counts(id).await?;
+        let allowed = index_anchored_repo(db, id).await?;
+        let (files, symbols) = db.reanchor_memory_counts_in(id, Some(&allowed)).await?;
         crate::out!(
             "{} re-anchored · {} file{} · {} symbol anchor{}",
             short_id(id),
