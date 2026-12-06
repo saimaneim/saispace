@@ -38,6 +38,51 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&git_bytes(repo, args)).into_owned()
 }
 
+/// Shallow clone next to the test's temp files. `depth` bounds the history
+/// that the corpus may walk.
+fn clone_repo(source: &std::ffi::OsStr, depth: usize) -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let repo: PathBuf = temp.path().join("repo");
+    let mut clone_command = Command::new("git");
+    clone_command
+        .args([
+            "clone",
+            "--quiet",
+            "--no-hardlinks",
+            "--no-local",
+            "--depth",
+            &depth.to_string(),
+        ])
+        .arg(source)
+        .arg(&repo);
+    for var in saispace_core::git_history::REPO_ENV_VARS {
+        clone_command.env_remove(var);
+    }
+    let clone = clone_command.output().expect("git clone");
+    assert!(
+        clone.status.success(),
+        "git clone: {}",
+        String::from_utf8_lossy(&clone.stderr)
+    );
+    (temp, repo)
+}
+
+/// Symbols of one file as it is checked out right now.
+fn parse_checked_out(repo: &Path, file: &str) -> Option<Vec<ParsedSymbol>> {
+    let saispace_core::db::memory_anchors::AnchorFile::Bytes(bytes) =
+        saispace_core::db::memory_anchors::read_anchor_file_path(repo, file)
+    else {
+        return None;
+    };
+    let source = saispace_core::anchor::decode_source(file, &bytes)?;
+    let lang = Lang::from_path(Path::new(file))?;
+    let (symbols, broken) = saispace_core::anchor::parse_file_checked(file, &source, lang).ok()?;
+    if broken {
+        return None;
+    }
+    Some(symbols)
+}
+
 fn key(file: &str, symbol: &ParsedSymbol) -> (String, String, String) {
     (
         file.to_string(),
@@ -52,29 +97,7 @@ fn key(file: &str, symbol: &ParsedSymbol) -> (String, String, String) {
 async fn anchor_corpus_real_history() {
     let source = std::env::var_os("SAI_REAL_REPO")
         .expect("SAI_REAL_REPO must point to a local git repository with at least 20 commits");
-    let temp = tempfile::tempdir().expect("tempdir");
-    let repo: PathBuf = temp.path().join("repo");
-    let mut clone_command = Command::new("git");
-    clone_command
-        .args([
-            "clone",
-            "--quiet",
-            "--no-hardlinks",
-            "--no-local",
-            "--depth",
-            "5",
-        ])
-        .arg(&source)
-        .arg(&repo);
-    for var in saispace_core::git_history::REPO_ENV_VARS {
-        clone_command.env_remove(var);
-    }
-    let clone = clone_command.output().expect("git clone");
-    assert!(
-        clone.status.success(),
-        "git clone: {}",
-        String::from_utf8_lossy(&clone.stderr)
-    );
+    let (_temp, repo) = clone_repo(&source, 5);
 
     let original = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
     let diff = git_bytes(&repo, &["diff", "--name-only", "-z", "HEAD~1", "HEAD"]);
@@ -228,4 +251,222 @@ async fn anchor_corpus_real_history() {
         "no anchors compared: pick a HEAD that edits a file with symbols in its parent"
     );
     println!("checked={checked} false_positives={false_positives} false_negatives=not_labeled");
+}
+
+/// Same real clone, walked commit by commit: a change that leaves every
+/// symbol's hashes intact (comments, whitespace, imports) must keep its
+/// anchors `fresh`. The synthetic corpus has to declare those changes; here
+/// they are found in real history instead.
+#[tokio::test]
+#[ignore = "set SAI_REAL_REPO to a local git repository with at least 20 commits"]
+#[allow(clippy::too_many_lines)]
+async fn anchor_corpus_real_cosmetic_history() {
+    let source = std::env::var_os("SAI_REAL_REPO")
+        .expect("SAI_REAL_REPO must point to a local git repository with at least 20 commits");
+    let (_temp, repo) = clone_repo(&source, 25);
+
+    let mut revs: Vec<String> = git(&repo, &["rev-list", "--reverse", "--max-count=20", "HEAD"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert!(
+        revs.len() >= 3,
+        "real-history corpus: the clone needs at least 3 commits, got {}",
+        revs.len()
+    );
+    let base = revs.remove(0);
+
+    let diff = git_bytes(&repo, &["diff", "--name-only", "-z", &base, "HEAD"]);
+    let files: Vec<String> = diff
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| Lang::from_path(Path::new(path)).is_some())
+        .take(10)
+        .map(str::to_string)
+        .collect();
+    assert!(
+        !files.is_empty(),
+        "real-history corpus: the range changes no supported file"
+    );
+
+    git(&repo, &["checkout", "--quiet", &base]);
+    let db = Db::connect_in_memory().await.expect("db");
+    db.migrate().await.expect("migrate");
+    index_repo(&db, &repo, true).await.expect("index base");
+    let repo_root = saispace_core::db::memory_anchors::root_key(&repo);
+
+    // (file, qualified name, kind, memory, body hash at the base commit)
+    let mut anchors: Vec<(String, String, String, uuid::Uuid, String)> = Vec::new();
+    let mut previous: HashMap<String, Vec<ParsedSymbol>> = HashMap::new();
+    for file in &files {
+        let Some(symbols) = parse_checked_out(&repo, file) else {
+            continue;
+        };
+        for symbol in &symbols {
+            if anchors.len() >= 120 {
+                break;
+            }
+            let memory = db
+                .save_memory(SaveMemoryInput {
+                    project_id: None,
+                    project_name: None,
+                    kind: saispace_core::MemoryKind::Note,
+                    title: format!("cosmetic {} in {file}", symbol.qualified_name),
+                    content: format!("real history symbol {} in {file}", symbol.qualified_name),
+                    topic_key: None,
+                })
+                .await
+                .expect("memory");
+            let symbol_id: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM symbols
+                 WHERE repo_root = ?1 AND file_path = ?2 AND qualified_name = ?3 AND kind = ?4",
+            )
+            .bind(&repo_root)
+            .bind(file)
+            .bind(&symbol.qualified_name)
+            .bind(&symbol.kind)
+            .fetch_optional(db.pool())
+            .await
+            .expect("symbol");
+            let Some(symbol_id) = symbol_id else {
+                continue;
+            };
+            db.add_symbol_anchor(memory.id, symbol_id, AnchorKind::Body)
+                .await
+                .expect("anchor");
+            anchors.push((
+                file.clone(),
+                symbol.qualified_name.clone(),
+                symbol.kind.clone(),
+                memory.id,
+                symbol.body_hash.clone(),
+            ));
+        }
+        previous.insert(file.clone(), symbols);
+    }
+    assert!(
+        !anchors.is_empty(),
+        "real-history corpus: no anchor created"
+    );
+
+    let mut checked = 0usize;
+    let mut mismatches = 0usize;
+    let mut false_positives = 0usize;
+    let mut cosmetic_files = 0usize;
+    let mut cosmetic_anchors = 0usize;
+    // Verdicts of the previous commit: a cosmetic change must not turn a fresh
+    // anchor stale, and an anchor that was already stale stays out of scope.
+    let mut was_fresh: HashMap<(String, String, String), bool> = HashMap::new();
+    for (file, qualified, kind, memory, _) in &anchors {
+        let rows = db.symbol_anchor_status(*memory).await.expect("status");
+        let fresh = rows.first().is_some_and(|row| row.verdict == "fresh");
+        was_fresh.insert((file.clone(), qualified.clone(), kind.clone()), fresh);
+    }
+    let mut before = base.clone();
+    for rev in &revs {
+        git(&repo, &["checkout", "--quiet", rev]);
+        index_repo(&db, &repo, false).await.expect("index rev");
+        let mut current: HashMap<String, Vec<ParsedSymbol>> = HashMap::new();
+        for file in &files {
+            if let Some(symbols) = parse_checked_out(&repo, file) {
+                current.insert(file.clone(), symbols);
+            }
+        }
+        let changed: std::collections::HashSet<String> =
+            git_bytes(&repo, &["diff", "--name-only", "-z", &before, rev])
+                .split(|byte| *byte == 0)
+                .filter_map(|path| std::str::from_utf8(path).ok())
+                .map(str::to_string)
+                .collect();
+
+        let mut verdicts: HashMap<(String, String, String), String> = HashMap::new();
+        for (file, qualified, kind, memory, old_body) in &anchors {
+            let expected = match current.get(file) {
+                None => "stale",
+                Some(symbols) => match symbols
+                    .iter()
+                    .find(|symbol| symbol.qualified_name == *qualified && symbol.kind == *kind)
+                {
+                    None => "orphaned",
+                    Some(symbol) if symbol.body_hash == *old_body => "fresh",
+                    Some(_) => "stale",
+                },
+            };
+            let rows = db.symbol_anchor_status(*memory).await.expect("status");
+            let got = rows
+                .first()
+                .map_or_else(|| "missing".to_string(), |row| row.verdict.clone());
+            checked += 1;
+            if expected == "fresh" && got != "fresh" {
+                false_positives += 1;
+            }
+            if expected != got {
+                mismatches += 1;
+                println!("{rev} | {file} | {qualified} | {expected} | {got}");
+            }
+            verdicts.insert((file.clone(), qualified.clone(), kind.clone()), got);
+        }
+
+        // A commit is cosmetic for a file when its bytes changed and every
+        // symbol kept both hashes: no anchor in that file may read stale.
+        for file in &files {
+            if !changed.contains(file) {
+                continue;
+            }
+            let (Some(before_symbols), Some(after_symbols)) =
+                (previous.get(file), current.get(file))
+            else {
+                continue;
+            };
+            let cosmetic = before_symbols.len() == after_symbols.len()
+                && before_symbols.iter().all(|old| {
+                    after_symbols.iter().any(|new| {
+                        new.qualified_name == old.qualified_name
+                            && new.kind == old.kind
+                            && new.body_hash == old.body_hash
+                            && new.signature_hash == old.signature_hash
+                    })
+                });
+            if !cosmetic {
+                continue;
+            }
+            cosmetic_files += 1;
+            for (anchor_file, qualified, kind, _, _) in &anchors {
+                if anchor_file != file {
+                    continue;
+                }
+                let key = (anchor_file.clone(), qualified.clone(), kind.clone());
+                if !was_fresh.get(&key).copied().unwrap_or(false) {
+                    continue;
+                }
+                cosmetic_anchors += 1;
+                let got = verdicts
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| "missing".to_string());
+                assert_eq!(
+                    got, "fresh",
+                    "cosmetic change in {file} at {rev} must keep {qualified} fresh"
+                );
+            }
+        }
+        previous = current;
+        was_fresh = verdicts
+            .iter()
+            .map(|(key, verdict)| (key.clone(), verdict == "fresh"))
+            .collect();
+        before.clone_from(rev);
+    }
+
+    assert_eq!(
+        mismatches, 0,
+        "the database verdict must match a fresh parse of the same file"
+    );
+    assert!(checked > 0, "no anchors compared");
+    println!(
+        "commits={} cosmetic_file_commits={cosmetic_files} cosmetic_anchors={cosmetic_anchors} \
+         checked={checked} false_positives={false_positives}",
+        revs.len() + 1
+    );
 }
