@@ -576,12 +576,14 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
         details: Some(serde_json::json!({ "title": saved.title })),
     })
     .await?;
+    // The save is committed, so its anchors must match the stored content even
+    // when the supersede check rejects the replacement.
+    anchor_saved(db, &saved, project.as_ref(), &files).await;
     if let Some(old) = supersedes
         && old != saved.id
     {
         validate_supersede(db, old, &saved, personal).await?;
     }
-    anchor_saved(db, &saved, project.as_ref(), &files).await;
     print_memory_line(&saved);
     // Replacing a topic updates that row, so only a different id is archived.
     if let Some(old) = supersedes

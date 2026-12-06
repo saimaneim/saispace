@@ -169,6 +169,20 @@ async fn latest_memory_scope(db: &Path) -> String {
     scope
 }
 
+async fn latest_memory_anchors(db: &Path) -> Vec<String> {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(db);
+    let pool = sqlx::SqlitePool::connect_with(options).await.expect("pool");
+    let paths: Vec<String> = sqlx::query_scalar(
+        "SELECT file_path FROM memory_anchors WHERE memory_id = \
+         (SELECT id FROM memories ORDER BY created_at DESC LIMIT 1) ORDER BY file_path",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("anchors");
+    pool.close().await;
+    paths
+}
+
 #[test]
 fn anchor_cli_add_refresh_explain_and_status() {
     let sb = Sandbox::new("flow");
@@ -893,6 +907,67 @@ fn anchor_add_replace_rejects_a_retargeted_symlink() {
     assert!(
         stderr.contains("not anchored") && stderr.contains("src/link.rs"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn a_rejected_supersede_keeps_the_committed_saves_anchors() {
+    let sb = Sandbox::new("supersede-anchors");
+    fs::write(sb.repo().join("a.rs"), "fn a() {}\n").expect("write");
+    fs::write(sb.repo().join("b.rs"), "fn b() {}\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--global",
+        "--personal",
+        "--title",
+        "old",
+        "--content",
+        "old",
+    ]));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let old = runtime.block_on(latest_memory(&sb.db()));
+
+    // A topic row anchored to a.rs, then an update anchored to b.rs whose
+    // supersede fails: the committed content keeps matching anchors.
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--personal",
+        "--topic",
+        "notes",
+        "--title",
+        "notes",
+        "--content",
+        "one",
+        "--file",
+        "a.rs",
+    ]));
+    let failed = sb.sai(&[
+        "memory",
+        "save",
+        "--personal",
+        "--topic",
+        "notes",
+        "--title",
+        "notes",
+        "--content",
+        "two",
+        "--file",
+        "b.rs",
+        "--supersedes",
+        &old,
+    ]);
+    assert!(!failed.status.success(), "{}", stdout(&failed));
+    let anchors = runtime.block_on(latest_memory_anchors(&sb.db()));
+    assert_eq!(
+        anchors,
+        vec!["b.rs".to_string()],
+        "the committed update keeps anchors for its content"
     );
 }
 
