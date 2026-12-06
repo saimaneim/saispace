@@ -555,16 +555,15 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
         })
         .await?;
     // Apply the scope before superseding: the old and replacement memories
-    // must share it, and a failure must not leave the replacement exportable.
-    // Scope is still a second write; carrying it in the insert (or deleting the
-    // row when this update fails) would close the remaining window.
+    // must share it, and a failed supersede must not leave the replacement
+    // exportable.
+    if personal {
+        db.set_memory_scope(saved.id, Visibility::Personal).await?;
+    }
     if let Some(old) = supersedes
         && old != saved.id
     {
         validate_supersede(db, old, &saved, personal).await?;
-    }
-    if personal {
-        db.set_memory_scope(saved.id, Visibility::Personal).await?;
     }
     anchor_saved(db, &saved, project.as_ref(), &files).await;
     let action = if saved.created_at == saved.updated_at {
@@ -1275,15 +1274,20 @@ async fn get(db: &Db, id: &str, json: bool) -> CliResult<()> {
 /// never records hashes from an outdated index.
 async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<Vec<String>> {
     let symbols = db.symbol_anchor_status(id).await?;
+    let file_anchors = db.memory_anchors(id).await?;
+    let stored: std::collections::BTreeSet<String> = symbols
+        .iter()
+        .map(|symbol| symbol.repo_root.clone())
+        .chain(file_anchors.iter().map(|anchor| anchor.repo_root.clone()))
+        .filter(|root| !root.is_empty())
+        .collect();
     let roots: std::collections::BTreeSet<PathBuf> = symbols
         .iter()
         .filter(|symbol| !symbol.repo_root.is_empty())
         .filter_map(|symbol| saispace_core::db::memory_anchors::native_root(&symbol.repo_root))
         .filter(|root| root.is_dir())
         .collect();
-    let file_roots: std::collections::BTreeSet<PathBuf> = db
-        .memory_anchors(id)
-        .await?
+    let file_roots: std::collections::BTreeSet<PathBuf> = file_anchors
         .iter()
         .filter_map(|anchor| saispace_core::db::memory_anchors::native_root(&anchor.repo_root))
         .filter(|root| root.is_dir())
@@ -1339,11 +1343,7 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<Vec<String>> {
         }
         eprintln!("warning: one anchored checkout could not be indexed: {err}");
     }
-    Ok(roots
-        .iter()
-        .chain(file_roots.iter())
-        .map(|root| saispace_core::db::memory_anchors::root_key(root))
-        .collect())
+    Ok(stored.into_iter().collect())
 }
 
 async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> CliResult<()> {
