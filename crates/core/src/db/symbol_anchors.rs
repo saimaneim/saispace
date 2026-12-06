@@ -799,15 +799,17 @@ fn crate_root_files(file_path: &str) -> Vec<String> {
     let Some(src) = parts.iter().position(|part| *part == "src") else {
         return Vec::new();
     };
+    // A workspace member keeps its crate prefix: `crates/api/src/lib.rs`.
+    let prefix = parts[..=src].join("/");
     let relative = &parts[src + 1..];
     if relative.first() == Some(&"bin") {
         return match relative {
-            [_, file] => vec![format!("src/bin/{file}")],
-            [_, name, ..] => vec![format!("src/bin/{name}/main.rs")],
+            [_, file] => vec![format!("{prefix}/bin/{file}")],
+            [_, name, ..] => vec![format!("{prefix}/bin/{name}/main.rs")],
             _ => Vec::new(),
         };
     }
-    vec!["src/lib.rs".to_string(), "src/main.rs".to_string()]
+    vec![format!("{prefix}/lib.rs"), format!("{prefix}/main.rs")]
 }
 
 /// Whether the text declares a `#[path = "..."]` module.
@@ -2824,6 +2826,17 @@ mod tests {
         assert_eq!(
             crate_root_files("src/bin/tool/lib.rs"),
             ["src/bin/tool/main.rs".to_string()]
+        );
+        assert_eq!(
+            crate_root_files("crates/api/src/db/run.rs"),
+            [
+                "crates/api/src/lib.rs".to_string(),
+                "crates/api/src/main.rs".to_string()
+            ]
+        );
+        assert_eq!(
+            crate_root_files("crates/api/src/bin/tool/lib.rs"),
+            ["crates/api/src/bin/tool/main.rs".to_string()]
         );
     }
 
