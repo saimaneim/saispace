@@ -1059,6 +1059,22 @@ fn symlink_index_changed(root: &str, file: &str) -> bool {
     .is_none()
 }
 
+/// Whether the live baseline equals the saved one. Baselines saved before the
+/// index entry was recorded lack that field: fall back to the staged check
+/// those anchors used to rely on.
+fn symlink_baseline_matches(anchor: &Anchor, current: &str) -> bool {
+    let Some(saved) = anchor.blob_sha.as_deref() else {
+        return false;
+    };
+    if saved.contains("|index:") {
+        return current == saved;
+    }
+    current
+        .rsplit_once("|index:")
+        .is_some_and(|(legacy, _)| legacy == saved)
+        && !symlink_index_changed(&anchor.repo_root, &anchor.file_path)
+}
+
 /// Whether the saved commit's path differs in the worktree or the index.
 fn changed_since(
     anchor: &Anchor,
@@ -1221,10 +1237,8 @@ fn file_anchor_state(
                 if !path.exists() {
                     return AnchorState::Orphaned;
                 }
-                if let (Some(current), Some(saved)) = (
-                    symlink_baseline(&anchor.repo_root, &anchor.file_path),
-                    anchor.blob_sha.as_ref(),
-                ) && &current == saved
+                if symlink_baseline(&anchor.repo_root, &anchor.file_path)
+                    .is_some_and(|current| symlink_baseline_matches(anchor, &current))
                 {
                     AnchorState::Fresh
                 } else {
@@ -2521,7 +2535,11 @@ impl Db {
             .await?;
             let mut roots = BTreeSet::new();
             for root in candidates {
-                if refresh_root_allowed(&mut tx, &root).await? {
+                // The allowlist was read before the lock: a root introduced
+                // since then must not get baselines from this refresh.
+                let allowed =
+                    allowed_roots.is_none_or(|allowed| allowed.iter().any(|entry| entry == &root));
+                if allowed && refresh_root_allowed(&mut tx, &root).await? {
                     roots.insert(root);
                 }
             }
@@ -3036,6 +3054,51 @@ mod tests {
             db.anchor_states(&[id]).await.expect("states").get(&id),
             Some(&AnchorState::Stale),
             "a different staged entry is a change"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_legacy_symlink_baseline_without_an_index_entry_stays_fresh() {
+        use std::os::unix::fs::symlink;
+
+        let repo = tempfile::tempdir().expect("tempdir");
+        init_repo(repo.path());
+        std::fs::write(repo.path().join("target.rs"), "fn target() {}\n").expect("target");
+        symlink("target.rs", repo.path().join("link.rs")).expect("link");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-qm", "link"]);
+
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        let id = save_note(&db, "Legacy link").await;
+        db.anchor_memory(id, repo.path(), &["link.rs".to_string()])
+            .await
+            .expect("anchor");
+
+        // Rows saved before the index entry was recorded lack that field.
+        let saved: String =
+            sqlx::query_scalar("SELECT blob_sha FROM memory_anchors WHERE memory_id = ?1")
+                .bind(id)
+                .fetch_one(db.pool())
+                .await
+                .expect("saved");
+        let legacy = saved
+            .rsplit_once("|index:")
+            .expect("index entry")
+            .0
+            .to_string();
+        sqlx::query("UPDATE memory_anchors SET blob_sha = ?2 WHERE memory_id = ?1")
+            .bind(id)
+            .bind(&legacy)
+            .execute(db.pool())
+            .await
+            .expect("legacy row");
+
+        assert_eq!(
+            db.anchor_states(&[id]).await.expect("states").get(&id),
+            Some(&AnchorState::Fresh),
+            "an unchanged legacy link is fresh"
         );
     }
 

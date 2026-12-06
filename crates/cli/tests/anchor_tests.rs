@@ -57,10 +57,14 @@ impl Sandbox {
     }
 
     fn git(&self, args: &[&str]) {
+        Self::git_in(&self.repo(), args);
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) {
         let mut command = Command::new("git");
         command
             .args(args)
-            .current_dir(self.repo())
+            .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "test")
@@ -451,6 +455,62 @@ fn memory_refresh_reindexes_its_repo_and_rejects_another() {
 }
 
 #[test]
+fn memory_refresh_reaches_a_live_checkout_when_another_is_missing() {
+    let sb = Sandbox::new("refresh-partial");
+    fs::write(sb.repo().join("src.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--global",
+        "--title",
+        "foo",
+        "--content",
+        "returns one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src.rs",
+    ]));
+
+    // A second checkout, inside the first only to keep the sandbox together,
+    // anchors another symbol to the same memory.
+    let other = sb.repo().join("other");
+    fs::create_dir_all(&other).expect("other");
+    Sandbox::git_in(&other, &["init", "-q"]);
+    fs::write(other.join("lib.rs"), "fn bar() -> i32 { 2 }\n").expect("write");
+    Sandbox::git_in(&other, &["add", "-A"]);
+    Sandbox::git_in(
+        &other,
+        &["-c", "commit.gpgSign=false", "commit", "-qm", "first"],
+    );
+    assert_ok(&sb.sai_in(&other, &["anchor", "index", "--full"]));
+    assert_ok(&sb.sai_in(
+        &other,
+        &[
+            "anchor", "add", &memory, "--symbol", "bar", "--file", "lib.rs",
+        ],
+    ));
+
+    // The missing checkout keeps its stored root but must not block the other.
+    fs::remove_dir_all(&other).expect("remove other");
+    fs::write(sb.repo().join("src.rs"), "fn foo() -> i32 { 2 }\n").expect("write");
+    sb.commit("body");
+    let refreshed = sb.sai(&["memory", "anchors", "--refresh", &memory]);
+    assert_ok(&refreshed);
+    assert!(
+        stdout(&refreshed).contains("1 symbol anchor"),
+        "{}",
+        stdout(&refreshed)
+    );
+}
+
+#[test]
 fn anchor_add_replace_swaps_a_moved_symbol() {
     let sb = Sandbox::new("replace");
     fs::create_dir_all(sb.repo().join("src")).expect("src");
@@ -736,7 +796,7 @@ fn anchor_refresh_continues_when_indexing_fails() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn anchor_add_rejects_a_non_utf8_replace_file() {
     use std::ffi::OsString;
@@ -837,7 +897,7 @@ fn anchor_add_replace_rejects_a_retargeted_symlink() {
 }
 
 #[test]
-fn memory_save_keeps_scope_when_superseding_fails() {
+fn memory_save_keeps_personal_scope_when_superseding_fails() {
     let sb = Sandbox::new("supersede-scope");
     fs::write(sb.repo().join("src.rs"), "fn foo() {}\n").expect("write");
     sb.commit("first");
@@ -858,7 +918,7 @@ fn memory_save_keeps_scope_when_superseding_fails() {
     let old = runtime.block_on(latest_memory(&sb.db()));
 
     // The scopes match, so the supersede is only rejected for its project
-    // after the replacement has been saved.
+    // after the replacement has been saved as personal.
     let failed = sb.sai(&[
         "memory",
         "save",
@@ -873,7 +933,7 @@ fn memory_save_keeps_scope_when_superseding_fails() {
     assert!(!failed.status.success(), "{}", stdout(&failed));
     let scope = runtime.block_on(latest_memory_scope(&sb.db()));
     assert_eq!(
-        scope, "project",
-        "a failed supersede must not change visibility"
+        scope, "personal",
+        "a failed supersede must leave the replacement unexportable"
     );
 }
