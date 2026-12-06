@@ -463,7 +463,7 @@ fn backfill_match(
     symbols: &[(i64, String, String, String)],
     file_path: &str,
 ) -> Option<(i64, String)> {
-    let crate_root = matches!(file_path, "src/lib.rs" | "src/main.rs");
+    let crate_module = rust_module_path(file_path);
     // A `crate::` or `self::` path can only be resolved inside Rust; a memory
     // naming one cannot select a Python or JS symbol, so keep its file anchor.
     if text.contains("super::") {
@@ -490,7 +490,7 @@ fn backfill_match(
                     rest.replace_range(range, &blank);
                 }
                 if lang.as_str() == "rust" {
-                    for range in crate_mentions(text, &spelling, crate_root)
+                    for range in crate_mentions(text, &spelling, crate_module.as_deref())
                         .into_iter()
                         .chain(self_mentions(text, &spelling))
                     {
@@ -515,6 +515,15 @@ fn backfill_match(
             }
         }
     }
+    // A turbofish call with other arguments still names one generic
+    // implementation, but the stored name cannot tell which. Keeping the file
+    // anchor is safer than selecting a sibling mention it never named.
+    if symbols
+        .iter()
+        .any(|(_, qualified, _, _)| unresolved_turbofish(&rest, qualified))
+    {
+        return None;
+    }
     let matches: Vec<&(i64, String, String, String)> = symbols
         .iter()
         .filter(|(_, qualified, _, lang)| {
@@ -529,7 +538,8 @@ fn backfill_match(
                 spellings.into_iter().any(|spelling| {
                     !qualified_mentions(text, &spelling).is_empty()
                         || (is_rust
-                            && (!crate_mentions(text, &spelling, crate_root).is_empty()
+                            && (!crate_mentions(text, &spelling, crate_module.as_deref())
+                                .is_empty()
                                 || !self_mentions(text, &spelling).is_empty()))
                 }) || (name.contains("::")
                     && dotted_paths(lang)
@@ -561,32 +571,90 @@ fn backfill_match(
 /// `<X as Trait>` stays because it names the impl.
 fn backfill_aliases(qualified: &str) -> Vec<String> {
     let mut names = vec![qualified.to_string()];
-    let Some((prefix, suffix)) = qualified.rsplit_once("::") else {
-        return names;
-    };
-    if prefix.starts_with('<') || !prefix.contains('<') {
-        return names;
-    }
-    let mut plain = String::new();
-    let mut depth = 0usize;
-    for character in prefix.chars() {
-        match character {
-            '<' => depth += 1,
-            '>' if depth > 0 => depth -= 1,
-            _ if depth == 0 => plain.push(character),
-            _ => {}
+    if let Some((prefix, suffix)) = qualified.rsplit_once("::")
+        && !prefix.starts_with('<')
+        && prefix.contains('<')
+    {
+        let mut plain = String::new();
+        let mut depth = 0usize;
+        for character in prefix.chars() {
+            match character {
+                '<' => depth += 1,
+                '>' if depth > 0 => depth -= 1,
+                _ if depth == 0 => plain.push(character),
+                _ => {}
+            }
+        }
+        if depth == 0 && !plain.is_empty() {
+            names.push(format!("{plain}::{suffix}"));
+        }
+        if let Some(open) = prefix.find('<') {
+            // `Foo<u8>::run` is called as `Foo::<u8>::run` in Rust (turbofish).
+            let mut turbofish = prefix.to_string();
+            turbofish.insert_str(open, "::");
+            names.push(format!("{turbofish}::{suffix}"));
         }
     }
-    if depth == 0 && !plain.is_empty() {
-        names.push(format!("{plain}::{suffix}"));
-    }
-    if let Some(open) = prefix.find('<') {
-        // `Foo<u8>::run` is called as `Foo::<u8>::run` in Rust (turbofish).
-        let mut turbofish = prefix.to_string();
-        turbofish.insert_str(open, "::");
-        names.push(format!("{turbofish}::{suffix}"));
-    }
+    // `A::` names no method: `.` would make it match prose `A.`.
+    names.retain(|name| !name.ends_with("::"));
     names
+}
+
+/// Whether `text` calls a qualified name with turbofish arguments the stored
+/// name cannot resolve: `Foo<T>::run` may be called as `Foo::<u8>::run`, and
+/// selecting another mention would drop the file anchor for the wrong scope.
+fn unresolved_turbofish(text: &str, qualified: &str) -> bool {
+    let Some((prefix, suffix)) = qualified.rsplit_once("::") else {
+        return false;
+    };
+    let Some(open) = prefix.find('<') else {
+        return false;
+    };
+    if prefix.starts_with('<') || suffix.is_empty() {
+        return false;
+    }
+    let base = &prefix[..open];
+    let needle = format!("{base}::<");
+    text.match_indices(&needle).any(|(start, _)| {
+        if text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(identifier_continue)
+        {
+            return false;
+        }
+        let Some(end) = matching_angle(text, start + needle.len()) else {
+            return false;
+        };
+        let rest = text[end..].trim_start();
+        let Some(rest) = rest.strip_prefix("::") else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        rest.strip_prefix(suffix)
+            .is_some_and(|after| !after.chars().next().is_some_and(identifier_continue))
+    })
+}
+
+/// The byte just past the `>` that closes a generic argument list.
+fn matching_angle(text: &str, start: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut previous = '\0';
+    for (index, character) in text[start..].char_indices() {
+        match character {
+            '<' => depth += 1,
+            '>' if previous == '-' => {}
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start + index + 1);
+                }
+            }
+            _ => {}
+        }
+        previous = character;
+    }
+    None
 }
 
 /// Whether the span sits inside a longer identifier or a `Type::name` path.
@@ -613,6 +681,7 @@ fn exact_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
             // `tools::run::<u8>()` still names `tools::run`.
             let turbofish = right.trim_start().starts_with("::<") && path_ends(right);
             !inside_identifier_at(text, range.start, range.end, turbofish)
+                && !inside_property_key(text, range.start)
         })
         .collect()
 }
@@ -630,7 +699,7 @@ fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
             continue;
         };
         let turbofish = text[end..].trim_start().starts_with("::<") && path_ends(&text[end..]);
-        if !inside_identifier_at(text, start, end, turbofish) {
+        if !inside_identifier_at(text, start, end, turbofish) && !inside_property_key(text, start) {
             ranges.push(start..end);
         }
     }
@@ -651,17 +720,44 @@ fn match_path(text: &str, start: usize, first_len: usize, parts: &[&str]) -> Opt
     Some(pos)
 }
 
-/// `crate::name` paths. A bare name can only resolve to the crate root; a
-/// qualified name already carries its module path.
-///
-/// Only `src/lib.rs` and `src/main.rs` count as roots. A workspace member under
-/// `crates/*/src/lib.rs` and the module tree inside a crate are not resolved, so
-/// a `crate::` reference that names a sibling file still matches this one.
-fn crate_mentions(text: &str, name: &str, crate_root: bool) -> Vec<std::ops::Range<usize>> {
-    if !crate_root && !name.contains("::") {
+/// `crate::name` paths. `src/db/run.rs` only matches
+/// `crate::db::run::name`: a `crate::` reference is relative to the crate root,
+/// so resolving it through this file's module path keeps it from selecting a
+/// same-named item in another module. A file outside a crate's `src`
+/// directory has no resolvable module path, so it keeps its file attachment.
+fn crate_mentions(
+    text: &str,
+    name: &str,
+    module_path: Option<&str>,
+) -> Vec<std::ops::Range<usize>> {
+    let Some(module_path) = module_path else {
         return Vec::new();
+    };
+    let full_path = if module_path.is_empty() {
+        name.to_string()
+    } else {
+        format!("{module_path}::{name}")
+    };
+    path_mentions(text, "crate::", &full_path)
+}
+
+/// The module path of a Rust file inside its crate: `src/db/run.rs` is
+/// `db::run`, `src/lib.rs` and `src/main.rs` are the root, and a `mod.rs`
+/// names its directory. `src/bin` holds separate crate roots, so it has no
+/// resolvable path.
+fn rust_module_path(file_path: &str) -> Option<String> {
+    let parts: Vec<&str> = file_path.split('/').collect();
+    let src = parts.iter().rposition(|part| *part == "src")?;
+    let relative = parts.get(src + 1..)?;
+    let file = relative.last()?.strip_suffix(".rs")?;
+    if relative.first() == Some(&"bin") {
+        return None;
     }
-    path_mentions(text, "crate::", name)
+    let mut modules = relative[..relative.len().saturating_sub(1)].to_vec();
+    if !matches!(file, "lib" | "main" | "mod") {
+        modules.push(file);
+    }
+    Some(modules.join("::"))
 }
 
 /// `self::name` paths. Inside one file `self` is that file's module, so the
@@ -696,9 +792,12 @@ fn path_ends(right: &str) -> bool {
         return !trimmed.starts_with("::");
     };
     let mut depth = 1usize;
+    let mut previous = '\0';
     for (index, character) in rest.char_indices() {
         match character {
             '<' => depth += 1,
+            // The `>` of a function type's `->` does not close the turbofish.
+            '>' if previous == '-' => {}
             '>' => {
                 depth -= 1;
                 if depth == 0 {
@@ -709,6 +808,7 @@ fn path_ends(right: &str) -> bool {
             }
             _ => {}
         }
+        previous = character;
     }
     false
 }
@@ -2385,6 +2485,50 @@ mod tests {
     }
 
     #[test]
+    fn crate_paths_resolve_through_the_file_module() {
+        let symbols = vec![(
+            1,
+            "run".to_string(),
+            "body1".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call crate::db::run()", &symbols, "src/db.rs"),
+            Some((1, "body1".to_string()))
+        );
+        assert_eq!(
+            backfill_match("Call crate::db::run()", &symbols, "src/db/mod.rs"),
+            Some((1, "body1".to_string())),
+            "a mod.rs names its directory"
+        );
+        assert_eq!(
+            backfill_match("Call crate::other::run()", &symbols, "src/db.rs"),
+            None,
+            "another module's run is not this file's"
+        );
+        assert_eq!(
+            backfill_match("Call crate::run()", &symbols, "src/db.rs"),
+            None,
+            "the crate root is not src/db.rs"
+        );
+        assert_eq!(
+            backfill_match("Call crate::db::run()", &symbols, "tests/a.rs"),
+            None,
+            "a file outside src has no resolvable module path"
+        );
+        let api = vec![(
+            2,
+            "Client::run".to_string(),
+            "body2".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call crate::api::Client::run()", &api, "src/api.rs"),
+            Some((2, "body2".to_string()))
+        );
+    }
+
+    #[test]
     fn qualified_references_allow_spaces_around_separators() {
         let symbols = vec![(
             1,
@@ -2427,6 +2571,134 @@ mod tests {
         assert_eq!(
             backfill_match("Call run()", &symbols, "src/wrapper.js"),
             Some((1, "body1".to_string()))
+        );
+    }
+
+    #[test]
+    fn bracketed_property_keys_do_not_match_qualified_paths() {
+        let symbols = vec![(
+            1,
+            "tools::run".to_string(),
+            "body1".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call client[\"tools::run\"]()", &symbols, "src/a.rs"),
+            None,
+            "a bracket key names another object's property"
+        );
+        assert_eq!(
+            backfill_match("Call client['tools::run']()", &symbols, "src/a.rs"),
+            None
+        );
+        assert_eq!(
+            backfill_match("Call tools::run()", &symbols, "src/a.rs"),
+            Some((1, "body1".to_string()))
+        );
+    }
+
+    #[test]
+    fn bracketed_property_keys_do_not_match_dotted_paths() {
+        let symbols = vec![(
+            1,
+            "Client::run".to_string(),
+            "body1".to_string(),
+            "typescript".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call client[\"Client.run\"]()", &symbols, "src/wrapper.js"),
+            None,
+            "a bracket key names another object's property"
+        );
+        assert_eq!(
+            backfill_match("Call client['Client.run']()", &symbols, "src/wrapper.js"),
+            None
+        );
+        assert_eq!(
+            backfill_match("Call Client.run()", &symbols, "src/wrapper.js"),
+            Some((1, "body1".to_string()))
+        );
+    }
+
+    #[test]
+    fn function_types_in_turbofish_keep_the_mention() {
+        let symbols = vec![
+            (
+                1,
+                "tools::run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "reset".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("Call tools::run::<fn() -> u8>()", &symbols, "src/a.rs"),
+            Some((1, "body1".to_string()))
+        );
+        assert_eq!(
+            backfill_match(
+                "Call tools::run::<fn() -> u8>() before reset()",
+                &symbols,
+                "src/a.rs"
+            ),
+            None,
+            "both mentions count"
+        );
+        assert_eq!(
+            backfill_match("Call tools::run::<fn() -> u8>::LEN", &symbols, "src/a.rs"),
+            None,
+            "a path past the turbofish names another item"
+        );
+    }
+
+    #[test]
+    fn concrete_turbofish_calls_keep_the_file_anchor() {
+        let symbols = vec![
+            (
+                1,
+                "Foo<T>::run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "reset".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match(
+                "Call Foo::<u8>::run() before reset()",
+                &symbols,
+                "src/lib.rs"
+            ),
+            None,
+            "an unresolved generic call must not promote the other mention"
+        );
+        let concrete = vec![
+            (
+                1,
+                "Foo<T>::run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "Foo<u8>::run".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("Call Foo::<u8>::run()", &concrete, "src/lib.rs"),
+            Some((2, "body2".to_string())),
+            "the exact impl still wins"
         );
     }
 
@@ -2530,6 +2802,30 @@ mod tests {
             backfill_match("Ends with!", &empty, "src/a.ts"),
             None,
             "an empty method key is not a mention"
+        );
+        assert_eq!(
+            backfill_match("See A.", &empty, "src/a.ts"),
+            None,
+            "its dotted alias must not match prose"
+        );
+        let named = vec![
+            (
+                2,
+                "A".to_string(),
+                "bodyA".to_string(),
+                "typescript".to_string(),
+            ),
+            (
+                3,
+                "A::".to_string(),
+                "bodyB".to_string(),
+                "typescript".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match("See A.", &named, "src/a.ts"),
+            Some((2, "bodyA".to_string())),
+            "the class name still matches"
         );
 
         let raw = vec![
