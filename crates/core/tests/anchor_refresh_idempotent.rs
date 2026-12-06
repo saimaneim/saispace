@@ -1,6 +1,7 @@
 mod support;
 
 use saispace_core::anchor::AnchorKind;
+use saispace_core::models::AnchorState;
 use support::{Repo, anchor, db, index, memory, status};
 
 async fn snapshot(
@@ -78,4 +79,63 @@ async fn anchor_refresh_is_idempotent() {
     assert_eq!(first.checked, second.checked);
     assert_eq!(first_snapshot, second_snapshot);
     assert_eq!(first_status, second_status);
+}
+
+#[tokio::test]
+async fn reanchor_refreshes_symbols_in_a_plain_workspace() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("lib.rs"), "fn run() -> i32 { 1 }\n").expect("write");
+    let db = db().await;
+    saispace_core::anchor::index_repo(&db, dir.path(), true)
+        .await
+        .expect("index");
+    let repo_root = saispace_core::db::memory_anchors::root_key(dir.path());
+    let id = memory(&db, "run", "run returns one.").await;
+    let symbol = db
+        .symbol_id(&repo_root, "lib.rs", "run")
+        .await
+        .expect("symbol query")
+        .expect("symbol");
+    db.add_symbol_anchor(id, symbol, AnchorKind::Body)
+        .await
+        .expect("anchor");
+
+    std::fs::write(dir.path().join("lib.rs"), "fn run() -> i32 { 2 }\n").expect("edit");
+    saispace_core::anchor::index_repo(&db, dir.path(), false)
+        .await
+        .expect("reindex");
+
+    let (_files, symbols) = db
+        .reanchor_memory_counts(id)
+        .await
+        .expect("a plain workspace can be refreshed");
+    assert_eq!(symbols, 1, "the plain-workspace symbol is refreshed");
+}
+
+#[tokio::test]
+async fn a_removed_symbol_leaves_the_file_anchor_in_charge() {
+    let repo = Repo::new();
+    repo.write(
+        "src/lib.rs",
+        "fn kept() -> i32 { 1 }\nfn removed() -> i32 { 2 }\n",
+    );
+    repo.commit("first");
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "removed", "removed returns two.").await;
+    db.anchor_memory(id, repo.path(), &["src/lib.rs".to_string()])
+        .await
+        .expect("file anchor");
+    anchor(&db, &repo, id, "src/lib.rs", "removed", AnchorKind::Body).await;
+
+    repo.write("src/lib.rs", "fn kept() -> i32 { 1 }\n");
+    repo.commit("remove the symbol");
+    index(&db, &repo, false).await;
+
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(
+        states.get(&id),
+        Some(&AnchorState::Stale),
+        "a confirmed removal leaves the file row, not Orphaned, in charge"
+    );
 }

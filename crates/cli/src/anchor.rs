@@ -103,7 +103,11 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
                         Some(symbol_id) => runtime.block_on(db.symbol_span_at_head(symbol_id))?,
                         None => None,
                     };
-                    if let Some((commit, found)) = causing_commit(&repo, &row.file_path, span) {
+                    let pinned = span.as_ref().map(|(commit, ..)| commit.clone());
+                    let span = span.map(|(_, start, end)| (start, end));
+                    if let Some((commit, found)) =
+                        causing_commit(&repo, &row.file_path, span, pinned.as_deref())
+                    {
                         row.commit = Some(commit);
                         scope = Some(found);
                     }
@@ -409,12 +413,21 @@ fn causing_commit(
     root: &std::path::Path,
     file: &str,
     span: Option<(i64, i64)>,
+    revision: Option<&str>,
 ) -> Option<(String, CommitScope)> {
     if let Some((start, end)) = span {
         let range = format!("-L{start},{end}:{file}");
+        let revision = revision.unwrap_or("HEAD");
         let commit = git(
             root,
-            &["log", "--format=%H", "--no-patch", "--max-count=1", &range],
+            &[
+                "log",
+                "--format=%H",
+                "--no-patch",
+                "--max-count=1",
+                revision,
+                &range,
+            ],
         )
         .and_then(|stdout| stdout.lines().next().map(str::to_string))
         .filter(|hash| !hash.is_empty());

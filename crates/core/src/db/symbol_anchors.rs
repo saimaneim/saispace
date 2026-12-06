@@ -617,13 +617,38 @@ fn exact_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
         .collect()
 }
 
-/// Qualified mentions (`Type::name`) only.
+/// Qualified mentions (`Type::name`) only, with optional whitespace around the
+/// separators: `tools :: run` names the same symbol as `tools::run`.
 fn qualified_mentions(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
-    if name.contains("::") {
-        exact_mentions(text, name)
-    } else {
-        Vec::new()
+    let parts: Vec<&str> = name.split("::").collect();
+    if parts.len() < 2 {
+        return Vec::new();
     }
+    let mut ranges = Vec::new();
+    for (start, _) in text.match_indices(parts[0]) {
+        let Some(end) = match_path(text, start, parts[0].len(), &parts[1..]) else {
+            continue;
+        };
+        let turbofish = text[end..].trim_start().starts_with("::<") && path_ends(&text[end..]);
+        if !inside_identifier_at(text, start, end, turbofish) {
+            ranges.push(start..end);
+        }
+    }
+    ranges
+}
+
+/// The end of a `::`-separated path whose first part starts at `start`, allowing
+/// whitespace around each separator.
+fn match_path(text: &str, start: usize, first_len: usize, parts: &[&str]) -> Option<usize> {
+    let mut pos = start + first_len;
+    for part in parts {
+        let rest = text[pos..].trim_start().strip_prefix("::")?.trim_start();
+        if !rest.starts_with(part) {
+            return None;
+        }
+        pos = text.len() - rest.len() + part.len();
+    }
+    Some(pos)
 }
 
 /// `crate::name` paths. A bare name can only resolve to the crate root; a
@@ -747,7 +772,18 @@ fn mentions_identifier(text: &str, name: &str, rust: bool) -> bool {
         !dotted
             && !inside_identifier_at(text, start, end, turbofish)
             && !inside_path(text, start, end)
+            && !inside_property_key(text, start)
     })
+}
+
+/// A quoted bracket key names a property of another object, not a bare symbol:
+/// `client["run"]` must not match a local `run`.
+fn inside_property_key(text: &str, start: usize) -> bool {
+    let left = text[..start].trim_end();
+    let Some(left) = left.strip_suffix('"').or_else(|| left.strip_suffix('\'')) else {
+        return false;
+    };
+    left.trim_end().ends_with('[')
 }
 
 /// Whether `file` still has the content the legacy anchor recorded.
@@ -1863,7 +1899,10 @@ impl Db {
     /// # Errors
     ///
     /// Returns an error if the row cannot be read.
-    pub async fn symbol_span_at_head(&self, symbol_id: i64) -> CoreResult<Option<(i64, i64)>> {
+    pub async fn symbol_span_at_head(
+        &self,
+        symbol_id: i64,
+    ) -> CoreResult<Option<(String, i64, i64)>> {
         let row: Option<(String, String, i64, i64, Option<String>)> = sqlx::query_as(
             "SELECT s.repo_root, s.file_path, s.start_line, s.end_line, p.blob_sha
              FROM symbols s
@@ -1890,13 +1929,27 @@ impl Db {
         else {
             return Ok(None);
         };
-        if blake3::hash(&bytes).to_hex().to_string() != indexed
-            || crate::db::memory_anchors::changed_paths(&root, "HEAD")
-                .is_none_or(|paths| paths.contains(&file))
-        {
+        if blake3::hash(&bytes).to_hex().to_string() != indexed {
             return Ok(None);
         }
-        Ok(Some((start, end)))
+        // `changed_paths` hides an edit under `assume-unchanged`; the committed
+        // blob does not. The span must describe the file at this exact revision,
+        // so pin both the check and the caller's `git log -L` to it.
+        let Some(commit) = crate::db::memory_anchors::head_commit(&root) else {
+            return Ok(None);
+        };
+        let Some(committed) = crate::db::memory_anchors::commit_blob(&root, &commit, &file) else {
+            return Ok(None);
+        };
+        let matches = crate::db::memory_anchors::git_blob_hash(&root, &bytes).as_deref()
+            == Some(committed.as_str())
+            || crate::db::memory_anchors::line_ending_blob_matches(
+                &root, &file, &bytes, &committed,
+            );
+        if !matches {
+            return Ok(None);
+        }
+        Ok(Some((commit, start, end)))
     }
 
     /// # Errors
@@ -2328,6 +2381,52 @@ mod tests {
             backfill_match("Call crate::runner()", &symbols, "src/lib.rs"),
             None,
             "a longer identifier after the name is a different symbol"
+        );
+    }
+
+    #[test]
+    fn qualified_references_allow_spaces_around_separators() {
+        let symbols = vec![(
+            1,
+            "tools::run".to_string(),
+            "body1".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match(
+                "Call tools :: run() before anything",
+                &symbols,
+                "src/lib.rs"
+            ),
+            Some((1, "body1".to_string()))
+        );
+        assert_eq!(
+            backfill_match("Call other::tools::run()", &symbols, "src/lib.rs"),
+            None,
+            "a longer path is a different symbol"
+        );
+    }
+
+    #[test]
+    fn bracketed_property_keys_do_not_match_bare_symbols() {
+        let symbols = vec![(
+            1,
+            "run".to_string(),
+            "body1".to_string(),
+            "javascript".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call client[\"run\"]()", &symbols, "src/wrapper.js"),
+            None,
+            "a bracket key names another object's property"
+        );
+        assert_eq!(
+            backfill_match("Call client['run']()", &symbols, "src/wrapper.js"),
+            None
+        );
+        assert_eq!(
+            backfill_match("Call run()", &symbols, "src/wrapper.js"),
+            Some((1, "body1".to_string()))
         );
     }
 

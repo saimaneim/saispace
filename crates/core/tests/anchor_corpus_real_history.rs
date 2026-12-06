@@ -2,7 +2,16 @@
 //!
 //! ```sh
 //! SAI_REAL_REPO=/path/to/repo cargo test -p saispace-core \
-//!   --test anchor_corpus_real_history -- --ignored --nocapture
+//!   --test anchor_corpus_real_history -- --ignored --exact \
+//!   anchor_corpus_real_history --nocapture
+//! ```
+//!
+//! The cosmetic walk chooses its own commit range and runs on its own:
+//!
+//! ```sh
+//! SAI_REAL_REPO=/path/to/repo cargo test -p saispace-core \
+//!   --test anchor_corpus_real_history -- --ignored --exact \
+//!   anchor_corpus_real_cosmetic_history --nocapture
 //! ```
 
 use saispace_core::anchor::{AnchorKind, Lang, ParsedSymbol, index_repo};
@@ -295,10 +304,19 @@ async fn anchor_corpus_real_cosmetic_history() {
         .expect("SAI_REAL_REPO must point to a local git repository with at least 20 commits");
     let (_temp, repo) = clone_repo(&source, 25);
 
-    let mut revs: Vec<String> = git(&repo, &["rev-list", "--reverse", "--max-count=20", "HEAD"])
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let mut revs: Vec<String> = git(
+        &repo,
+        &[
+            "rev-list",
+            "--first-parent",
+            "--reverse",
+            "--max-count=20",
+            "HEAD",
+        ],
+    )
+    .lines()
+    .map(str::to_string)
+    .collect();
     assert!(
         revs.len() >= 3,
         "real-history corpus: the clone needs at least 3 commits, got {}",
@@ -307,7 +325,8 @@ async fn anchor_corpus_real_cosmetic_history() {
     let base = revs.remove(0);
 
     // Walk each step so a file changed and later reverted is still sampled:
-    // the endpoint diff alone would omit it.
+    // the endpoint diff alone would omit it. The ten-file sample is chosen
+    // below, after checking which paths have symbols at the base commit.
     let mut revs_with_base = vec![base.clone()];
     revs_with_base.extend(revs.iter().cloned());
     let mut files: Vec<String> = Vec::new();
@@ -324,12 +343,6 @@ async fn anchor_corpus_real_cosmetic_history() {
                 continue;
             }
             files.push(path.to_string());
-            if files.len() >= 10 {
-                break;
-            }
-        }
-        if files.len() >= 10 {
-            break;
         }
     }
     assert!(
@@ -343,10 +356,20 @@ async fn anchor_corpus_real_cosmetic_history() {
     index_repo(&db, &repo, true).await.expect("index base");
     let repo_root = saispace_core::db::memory_anchors::root_key(&repo);
 
+    // Only paths that define a symbol at the base commit can supply an anchor.
+    files.retain(
+        |file| matches!(parse_checked_out(&repo, file), CheckedOut::Symbols(s) if !s.is_empty()),
+    );
+    files.truncate(10);
+    assert!(
+        !files.is_empty(),
+        "real-history corpus: no changed file defines a symbol at the base commit"
+    );
+
     // (file, qualified name, kind, memory, body hash at the base commit)
     let mut anchors: Vec<(String, String, String, uuid::Uuid, String)> = Vec::new();
     let mut previous: HashMap<String, Vec<ParsedSymbol>> = HashMap::new();
-    for file in &files {
+    for (index, file) in files.iter().enumerate() {
         let CheckedOut::Symbols(symbols) = parse_checked_out(&repo, file) else {
             continue;
         };
@@ -357,8 +380,21 @@ async fn anchor_corpus_real_cosmetic_history() {
         for symbol in &symbols {
             retained.insert((symbol.qualified_name.clone(), symbol.kind.clone()), symbol);
         }
-        for symbol in retained.into_values() {
-            if anchors.len() >= 120 {
+        // Deterministic order: the cap must not pick a different sample on the
+        // same history.
+        let mut retained: Vec<&ParsedSymbol> = retained.into_values().collect();
+        retained.sort_by(|a, b| {
+            a.qualified_name
+                .cmp(&b.qualified_name)
+                .then_with(|| a.kind.cmp(&b.kind))
+        });
+        // Every sampled file keeps at least one anchor even when earlier files
+        // reach the global cap, or a later cosmetic edit would go unchecked.
+        let remaining = files.len() - index;
+        let budget = (120usize.saturating_sub(anchors.len()) / remaining).max(1);
+        let mut taken = 0usize;
+        for symbol in retained {
+            if taken >= budget {
                 break;
             }
             let memory = db
@@ -396,6 +432,7 @@ async fn anchor_corpus_real_cosmetic_history() {
                 memory.id,
                 symbol.body_hash.clone(),
             ));
+            taken += 1;
         }
         previous.insert(file.clone(), symbols);
     }

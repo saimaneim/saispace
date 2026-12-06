@@ -146,8 +146,34 @@ pub(crate) fn changed_paths(root: &Path, commit: &str) -> Option<BTreeSet<String
     )
 }
 
+/// Paths staged in the index relative to `HEAD`. A refresh must see the same
+/// staged change the live check sees, or it records `fresh` bytes that the next
+/// status reports stale.
+fn staged_paths(root: &Path) -> Option<BTreeSet<String>> {
+    let root = root.to_str().and_then(native_root)?;
+    let staged = git_bytes(
+        &root,
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            "HEAD",
+            "--",
+        ],
+    )?;
+    Some(
+        staged
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .filter_map(|path| std::str::from_utf8(path).ok().map(str::to_string))
+            .collect(),
+    )
+}
+
 /// The blob of `file` at `commit`, only when that path names a regular file.
-fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
+pub(crate) fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
     let entry = git(
         root,
         &["--literal-pathspecs", "ls-tree", commit, "--", file],
@@ -195,7 +221,10 @@ pub fn head_commit(path: &Path) -> Option<String> {
 /// checkout that lost its `.git` must not borrow the parent's commit.
 pub(crate) fn checkout_head(path: &Path) -> Option<String> {
     let root = repo_root(path)?;
-    (root_key(&root) == root_key(path))
+    // Compare the discovered root with the stored spelling, not with the path
+    // resolved again: a stored checkout replaced by a symlink points at a
+    // different repository and must not borrow its HEAD.
+    (lexical_root_key(&root) == lexical_root_key(path))
         .then(|| head_commit(&root))
         .flatten()
 }
@@ -205,11 +234,22 @@ pub(crate) fn checkout_head(path: &Path) -> Option<String> {
 #[must_use]
 pub fn root_key(path: &Path) -> String {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let text = if let Some(text) = canonical.to_str() {
+    format_root_key(&canonical)
+}
+
+/// A key that does not follow the path itself: a stored checkout replaced by a
+/// symlink keeps its own spelling and stops matching the repository it points
+/// at.
+fn lexical_root_key(path: &Path) -> String {
+    format_root_key(path)
+}
+
+fn format_root_key(path: &Path) -> String {
+    let text = if let Some(text) = path.to_str() {
         text.to_string()
     } else {
         let mut key = String::from("non-utf8:");
-        for byte in canonical.as_os_str().as_encoded_bytes() {
+        for byte in path.as_os_str().as_encoded_bytes() {
             let _ = write!(key, "{byte:02x}");
         }
         key
@@ -602,7 +642,7 @@ pub(crate) fn filtered_blob_hash(root: &Path, file: &str, bytes: &[u8]) -> Optio
 
 /// The worktree bytes differ from the committed blob only by line endings.
 /// Any other clean filter can change the value, so it keeps a raw baseline.
-fn line_ending_blob_matches(root: &Path, file: &str, bytes: &[u8], blob: &str) -> bool {
+pub(crate) fn line_ending_blob_matches(root: &Path, file: &str, bytes: &[u8], blob: &str) -> bool {
     let mut lf = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
@@ -1256,6 +1296,31 @@ fn checkout_verified(repo_root: &str) -> bool {
         .is_some()
 }
 
+/// A checkout whose symbols may be refreshed: a verified Git checkout, or a
+/// plain workspace that never stored a commit. A checkout that once stored one
+/// but lost its Git directory is not trusted.
+async fn refresh_root_allowed(
+    tx: &mut sqlx::SqliteConnection,
+    repo_root: &str,
+) -> CoreResult<bool> {
+    let Some(path) = native_root(repo_root) else {
+        return Ok(false);
+    };
+    if !path.is_dir() {
+        return Ok(false);
+    }
+    if checkout_verified(repo_root) {
+        return Ok(true);
+    }
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT blob_sha FROM symbol_parse_meta WHERE repo_root = ?1 AND file_path = ''",
+    )
+    .bind(repo_root)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(stored.is_none() && !path.join(".git").exists())
+}
+
 /// What a refresh may do with one file anchor.
 enum AnchorCheck {
     Refresh {
@@ -1308,6 +1373,8 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
             native_root(&anchor.repo_root).and_then(|path| checkout_head(&path))
         });
     }
+    // One staged listing per checkout, matching the live status check.
+    let mut staged: HashMap<String, Option<BTreeSet<String>>> = HashMap::new();
     for anchor in anchors {
         let Some(root) = native_root(&anchor.repo_root) else {
             checks.push((anchor, AnchorCheck::Inconclusive));
@@ -1399,6 +1466,19 @@ fn refreshable_anchors(anchors: &[MemoryAnchor]) -> Vec<(&MemoryAnchor, AnchorCh
                     // check still sees a dirty file.
                     checks.push((anchor, AnchorCheck::Inconclusive));
                     continue;
+                }
+                if baseline == "commit" {
+                    // Staged bytes count as a change even when the worktree
+                    // was restored to the committed content.
+                    let clean = staged
+                        .entry(anchor.repo_root.clone())
+                        .or_insert_with(|| staged_paths(&root))
+                        .as_ref()
+                        .is_some_and(|paths| !paths.contains(&anchor.file_path));
+                    if !clean {
+                        checks.push((anchor, AnchorCheck::Inconclusive));
+                        continue;
+                    }
                 }
                 let (blob, baseline) = if baseline == "worktree" {
                     (raw, "worktree")
@@ -2018,8 +2098,18 @@ impl Db {
         // Coverage comes from the live verdict, not the stored tombstone: a
         // restored symbol must not let its backfill file row count as stale.
         let mut hashes: FileHashes = HashMap::new();
+        let file_rows: BTreeSet<(Uuid, String, String)> = rows
+            .iter()
+            .map(|anchor| {
+                (
+                    anchor.memory_id,
+                    anchor.repo_root.clone(),
+                    anchor.file_path.clone(),
+                )
+            })
+            .collect();
         let (symbol_states, symbol_files) =
-            Self::evaluate_symbol_anchor_inputs(symbol_rows, &indexed, &mut hashes);
+            Self::evaluate_symbol_anchor_inputs(symbol_rows, &indexed, &file_rows, &mut hashes);
         let covered = &symbol_files;
         // One diff per (repo, commit), and only for anchors with no blob to
         // compare: a batch of hits usually shares both.
@@ -2124,6 +2214,7 @@ impl Db {
     fn evaluate_symbol_anchor_inputs(
         symbol_rows: Vec<SymbolStateRow>,
         indexed: &HashMap<(String, String), (String, String)>,
+        covered: &BTreeSet<(Uuid, String, String)>,
         hashes: &mut FileHashes,
     ) -> (HashMap<Uuid, AnchorState>, SymbolFiles) {
         let mut symbol_files = SymbolFiles::new();
@@ -2174,6 +2265,10 @@ impl Db {
             // backfill file row in charge.
             if state != AnchorState::Orphaned {
                 symbol_files.insert((memory_id, root.clone(), file.clone()));
+            } else if covered.contains(&(memory_id, root.clone(), file.clone())) {
+                // The file row reports the removal for this file; merging the
+                // symbol's Orphaned verdict here would override its fallback.
+                continue;
             }
             symbol_states
                 .entry(memory_id)
@@ -2295,17 +2390,20 @@ impl Db {
         let (inserted, advanced) =
             insert_refreshed(&mut tx, memory_id, &refreshed, &deleted, now).await?;
         if live_symbols > 0 {
-            let roots: BTreeSet<String> = sqlx::query_scalar(
+            let candidates: Vec<String> = sqlx::query_scalar(
                 "SELECT DISTINCT s.repo_root FROM symbol_anchors a
                  JOIN symbols s ON s.id = a.symbol_id
                  WHERE a.memory_id = ?1 AND s.removed_at IS NULL",
             )
             .bind(memory_id)
             .fetch_all(&mut *tx)
-            .await?
-            .into_iter()
-            .filter(|root: &String| checkout_verified(root))
-            .collect();
+            .await?;
+            let mut roots = BTreeSet::new();
+            for root in candidates {
+                if refresh_root_allowed(&mut tx, &root).await? {
+                    roots.insert(root);
+                }
+            }
             let updated =
                 Self::refresh_symbol_snapshots(&mut tx, memory_id, &roots, &digests).await?;
             symbols_updated = updated;

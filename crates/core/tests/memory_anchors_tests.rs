@@ -118,6 +118,30 @@ async fn a_staged_change_is_stale_even_when_the_worktree_is_restored() {
 }
 
 #[tokio::test]
+async fn a_staged_change_blocks_a_commit_backed_reanchor() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    init_repo(repo.path());
+    let db_dir = tempfile::tempdir().expect("db dir");
+    let db = Db::open(&db_dir.path().join("saispace.db"))
+        .await
+        .expect("db");
+    let id = save_with_file(repo.path(), &db, "app.rs", "Entry point").await;
+
+    // Stage B, restore A in the worktree: the bytes match the anchor, but the
+    // next commit would not.
+    std::fs::write(repo.path().join("app.rs"), "fn main() { run(); }\n").expect("edit");
+    git(repo.path(), &["add", "app.rs"]);
+    std::fs::write(repo.path().join("app.rs"), "fn main() {}\n").expect("restore");
+
+    assert!(
+        db.reanchor_memory(id).await.is_err(),
+        "a staged change must not count as refreshed"
+    );
+    let states = db.anchor_states(&[id]).await.expect("states");
+    assert_eq!(states.get(&id), Some(&AnchorState::Stale));
+}
+
+#[tokio::test]
 async fn a_deleted_file_is_orphaned_and_a_reanchor_clears_it() {
     let repo = tempfile::tempdir().expect("tempdir");
     init_repo(repo.path());

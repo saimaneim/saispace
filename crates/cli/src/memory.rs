@@ -1525,29 +1525,27 @@ async fn run_async(cmd: MemoryCommand) -> CliResult<()> {
             };
             if let Some(old) = supersedes {
                 let previous = db.get_memory(old).await?;
+                // An explicit --personal wins; only when it is absent does a
+                // reused topic keep the scope of the row that owns it.
                 let wanted = if personal {
                     Visibility::Personal
                 } else {
-                    Visibility::Project
-                };
-                // Reusing a topic updates the row that already owns it and
-                // keeps that row's scope, so the effective visibility comes
-                // from the topic, not from an absent --personal flag.
-                let wanted = match topic.as_deref() {
-                    Some(raw) => {
-                        let project = if global {
-                            None
-                        } else {
-                            current_project(&db, true).await?
-                        };
-                        let project_name = project.as_ref().map_or("", |p| p.name.as_str());
-                        let key = saispace_core::normalize_topic_key(raw, project_name);
-                        match db.memory_id_for_topic(project_name, &key).await? {
-                            Some(id) => db.get_memory(id).await?.scope,
-                            None => wanted,
+                    match topic.as_deref() {
+                        Some(raw) => {
+                            let project = if global {
+                                None
+                            } else {
+                                current_project(&db, true).await?
+                            };
+                            let project_name = project.as_ref().map_or("", |p| p.name.as_str());
+                            let key = saispace_core::normalize_topic_key(raw, project_name);
+                            match db.memory_id_for_topic(project_name, &key).await? {
+                                Some(id) => db.get_memory(id).await?.scope,
+                                None => Visibility::Project,
+                            }
                         }
+                        None => Visibility::Project,
                     }
-                    None => wanted,
                 };
                 if previous.scope != wanted {
                     return Err(CliError::Usage(

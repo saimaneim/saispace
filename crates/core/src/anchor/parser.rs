@@ -1429,6 +1429,17 @@ fn collect_tokens(
         push_doc_comment(node, source, end_byte, depth, out, lang);
         return;
     }
+    // `func (t T) f()` and `func (t (T)) f()` declare the same receiver.
+    if lang == Lang::Go && node.kind() == "parenthesized_type" {
+        let mut cursor = node.walk();
+        if let Some(inner) = node
+            .named_children(&mut cursor)
+            .find(|child| !child.kind().contains("comment"))
+        {
+            collect_tokens(inner, source, end_byte, depth, out, lang);
+            return;
+        }
+    }
     // A JSX child with only a comment renders nothing.
     if node.kind() == "jsx_expression" && jsx_expression_is_empty(node) {
         return;
@@ -1888,6 +1899,16 @@ fn first_token(node: Node<'_>) -> Option<Node<'_>> {
         .find(|child| !child.kind().contains("comment"))
 }
 
+/// `sai anchor explain` asks Git for this span: attributes and decorators
+/// contribute to the signature hash, so the range starts at the first of them.
+fn signature_start_line(signature_root: Node<'_>, attributes: &[Node<'_>]) -> Option<i64> {
+    let row = attributes.first().map_or_else(
+        || signature_root.start_position().row,
+        |attribute| attribute.start_position().row,
+    );
+    i64::try_from(row + 1).ok()
+}
+
 fn build_symbol(
     node: Node<'_>,
     source: &str,
@@ -1926,9 +1947,10 @@ fn build_symbol(
     }
     let mut signature_tokens = Vec::new();
     collect_arrow_binding_header(node, source, lang, &mut signature_tokens);
-    for attribute in attributes_before(node) {
+    let attributes = attributes_before(node);
+    for attribute in &attributes {
         collect_tokens(
-            attribute,
+            *attribute,
             source,
             attribute.end_byte(),
             0,
@@ -1985,6 +2007,7 @@ fn build_symbol(
     }
     let signature_hash = signature_hash(&signature_tokens);
     let body_hash = body_hash(&body_tokens);
+    let start_line = signature_start_line(signature_root, &attributes)?;
     Some(ParsedSymbol {
         file_path: file_path.to_string(),
         lang,
@@ -1992,7 +2015,7 @@ fn build_symbol(
         qualified_name: qualified_name(node, source, lang, &name),
         start_byte: i64::try_from(node.start_byte()).ok()?,
         end_byte: i64::try_from(node.end_byte()).ok()?,
-        start_line: i64::try_from(node.start_position().row + 1).ok()?,
+        start_line,
         end_line: i64::try_from(node.end_position().row + 1).ok()?,
         content_hash: content_hash(&signature_hash, &body_hash),
         signature_hash,
@@ -3050,10 +3073,10 @@ mod tools {
     fn python_cr_line_endings_parse_like_lf() {
         let (text, map) = decode_source_with_offsets("a.py", b"def f():\r    return 1\r").unwrap();
         assert_eq!(text, "def f():\n    return 1\n");
-        let symbols = ParserCache::default()
+        let (symbols, incomplete) = ParserCache::default()
             .parse_checked_mapped("a.py", &text, Lang::Python, map.as_deref())
-            .unwrap()
-            .0;
+            .unwrap();
+        assert!(!incomplete, "CR line endings must parse completely");
         assert_eq!(symbols.len(), 1, "CR line endings still parse");
         assert_eq!(symbols[0].start_byte, 0);
     }
@@ -3750,16 +3773,38 @@ mod tools {
 
     #[test]
     fn go_receiver_unwraps_parenthesized_and_pointer_types() {
+        let mut signatures = Vec::new();
         for receiver in ["(t T)", "(t (T))", "(t (*T))", "(t *(T))"] {
             let source = format!("package p\ntype T struct{{}}\nfunc {receiver} Run() {{}}\n");
             let symbols = parse_file("a.go", &source, Lang::Go).expect("parse");
-            assert!(
-                symbols
-                    .iter()
-                    .any(|symbol| symbol.qualified_name == "T::Run"),
-                "{receiver}: {symbols:?}"
-            );
+            let symbol = symbols
+                .iter()
+                .find(|symbol| symbol.qualified_name == "T::Run")
+                .unwrap_or_else(|| panic!("{receiver}: {symbols:?}"));
+            signatures.push(symbol.signature_hash.clone());
         }
+        assert_eq!(
+            signatures[0], signatures[1],
+            "grouping must not change a value receiver: {signatures:?}"
+        );
+        assert_eq!(
+            signatures[2], signatures[3],
+            "grouping must not change a pointer receiver: {signatures:?}"
+        );
+        assert_ne!(
+            signatures[0], signatures[2],
+            "a pointer receiver stays distinct from a value receiver: {signatures:?}"
+        );
+    }
+
+    #[test]
+    fn attributes_extend_the_symbol_start_line() {
+        let source = "#[inline]\n#[cfg(unix)]\npub fn run() -> u8 { 1 }\n";
+        let symbol = parse_file("a.rs", source, Lang::Rust).unwrap().remove(0);
+        assert_eq!(
+            symbol.start_line, 1,
+            "the history range starts at the attribute"
+        );
     }
 
     #[test]
