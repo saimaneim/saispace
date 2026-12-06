@@ -61,11 +61,38 @@ pub async fn available_update() -> CommandResult<Option<String>> {
 }
 
 async fn newer_release() -> CommandResult<Option<String>> {
-    let release: serde_json::Value = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .user_agent("saispace-desktop")
         .timeout(Duration::from_secs(8))
         .build()
-        .map_err(|e| CommandError::Connection(e.to_string()))?
+        .map_err(|e| CommandError::Connection(e.to_string()))?;
+    let tag = latest_release_tag(&client).await?;
+    Ok(is_newer(&tag, VERSION).then(|| tag.clone()))
+}
+
+/// The releases page redirects to the tag and is not subject to the
+/// unauthenticated API rate limit, so try it before the API.
+async fn latest_release_tag(client: &reqwest::Client) -> CommandResult<String> {
+    if let Ok(tag) = tag_from_releases_page(client).await {
+        return Ok(tag);
+    }
+    tag_from_api(client).await
+}
+
+async fn tag_from_releases_page(client: &reqwest::Client) -> CommandResult<String> {
+    let response = client
+        .get(format!("https://github.com/{REPO}/releases/latest"))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| CommandError::Connection(e.to_string()))?;
+    release_url_tag(response.url().as_str()).ok_or_else(|| {
+        CommandError::Connection("the GitHub releases page has no version".to_string())
+    })
+}
+
+async fn tag_from_api(client: &reqwest::Client) -> CommandResult<String> {
+    let release: serde_json::Value = client
         .get(format!(
             "https://api.github.com/repos/{REPO}/releases/latest"
         ))
@@ -77,8 +104,29 @@ async fn newer_release() -> CommandResult<Option<String>> {
         .json()
         .await
         .map_err(|e| CommandError::Connection(e.to_string()))?;
-    let tag = release["tag_name"].as_str().unwrap_or_default();
-    Ok(is_newer(tag, VERSION).then(|| tag.to_string()))
+    release["tag_name"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| CommandError::Connection("the GitHub response has no version".to_string()))
+}
+
+/// The tag at the end of `https://github.com/<REPO>/releases/tag/<tag>`.
+///
+/// The repository is pinned: a redirect that ends anywhere else is not
+/// evidence about this project's latest release.
+fn release_url_tag(url: &str) -> Option<String> {
+    let url = url.trim().split(['?', '#']).next()?.trim_end_matches('/');
+    let path = url.strip_prefix("https://github.com/")?;
+    let (repo, tag) = path.rsplit_once("/releases/tag/")?;
+    if !repo.eq_ignore_ascii_case(REPO) {
+        return None;
+    }
+    let version = tag.strip_prefix('v')?;
+    (!version.is_empty()
+        && version
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.'))
+    .then(|| tag.to_string())
 }
 
 fn parse(version: &str) -> Vec<u64> {
@@ -185,8 +233,32 @@ async fn run_installer(tag: &str) -> CommandResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{desktop_binary_name, is_newer, is_release_tag};
+    use super::{desktop_binary_name, is_newer, is_release_tag, release_url_tag};
     use std::path::Path;
+
+    #[test]
+    fn reads_the_tag_from_the_release_redirect() {
+        assert_eq!(
+            release_url_tag("https://github.com/saimaneim/saispace/releases/tag/v0.2.0"),
+            Some("v0.2.0".to_string())
+        );
+        assert_eq!(
+            release_url_tag("https://github.com/saimaneim/saispace/releases/latest"),
+            None
+        );
+        assert_eq!(
+            release_url_tag("https://evil.example/saimaneim/saispace/releases/tag/v9.9.9"),
+            None
+        );
+        assert_eq!(
+            release_url_tag("https://github.com/other/repo/releases/tag/v0.2.0"),
+            None
+        );
+        assert_eq!(
+            release_url_tag("https://github.com/saimaneim/saispace/releases/tag/v0.2.0?x=1"),
+            Some("v0.2.0".to_string())
+        );
+    }
 
     #[test]
     fn resolves_supported_desktop_executable_names() {

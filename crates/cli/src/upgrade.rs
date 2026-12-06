@@ -95,6 +95,63 @@ impl Drop for Spinner {
 }
 
 fn latest_tag() -> CliResult<String> {
+    // The releases page redirects to the tag and is not subject to the
+    // unauthenticated API rate limit, which is easy to exhaust.
+    if let Ok(tag) = latest_tag_from_redirect() {
+        return Ok(tag);
+    }
+    latest_tag_from_api()
+}
+
+/// Discard target for curl: `/dev/null` does not exist on Windows.
+const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
+fn latest_tag_from_redirect() -> CliResult<String> {
+    let output = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "15",
+            "-o",
+            NULL_DEVICE,
+            "-w",
+            "%{url_effective}",
+            &format!("https://github.com/{REPO}/releases/latest"),
+        ])
+        .output()
+        .map_err(|e| CliError::Usage(format!("cannot run curl: {e}")))?;
+    if !output.status.success() {
+        return Err(CliError::Usage(
+            "cannot reach the GitHub releases page".into(),
+        ));
+    }
+    let url = String::from_utf8_lossy(&output.stdout);
+    release_url_tag(&url)
+        .ok_or_else(|| CliError::Usage("the GitHub releases page has no version".into()))
+}
+
+/// The tag at the end of `https://github.com/<REPO>/releases/tag/<tag>`.
+///
+/// The repository is pinned: a redirect that ends anywhere else is not
+/// evidence about this project's latest release.
+fn release_url_tag(url: &str) -> Option<String> {
+    let url = url.trim().split(['?', '#']).next()?.trim_end_matches('/');
+    let path = url.strip_prefix("https://github.com/")?;
+    let (repo, tag) = path.rsplit_once("/releases/tag/")?;
+    if !repo.eq_ignore_ascii_case(REPO) {
+        return None;
+    }
+    let version = tag.strip_prefix('v')?;
+    (!version.is_empty()
+        && version
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.'))
+    .then(|| tag.to_string())
+}
+
+fn latest_tag_from_api() -> CliResult<String> {
     let output = Command::new("curl")
         .args([
             "-fsSL",
@@ -230,8 +287,39 @@ pub fn run(args: &UpgradeArgs) -> CliResult<ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_upgrade_summary, format_version_tag, installed_binaries, is_current};
+    use super::{
+        format_upgrade_summary, format_version_tag, installed_binaries, is_current, release_url_tag,
+    };
     use std::fs;
+
+    #[test]
+    fn reads_the_tag_from_the_release_redirect() {
+        assert_eq!(
+            release_url_tag("https://github.com/saimaneim/saispace/releases/tag/v0.2.0"),
+            Some("v0.2.0".to_string())
+        );
+        assert_eq!(
+            release_url_tag("https://github.com/saimaneim/saispace/releases/tag/v0.2.0\n"),
+            Some("v0.2.0".to_string())
+        );
+        assert_eq!(
+            release_url_tag("https://github.com/saimaneim/saispace/releases/latest"),
+            None
+        );
+        assert_eq!(release_url_tag(""), None);
+        assert_eq!(
+            release_url_tag("https://evil.example/saimaneim/saispace/releases/tag/v9.9.9"),
+            None
+        );
+        assert_eq!(
+            release_url_tag("https://github.com/other/repo/releases/tag/v0.2.0"),
+            None
+        );
+        assert_eq!(
+            release_url_tag("https://github.com/saimaneim/saispace/releases/tag/v0.2.0?x=1"),
+            Some("v0.2.0".to_string())
+        );
+    }
 
     #[test]
     fn compares_tag_with_installed_version() {
