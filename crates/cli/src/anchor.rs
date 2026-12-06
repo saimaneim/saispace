@@ -81,7 +81,7 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
             let db = runtime.block_on(Db::open(&db_path))?;
             let _ = runtime.block_on(index_repo(&db, &root, false))?;
             let report = runtime.block_on(db.refresh_symbol_anchors())?;
-            print_rows(&report.rows, args.explain);
+            print_rows(&report.rows, &[], args.explain);
             out!("checked {} anchor(s)", report.checked);
             if report.unwritten > 0 {
                 out!(
@@ -95,27 +95,26 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
             let memory_id = runtime.block_on(db.resolve_memory_id(memory_id))?;
             runtime.block_on(db.get_memory(memory_id))?;
             let mut rows = runtime.block_on(db.symbol_anchor_status(memory_id))?;
+            let mut scopes: Vec<Option<CommitScope>> = Vec::with_capacity(rows.len());
             for row in &mut rows {
-                if row.repo_root.is_empty() {
-                    continue;
+                let mut scope = None;
+                if let Some(repo) = anchor_checkout(row) {
+                    let span = match row.symbol_id {
+                        Some(symbol_id) => runtime.block_on(db.symbol_span(symbol_id))?,
+                        None => None,
+                    };
+                    if let Some((commit, found)) = causing_commit(&repo, &row.file_path, span) {
+                        row.commit = Some(commit);
+                        scope = Some(found);
+                    }
                 }
-                let Some(repo) = saispace_core::db::memory_anchors::native_root(&row.repo_root)
-                else {
-                    continue;
-                };
-                if !repo.is_dir() {
-                    continue;
-                }
-                // Explain reports the last commit that touched the file.
-                if let Some(commit) = causing_commit(&repo, &row.file_path) {
-                    row.commit = Some(commit);
-                }
+                scopes.push(scope);
             }
             let file_anchors = runtime.block_on(db.memory_anchors_live(memory_id))?;
             if rows.is_empty() && file_anchors.is_empty() {
                 out!("no anchors for {}", short_id(memory_id));
             }
-            print_rows(&rows, true);
+            print_rows(&rows, &scopes, true);
             print_file_anchors(&file_anchors, memory_id);
         }
         super::AnchorCommand::Status { memory_id } => {
@@ -124,12 +123,12 @@ pub fn run(command: &super::AnchorCommand) -> CliResult<ExitCode> {
                 let memory_id = runtime.block_on(db.resolve_memory_id(memory_id))?;
                 runtime.block_on(db.get_memory(memory_id))?;
                 let rows = runtime.block_on(db.symbol_anchor_status(memory_id))?;
-                print_rows(&rows, false);
+                print_rows(&rows, &[], false);
                 let file_anchors = runtime.block_on(db.memory_anchors_live(memory_id))?;
                 print_file_anchors(&file_anchors, memory_id);
             } else {
                 let rows = runtime.block_on(db.all_symbol_anchor_status())?;
-                print_rows(&rows, false);
+                print_rows(&rows, &[], false);
             }
         }
         super::AnchorCommand::Backfill => {
@@ -355,32 +354,76 @@ fn normalized_file(root: &std::path::Path, file: &str) -> CliResult<String> {
         .ok_or_else(|| CliError::Usage(format!("{file} does not exist in {}", root.display())))
 }
 
-fn causing_commit(root: &std::path::Path, file: &str) -> Option<String> {
+/// Checkout an anchor row belongs to, when it is still on disk.
+fn anchor_checkout(row: &AnchorStatus) -> Option<std::path::PathBuf> {
+    if row.repo_root.is_empty() {
+        return None;
+    }
+    let repo = saispace_core::db::memory_anchors::native_root(&row.repo_root)?;
+    repo.is_dir().then_some(repo)
+}
+
+/// Where the reported commit comes from: the symbol's own lines, or the whole
+/// file when the range cannot be resolved against `HEAD`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommitScope {
+    Symbol,
+    File,
+}
+
+impl CommitScope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Symbol => "symbol",
+            Self::File => "file",
+        }
+    }
+}
+
+fn git(root: &std::path::Path, args: &[&str]) -> Option<String> {
     let mut command = Command::new("git");
     // A partial clone must not fetch a missing tree just to explain an anchor.
     command.env("GIT_NO_LAZY_FETCH", "1");
     command
         .arg("-C")
         .arg(root)
-        .args([
-            "--literal-pathspecs",
-            "log",
-            "-1",
-            "--format=%H",
-            "--",
-            file,
-        ])
+        .arg("--literal-pathspecs")
+        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0");
     for var in saispace_core::git_history::REPO_ENV_VARS {
         command.env_remove(var);
     }
     let output = command.output().ok()?;
-    let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     output
         .status
         .success()
-        .then_some(commit)
-        .filter(|s| !s.is_empty())
+        .then_some(stdout)
+        .filter(|text| !text.is_empty())
+}
+
+/// Newest commit that touched the anchored symbol's lines. A range that no
+/// longer exists in `HEAD` (the symbol was removed or rewritten) falls back to
+/// the last commit that touched the file.
+fn causing_commit(
+    root: &std::path::Path,
+    file: &str,
+    span: Option<(i64, i64)>,
+) -> Option<(String, CommitScope)> {
+    if let Some((start, end)) = span {
+        let range = format!("-L{start},{end}:{file}");
+        let commit = git(
+            root,
+            &["log", "--format=%H", "--no-patch", "--max-count=1", &range],
+        )
+        .and_then(|stdout| stdout.lines().next().map(str::to_string))
+        .filter(|hash| !hash.is_empty());
+        if let Some(commit) = commit {
+            return Some((commit, CommitScope::Symbol));
+        }
+    }
+    let commit = git(root, &["log", "-1", "--format=%H", "--", file])?;
+    Some((commit, CommitScope::File))
 }
 
 fn print_file_anchors(anchors: &[MemoryAnchor], memory_id: uuid::Uuid) {
@@ -398,9 +441,9 @@ fn print_file_anchors(anchors: &[MemoryAnchor], memory_id: uuid::Uuid) {
     }
 }
 
-fn print_rows(rows: &[AnchorStatus], explain: bool) {
+fn print_rows(rows: &[AnchorStatus], scopes: &[Option<CommitScope>], explain: bool) {
     out!("memory | symbol | verdict | reason");
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         out!(
             "{} | {} | {} | {}",
             short_id(row.memory_id),
@@ -409,14 +452,20 @@ fn print_rows(rows: &[AnchorStatus], explain: bool) {
             row.reason.as_deref().unwrap_or("-")
         );
         if explain {
+            let scope = scopes
+                .get(index)
+                .copied()
+                .flatten()
+                .map_or_default(|scope| format!(" scope={}", scope.as_str()));
             out!(
-                "  {}:{} anchor_hash={} current_hash={} reason={} commit={}",
+                "  {}:{} anchor_hash={} current_hash={} reason={} commit={}{}",
                 row.file_path,
                 row.kind,
                 row.anchor_hash,
                 row.observed_hash,
                 row.reason.as_deref().unwrap_or("-"),
-                row.commit.as_deref().unwrap_or("-")
+                row.commit.as_deref().unwrap_or("-"),
+                scope
             );
         }
     }

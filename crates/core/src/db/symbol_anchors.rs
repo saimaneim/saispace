@@ -1845,6 +1845,23 @@ impl Db {
         Ok(written.rows_affected() > 0)
     }
 
+    /// Line span of a live indexed symbol. History lookups need the range so
+    /// they can report the commit that touched the symbol, not just its file.
+    /// A removed symbol has no span: its old lines hold other code now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the row cannot be read.
+    pub async fn symbol_span(&self, symbol_id: i64) -> CoreResult<Option<(i64, i64)>> {
+        let span: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT start_line, end_line FROM symbols WHERE id = ?1 AND removed_at IS NULL",
+        )
+        .bind(symbol_id)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(span.filter(|(start, end)| *start >= 1 && end >= start))
+    }
+
     /// # Errors
     ///
     /// Returns an error if the anchors cannot be read.

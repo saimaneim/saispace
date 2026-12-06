@@ -54,7 +54,7 @@ same.
 sai anchor index [--full]             # parse Rust, Python, TS/JS and Go
 sai anchor add <memory> --symbol <name> --file <path> [--kind body|signature] [--replace <old> [--replace-file <path>]]
 sai anchor refresh [--explain]        # recompute verdicts
-sai anchor explain <memory>           # hashes, reason and commit
+sai anchor explain <memory>           # hashes, reason and commit (scope=symbol|file)
 sai anchor status [<memory>]          # current verdicts
 sai anchor backfill                   # resolve legacy file anchors
 ```

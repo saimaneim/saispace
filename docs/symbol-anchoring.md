@@ -174,7 +174,12 @@ anchor. Phase 2's call-graph work will make moves resolvable with more context.
 ## Explain hashes and commit
 
 `sai anchor explain` prints `anchor_hash`, `current_hash`, `reason` and a
-commit. The commit comes from `git log -1 --format=%H -- <file>`, the last
-commit that touched the file; `symbols.last_seen_commit` stays separate and
-records the index run. `current_hash` is `unavailable` when the file cannot be
-read or parsed. Phase 2 will bound the commit to the symbol range.
+commit with a `scope` saying where that commit came from. With `scope=symbol`
+the commit is the newest one that touched the symbol's own line range
+(`git log -L <start>,<end>:<file>`), so an edit to a neighbouring symbol no
+longer shows up as the cause. When the range cannot be resolved against `HEAD`
+— the symbol was removed or the file became shorter — the command falls back to
+`git log -1 --format=%H -- <file>`, the last commit that touched the file, and
+prints `scope=file`. `symbols.last_seen_commit` stays separate and records the
+index run. `current_hash` is `unavailable` when the file cannot be read or
+parsed.

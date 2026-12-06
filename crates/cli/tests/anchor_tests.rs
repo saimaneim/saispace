@@ -93,6 +93,17 @@ impl Sandbox {
         self.sai_in(&self.repo(), args)
     }
 
+    /// Commit hash of a revision, for asserting what `explain` reports.
+    fn rev(&self, rev: &str) -> String {
+        let output = Command::new("git")
+            .args(["rev-parse", rev])
+            .current_dir(self.repo())
+            .output()
+            .expect("git rev-parse");
+        assert!(output.status.success(), "git rev-parse {rev}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
     fn sai_in(&self, dir: &Path, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_sai"))
             .args(args)
@@ -227,6 +238,105 @@ fn anchor_explain_shows_hashes_and_commit() {
     assert!(text.contains("reason=body_changed"), "{text}");
     assert!(text.contains("commit="), "{text}");
     assert!(!text.contains("commit=-"), "{text}");
+}
+
+#[test]
+fn anchor_explain_reports_the_commit_that_touched_the_symbol() {
+    let sb = Sandbox::new("explain-range");
+    let source = "fn foo() -> i32 { 1 }\n\nfn bar() -> i32 { 2 }\n";
+    std::fs::write(sb.repo().join("src.rs"), source).expect("write");
+    sb.commit("first");
+    let first = sb.rev("HEAD");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "foo range",
+        "--content",
+        "foo returns one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src.rs",
+    ]));
+
+    // `foo` changes, then only `bar` does: the file's last commit is not the
+    // commit that changed the anchored symbol.
+    std::fs::write(
+        sb.repo().join("src.rs"),
+        "fn foo() -> i32 { 2 }\n\nfn bar() -> i32 { 2 }\n",
+    )
+    .expect("write");
+    sb.commit("foo");
+    let symbol_commit = sb.rev("HEAD");
+    std::fs::write(
+        sb.repo().join("src.rs"),
+        "fn foo() -> i32 { 2 }\n\nfn bar() -> i32 { 3 }\n",
+    )
+    .expect("write");
+    sb.commit("bar");
+    let last = sb.rev("HEAD");
+    assert_ne!(first, symbol_commit, "the commits must differ");
+    assert_ne!(symbol_commit, last, "the commits must differ");
+    assert_ok(&sb.sai(&["anchor", "index"]));
+    assert_ok(&sb.sai(&["anchor", "refresh"]));
+
+    let explain = sb.sai(&["anchor", "explain", &memory]);
+    assert_ok(&explain);
+    let text = stdout(&explain);
+    assert!(text.contains("reason=body_changed"), "{text}");
+    assert!(text.contains(&format!("commit={symbol_commit}")), "{text}");
+    assert!(!text.contains(&format!("commit={last}")), "{text}");
+    assert!(!text.contains(&format!("commit={first}")), "{text}");
+    assert!(text.contains("scope=symbol"), "{text}");
+}
+
+#[test]
+fn anchor_explain_falls_back_to_the_file_commit() {
+    let sb = Sandbox::new("explain-fallback");
+    std::fs::write(
+        sb.repo().join("src.rs"),
+        "fn foo() -> i32 {\n    let x = 1;\n    x + 1\n}\n",
+    )
+    .expect("write");
+    sb.commit("first");
+    assert_ok(&sb.sai(&["anchor", "index", "--full"]));
+    assert_ok(&sb.sai(&[
+        "memory",
+        "save",
+        "--title",
+        "foo fallback",
+        "--content",
+        "foo adds one",
+    ]));
+    let memory = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(latest_memory(&sb.db()));
+    assert_ok(&sb.sai(&[
+        "anchor", "add", &memory, "--symbol", "foo", "--file", "src.rs",
+    ]));
+
+    // The symbol is gone and the file is shorter than its recorded range, so
+    // the range cannot bound the commit.
+    std::fs::write(sb.repo().join("src.rs"), "// gone\n").expect("write");
+    sb.commit("gone");
+    let last = sb.rev("HEAD");
+    assert_ok(&sb.sai(&["anchor", "index"]));
+    assert_ok(&sb.sai(&["anchor", "refresh"]));
+
+    let explain = sb.sai(&["anchor", "explain", &memory]);
+    assert_ok(&explain);
+    let text = stdout(&explain);
+    assert!(text.contains("orphaned"), "{text}");
+    assert!(text.contains(&format!("commit={last}")), "{text}");
+    assert!(text.contains("scope=file"), "{text}");
 }
 
 #[test]
