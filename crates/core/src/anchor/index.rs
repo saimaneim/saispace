@@ -352,13 +352,14 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     // delete another. Check its history before publishing the changed file:
     // the retirement refusal below would otherwise leave that file tombstoned
     // under the old commit marker, and a later run could skip it.
-    if !to_retire.is_empty()
+    if !full
+        && !to_retire.is_empty()
         && let Some(stored) = stored_commit.as_deref()
         && !history_intact(root, Some(stored), head.as_deref())
     {
         return Err(CoreError::Validation(format!(
             "checkout {} does not contain the indexed commit {stored}; refusing to retire its \
-             symbols",
+             symbols (run `sai anchor index --full` to trust this tree)",
             root.display()
         )));
     }
@@ -386,13 +387,14 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
             root.display()
         )));
     }
-    if !to_retire.is_empty()
+    if !full
+        && !to_retire.is_empty()
         && let Some(stored) = stored_commit.as_deref()
         && !history_intact(root, Some(stored), head.as_deref())
     {
         return Err(CoreError::Validation(format!(
             "checkout {} does not contain the indexed commit {stored}; refusing to retire its \
-             symbols",
+             symbols (run `sai anchor index --full` to trust this tree)",
             root.display()
         )));
     }
@@ -744,6 +746,19 @@ mod tests {
         .await
         .expect("count");
         assert_eq!(live, 1, "the previous checkout keeps its symbols");
+
+        // A full re-index is the explicit recovery after legitimate history
+        // rewriting: it trusts this tree and retires the old symbols.
+        index_repo(&db, dir.path(), true)
+            .await
+            .expect("a full re-index recovers");
+        let live: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM symbols WHERE file_path = 'lib.rs' AND removed_at IS NULL",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("count");
+        assert_eq!(live, 0, "the full re-index retires the old symbols");
     }
 
     #[tokio::test]

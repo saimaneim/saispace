@@ -791,6 +791,51 @@ fn crate_path_tails(text: &str) -> Vec<Vec<&str>> {
     tails
 }
 
+/// The crate root files that could declare a `#[path]` module for
+/// `file_path`. Binaries name their root after the target, so a module next
+/// to `src/bin/<name>/main.rs` belongs to that crate.
+fn crate_root_files(file_path: &str) -> Vec<String> {
+    let parts: Vec<&str> = file_path.split('/').collect();
+    let Some(src) = parts.iter().position(|part| *part == "src") else {
+        return Vec::new();
+    };
+    let relative = &parts[src + 1..];
+    if relative.first() == Some(&"bin") {
+        return match relative {
+            [_, file] => vec![format!("src/bin/{file}")],
+            [_, name, ..] => vec![format!("src/bin/{name}/main.rs")],
+            _ => Vec::new(),
+        };
+    }
+    vec!["src/lib.rs".to_string(), "src/main.rs".to_string()]
+}
+
+/// Whether the text declares a `#[path = "..."]` module.
+fn has_path_attribute(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(index) = rest.find('#') {
+        rest = &rest[index + 1..];
+        let Some(after_bracket) = rest.trim_start().strip_prefix('[') else {
+            continue;
+        };
+        if after_bracket.trim_start().starts_with("path") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the owning crate declares a `#[path]` module. The filename then
+/// does not prove the module binding, so symbol matching keeps the file anchor.
+fn crate_declares_path_modules(repo_root: &str, file_path: &str) -> bool {
+    crate_root_files(file_path).iter().any(|root_file| {
+        let AnchorFile::Bytes(bytes) = read_anchor_file(repo_root, root_file) else {
+            return false;
+        };
+        has_path_attribute(&String::from_utf8_lossy(&bytes))
+    })
+}
+
 /// The module path of a Rust file inside its crate: `src/db/run.rs` is
 /// `db::run`, `src/lib.rs` and `src/main.rs` are the root, and a `mod.rs`
 /// names its directory. `main` and `lib` name the root only at the crate
@@ -811,7 +856,15 @@ fn rust_module_path(file_path: &str) -> Option<String> {
         if below.is_empty() || below == ["main.rs"] {
             return Some(String::new());
         }
-        return modules_path(below);
+        // `lib.rs` next to a binary's `main.rs` is a module of that crate, not
+        // its root.
+        let (last, directories) = below.split_last()?;
+        let file = last.strip_suffix(".rs")?;
+        let mut modules = directories.to_vec();
+        if file != "mod" {
+            modules.push(file);
+        }
+        return Some(modules.join("::"));
     }
     modules_path(relative)
 }
@@ -2320,7 +2373,17 @@ impl Db {
             .bind(&file_path)
             .fetch_all(&mut *tx)
             .await?;
-            let Some((symbol_id, body_hash)) = backfill_match(&text, &symbols, &file_path) else {
+            let Some((symbol_id, body_hash)) =
+                (if symbols.iter().any(|(_, _, _, lang)| lang == "rust")
+                    && crate_declares_path_modules(&repo_root, &file_path)
+                {
+                    // A `#[path]` module makes the filename a poor module path:
+                    // keep the file anchor instead of guessing a binding.
+                    None
+                } else {
+                    backfill_match(&text, &symbols, &file_path)
+                })
+            else {
                 continue;
             };
             if symbol_has_no_body(&body_hash) {
@@ -2725,6 +2788,43 @@ mod tests {
         assert_eq!(rust_module_path("src/lib.rs"), Some(String::new()));
         assert_eq!(rust_module_path("src/main.rs"), Some(String::new()));
         assert_eq!(rust_module_path("src/db/mod.rs"), Some("db".to_string()));
+    }
+
+    #[test]
+    fn binary_sibling_lib_is_a_module() {
+        assert_eq!(
+            rust_module_path("src/bin/tool/main.rs"),
+            Some(String::new())
+        );
+        assert_eq!(
+            rust_module_path("src/bin/tool/lib.rs"),
+            Some("lib".to_string())
+        );
+        assert_eq!(
+            rust_module_path("src/bin/tool/db.rs"),
+            Some("db".to_string())
+        );
+        assert_eq!(rust_module_path("src/bin/tool.rs"), Some(String::new()));
+    }
+
+    #[test]
+    fn path_attributes_are_detected() {
+        assert!(has_path_attribute("#[path = \"api.rs\"]\nmod internal;"));
+        assert!(has_path_attribute("#[ path=\"api.rs\"] mod internal;"));
+        assert!(!has_path_attribute("#[derive(Debug)]\nmod normal;"));
+        assert!(!has_path_attribute("mod normal;"));
+    }
+
+    #[test]
+    fn crate_roots_include_binary_targets() {
+        assert_eq!(
+            crate_root_files("src/db/run.rs"),
+            ["src/lib.rs".to_string(), "src/main.rs".to_string()]
+        );
+        assert_eq!(
+            crate_root_files("src/bin/tool/lib.rs"),
+            ["src/bin/tool/main.rs".to_string()]
+        );
     }
 
     #[test]
