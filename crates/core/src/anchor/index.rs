@@ -642,7 +642,9 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    // APFS rejects non-UTF-8 names, so this scenario only exists on Linux-like
+    // filesystems.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_non_utf8_name_is_not_folded_into_another_key() {
         use std::os::unix::ffi::OsStrExt;

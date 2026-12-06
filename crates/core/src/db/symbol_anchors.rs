@@ -1659,6 +1659,7 @@ impl Db {
     ///
     /// Returns an error if the old anchor is missing or the new symbol is
     /// removed.
+    #[allow(clippy::too_many_lines)] // the kind-aware shortcut keeps one lock.
     pub async fn replace_symbol_anchor(
         &self,
         memory_id: Uuid,
@@ -1697,17 +1698,35 @@ impl Db {
                 ));
             }
         };
-        let exists: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2",
+        let exists: Option<String> = sqlx::query_scalar(
+            "SELECT anchor_kind FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2",
         )
         .bind(memory_id)
         .bind(new_symbol_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if exists.is_some() {
-            return Err(CoreError::Validation(
-                "the memory already anchors the destination symbol".to_string(),
-            ));
+        // Replacing with the binding the destination already has only needs to
+        // drop the old one: keeping the destination preserves its baseline.
+        if let Some(existing_kind) = exists {
+            if existing_kind != kind.as_str() {
+                return Err(CoreError::Validation(
+                    "the memory already anchors the destination symbol with another kind"
+                        .to_string(),
+                ));
+            }
+            let deleted =
+                sqlx::query("DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2")
+                    .bind(memory_id)
+                    .bind(old_symbol_id)
+                    .execute(&mut *tx)
+                    .await?;
+            if deleted.rows_affected() == 0 {
+                return Err(CoreError::Validation(format!(
+                    "memory {memory_id} has no anchor on the old symbol"
+                )));
+            }
+            tx.commit().await?;
+            return Ok(());
         }
         let deleted =
             sqlx::query("DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2")

@@ -285,6 +285,97 @@ async fn replacing_a_symbol_keeps_an_explicit_file_anchor() {
 }
 
 #[tokio::test]
+async fn replacing_onto_the_same_kind_keeps_the_destination_anchor() {
+    let repo = Repo::new();
+    repo.write(
+        "src/a.rs",
+        "pub fn first() -> u8 { 1 }\npub fn second() -> u8 { 2 }\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "pair", "first and second").await;
+    let first = anchor(&db, &repo, id, "src/a.rs", "first", AnchorKind::Body).await;
+    let second = anchor(&db, &repo, id, "src/a.rs", "second", AnchorKind::Body).await;
+    let before: (String, String) = sqlx::query_as(
+        "SELECT anchor_kind, anchor_hash FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2",
+    )
+    .bind(id)
+    .bind(second)
+    .fetch_one(db.pool())
+    .await
+    .expect("destination anchor");
+
+    db.replace_symbol_anchor(id, first, second, AnchorKind::Body)
+        .await
+        .expect("replacing with the same kind");
+
+    let bindings: Vec<i64> =
+        sqlx::query_scalar("SELECT symbol_id FROM symbol_anchors WHERE memory_id = ?1")
+            .bind(id)
+            .fetch_all(db.pool())
+            .await
+            .expect("bindings");
+    assert_eq!(bindings, vec![second]);
+    let after: (String, String) = sqlx::query_as(
+        "SELECT anchor_kind, anchor_hash FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2",
+    )
+    .bind(id)
+    .bind(second)
+    .fetch_one(db.pool())
+    .await
+    .expect("destination anchor");
+    assert_eq!(before, after, "the destination keeps its baseline");
+}
+
+#[tokio::test]
+async fn replacing_onto_another_kind_is_rejected() {
+    let repo = Repo::new();
+    repo.write(
+        "src/a.rs",
+        "pub fn first() -> u8 { 1 }\npub fn second() -> u8 { 2 }\n",
+    );
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "pair", "first and second").await;
+    let first = anchor(&db, &repo, id, "src/a.rs", "first", AnchorKind::Body).await;
+    let second = anchor(&db, &repo, id, "src/a.rs", "second", AnchorKind::Signature).await;
+
+    let err = db
+        .replace_symbol_anchor(id, first, second, AnchorKind::Body)
+        .await
+        .expect_err("a kind conflict must not replace");
+    assert!(format!("{err}").contains("another kind"));
+}
+
+#[tokio::test]
+async fn reanchor_rejects_a_root_outside_the_guarded_set() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn run() -> u8 { 1 }\n");
+    repo.commit("first");
+
+    let db = db().await;
+    index(&db, &repo, true).await;
+    let id = memory(&db, "guarded", "run returns one").await;
+    anchor(&db, &repo, id, "src/a.rs", "run", AnchorKind::Body).await;
+
+    let none: Vec<String> = Vec::new();
+    let err = db
+        .reanchor_memory_counts_in(id, Some(&none))
+        .await
+        .expect_err("an unguarded root must not be refreshed");
+    assert!(format!("{err}").contains("changed while refreshing"));
+
+    let allowed = vec![root(&repo)];
+    db.reanchor_memory_counts_in(id, Some(&allowed))
+        .await
+        .expect("a guarded root refreshes");
+}
+
+#[tokio::test]
 async fn an_anchor_is_rejected_when_the_index_no_longer_matches_the_file() {
     let repo = Repo::new();
     repo.write("src/lib.rs", "pub fn shared() -> u8 { 1 }\n");

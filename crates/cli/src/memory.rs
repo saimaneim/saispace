@@ -1273,7 +1273,7 @@ async fn get(db: &Db, id: &str, json: bool) -> CliResult<()> {
 
 /// Reindexes the repository behind a memory's symbol anchors, so a refresh
 /// never records hashes from an outdated index.
-async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
+async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<Vec<String>> {
     let symbols = db.symbol_anchor_status(id).await?;
     let roots: std::collections::BTreeSet<PathBuf> = symbols
         .iter()
@@ -1290,7 +1290,7 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
         .collect();
     if roots.is_empty() && file_roots.is_empty() {
         if symbols.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         return Err(CliError::Usage(
             "the anchored symbols have no repository; re-anchor them from their checkout"
@@ -1339,7 +1339,11 @@ async fn index_anchored_repo(db: &Db, id: Uuid) -> CliResult<()> {
         }
         eprintln!("warning: one anchored checkout could not be indexed: {err}");
     }
-    Ok(())
+    Ok(roots
+        .iter()
+        .chain(file_roots.iter())
+        .map(|root| saispace_core::db::memory_anchors::root_key(root))
+        .collect())
 }
 
 async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> CliResult<()> {
@@ -1350,8 +1354,8 @@ async fn anchors(db: &Db, refresh: Option<String>, limit: i64, json: bool) -> Cl
     }
     if let Some(raw) = refresh {
         let id = db.resolve_memory_id(&raw).await?;
-        index_anchored_repo(db, id).await?;
-        let (files, symbols) = db.reanchor_memory_counts(id).await?;
+        let allowed = index_anchored_repo(db, id).await?;
+        let (files, symbols) = db.reanchor_memory_counts_in(id, Some(&allowed)).await?;
         crate::out!(
             "{} re-anchored · {} file{} · {} symbol anchor{}",
             short_id(id),

@@ -2380,9 +2380,44 @@ impl Db {
     ///
     /// Returns an error when the memory has no anchors or no checkout is
     /// reachable.
-    #[allow(clippy::too_many_lines)] // one linear refresh pipeline.
     pub async fn reanchor_memory_counts(&self, memory_id: Uuid) -> CoreResult<(usize, usize)> {
+        self.reanchor_memory_counts_in(memory_id, None).await
+    }
+
+    /// Re-anchors only when every stored root is in `allowed_roots`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the memory has no anchors, no checkout is
+    /// reachable, or an anchor points outside `allowed_roots`.
+    #[allow(clippy::too_many_lines)] // one linear refresh pipeline.
+    pub async fn reanchor_memory_counts_in(
+        &self,
+        memory_id: Uuid,
+        allowed_roots: Option<&[String]>,
+    ) -> CoreResult<(usize, usize)> {
         let anchors = self.memory_anchors(memory_id).await?;
+        if let Some(allowed) = allowed_roots {
+            // The roots were checked before the write lock: a checkout swapped
+            // in between must not have its baselines rewritten.
+            let symbol_roots: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT s.repo_root FROM symbol_anchors a
+                 JOIN symbols s ON s.id = a.symbol_id WHERE a.memory_id = ?1",
+            )
+            .bind(memory_id)
+            .fetch_all(self.pool())
+            .await?;
+            let unknown = anchors
+                .iter()
+                .map(|anchor| &anchor.repo_root)
+                .chain(symbol_roots.iter())
+                .find(|root| !allowed.iter().any(|allowed| allowed == *root));
+            if let Some(root) = unknown {
+                return Err(crate::error::CoreError::Validation(format!(
+                    "the checkout {root} changed while refreshing; run again"
+                )));
+            }
+        }
         let symbol_anchors: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM symbol_anchors WHERE memory_id = ?1")
                 .bind(memory_id)
@@ -3115,7 +3150,9 @@ mod tests {
     async fn a_staged_change_keeps_the_old_row_when_the_baseline_is_installed() {
         let repo = tempfile::tempdir().expect("tempdir");
         let head = init_repo(repo.path());
-        let old_bytes = std::fs::read(repo.path().join("app.rs")).expect("read");
+        let old_bytes = read_anchor_file(&root_key(repo.path()), "app.rs")
+            .bytes()
+            .expect("read");
         let old_blob = commit_blob(repo.path(), &head, "app.rs").expect("blob");
 
         let db = Db::connect_in_memory().await.expect("db");

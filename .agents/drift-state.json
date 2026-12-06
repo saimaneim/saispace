@@ -15,10 +15,10 @@
   },
   {
     "link_id": "release-docs-drift",
-    "source_hash": "bb87d2b9b8e5b00a",
+    "source_hash": "381aa1f7d4a13370",
     "target_ref": "docs/build.md##Releases",
     "status": "acked",
-    "ack_reason": "glibc release build reinstalls an incomplete cached toolchain; docs unchanged"
+    "ack_reason": "v0.2.1 released with the assets and triggers already documented in build.md; only version bumps changed"
   },
   {
     "link_id": "rules-docs-drift",
