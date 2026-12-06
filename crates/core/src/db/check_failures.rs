@@ -109,6 +109,16 @@ impl Db {
             // caches each read. Keep the correctness check and profile before
             // narrowing it with a per-file query.
             let statuses = self.symbol_anchor_status(memory_id).await?;
+            // The status read is a separate snapshot from the candidate query:
+            // a memory superseded in between must not explain the finding.
+            let active: Option<bool> =
+                sqlx::query_scalar("SELECT superseded_by IS NULL FROM memories WHERE id = ?1")
+                    .bind(memory_id)
+                    .fetch_optional(self.pool())
+                    .await?;
+            if active != Some(true) {
+                continue;
+            }
             if statuses.iter().any(|status| {
                 status.repo_root == root
                     && status.file_path == file_path

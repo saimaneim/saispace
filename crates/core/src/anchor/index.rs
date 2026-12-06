@@ -96,6 +96,21 @@ fn checkout_available(root: &Path, git_checkout: bool) -> bool {
             || crate::db::memory_anchors::repo_root(root).is_some_and(|repo| repo == root))
 }
 
+/// Whether this checkout still shares the history the stored index saw. A
+/// checkout at the same path that is really a replacement repository must not
+/// retire files it never had.
+fn history_intact(root: &Path, stored: Option<&str>, head: Option<&str>) -> bool {
+    let Some(stored) = stored else {
+        return true;
+    };
+    crate::db::memory_anchors::git(root, &["cat-file", "-e", &format!("{stored}^{{commit}}")])
+        .is_some()
+        || head.is_some_and(|head| {
+            crate::db::memory_anchors::git(root, &["merge-base", "--is-ancestor", stored, head])
+                .is_some()
+        })
+}
+
 /// Indexes a repository. `full` reparses every supported file; the default
 /// only reparses files changed since the last indexed commit or without a
 /// current parser version.
@@ -116,7 +131,7 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     // it from a workspace that never used Git. Persisting that flag needs a
     // per-root settings row; until then only committed checkouts are guarded.
     let git_checkout = head.is_some() || stored_commit.is_some();
-    let last = if full { None } else { stored_commit };
+    let last = if full { None } else { stored_commit.clone() };
     let changed = if full {
         None
     } else {
@@ -185,6 +200,21 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
                 version != PARSER_VERSION || blob != &current_blob
             });
         if needs {
+            targets.push((relative.clone(), path.clone()));
+            continue;
+        }
+        // `meta` was read before `all_blobs`: another index may have parsed
+        // this file since. Skip only when the stored row still describes the
+        // bytes just hashed; a moved blob or parser must be parsed here.
+        let stored: Option<(String, String)> = sqlx::query_as(
+            "SELECT blob_sha, parser_version FROM symbol_parse_meta
+             WHERE repo_root = ?1 AND file_path = ?2",
+        )
+        .bind(&repo_root)
+        .bind(relative)
+        .fetch_optional(db.pool())
+        .await?;
+        if stored.is_none_or(|(blob, version)| version != PARSER_VERSION || blob != current_blob) {
             targets.push((relative.clone(), path.clone()));
         }
     }
@@ -339,6 +369,16 @@ pub async fn index_repo(db: &Db, root: &Path, full: bool) -> CoreResult<IndexRep
     if !to_retire.is_empty() && !checkout_available(root, git_checkout) {
         return Err(CoreError::Validation(format!(
             "checkout {} is no longer available; refusing to retire its symbols",
+            root.display()
+        )));
+    }
+    if !to_retire.is_empty()
+        && let Some(stored) = stored_commit.as_deref()
+        && !history_intact(root, Some(stored), head.as_deref())
+    {
+        return Err(CoreError::Validation(format!(
+            "checkout {} does not contain the indexed commit {stored}; refusing to retire its \
+             symbols",
             root.display()
         )));
     }
@@ -636,6 +676,58 @@ mod tests {
             .expect("incremental");
         assert_eq!(second.parsed, 0);
         assert_eq!(second.skipped, 1);
+    }
+
+    #[tokio::test]
+    async fn a_replacement_checkout_does_not_retire_the_previous_symbols() {
+        let dir = repo();
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        index_repo(&db, dir.path(), true).await.expect("index");
+
+        // A different repository appears at the same path: its history has
+        // never contained the commit the index stored.
+        std::fs::remove_dir_all(dir.path().join(".git")).expect("remove git");
+        std::fs::remove_file(dir.path().join("lib.rs")).expect("remove source");
+        let run = |args: &[&str]| {
+            let mut command = Command::new("git");
+            command
+                .args(["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"])
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com");
+            for var in crate::git_history::REPO_ENV_VARS {
+                command.env_remove(var);
+            }
+            assert!(command.status().expect("git").success());
+        };
+        run(&["init", "-q", "--template="]);
+        std::fs::write(dir.path().join("new.rs"), "pub fn new() -> i32 { 1 }\n").expect("write");
+        run(&["add", "."]);
+        run(&[
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=.git/no-hooks",
+            "commit",
+            "-qm",
+            "replacement",
+        ]);
+
+        let err = index_repo(&db, dir.path(), false)
+            .await
+            .expect_err("refuse to retire");
+        assert!(err.to_string().contains("refusing to retire"), "{err}");
+        let live: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM symbols WHERE file_path = 'lib.rs' AND removed_at IS NULL",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("count");
+        assert_eq!(live, 1, "the previous checkout keeps its symbols");
     }
 
     #[tokio::test]

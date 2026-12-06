@@ -47,6 +47,21 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&git_bytes(repo, args)).into_owned()
 }
 
+/// Whether the index walker would skip this path: sampling a file that never
+/// enters the index makes its symbols unanchorable.
+fn index_ignores(repo: &Path, file: &str) -> bool {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo)
+        .args(["check-ignore", "--no-index", "-q", "--", file])
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for var in saispace_core::git_history::REPO_ENV_VARS {
+        command.env_remove(var);
+    }
+    command.status().is_ok_and(|status| status.success())
+}
+
 /// Shallow clone next to the test's temp files. `depth` bounds the history
 /// that the corpus may walk.
 fn clone_repo(source: &std::ffi::OsStr, depth: usize) -> (tempfile::TempDir, PathBuf) {
@@ -145,6 +160,7 @@ async fn anchor_corpus_real_history() {
         .filter(|path| !path.is_empty())
         .filter_map(|path| std::str::from_utf8(path).ok())
         .filter(|path| Lang::from_path(Path::new(path)).is_some())
+        .filter(|path| !index_ignores(&repo, path))
         .take(20)
         .map(str::to_string)
         .collect();
@@ -162,6 +178,10 @@ async fn anchor_corpus_real_history() {
     let mut old: HashMap<(String, String, String), ParsedSymbol> = HashMap::new();
     let mut eligible = Vec::new();
     for file in &changed {
+        // The index runs at this commit: a path ignored here is not sampled.
+        if index_ignores(&repo, file) {
+            continue;
+        }
         let saispace_core::db::memory_anchors::AnchorFile::Bytes(bytes) =
             saispace_core::db::memory_anchors::read_anchor_file_path(&repo, file)
         else {

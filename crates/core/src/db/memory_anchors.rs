@@ -172,6 +172,13 @@ fn staged_paths(root: &Path) -> Option<BTreeSet<String>> {
     )
 }
 
+/// Whether the index still has no staged change for the anchored path.
+fn staged_clean(anchor: &MemoryAnchor) -> bool {
+    native_root(&anchor.repo_root)
+        .and_then(|root| staged_paths(&root))
+        .is_some_and(|paths| !paths.contains(&anchor.file_path))
+}
+
 /// The blob of `file` at `commit`, only when that path names a regular file.
 pub(crate) fn commit_blob(root: &Path, commit: &str, file: &str) -> Option<String> {
     let entry = git(
@@ -374,18 +381,32 @@ pub(crate) fn symlink_hash(path: &Path) -> Option<String> {
 /// and an edit behind the link change the anchor.
 pub(crate) fn symlink_baseline(root: &str, file: &str) -> Option<String> {
     let root = native_root(root)?;
-    // Read every link component and the target twice: a retarget between the
-    // reads must not produce a mixed baseline.
+    // Read every link component, the target and the index entry twice: a
+    // retarget between the reads must not produce a mixed baseline.
     let first_links = path_link_hashes(&root, file)?;
     let first_target = current_blob_path(&root, file)?;
+    let first_index = index_entry(&root, file)?;
     let second_links = path_link_hashes(&root, file)?;
     let second_target = current_blob_path(&root, file)?;
-    if first_links != second_links || first_target != second_target {
+    let second_index = index_entry(&root, file)?;
+    if first_links != second_links || first_target != second_target || first_index != second_index {
         return None;
     }
     let mut parts = first_links;
     parts.push(first_target);
+    // A link attached while staged may never have been committed: compare the
+    // index entry saved with it, not whatever HEAD still holds.
+    parts.push(format!("index:{}", first_index.trim()));
     Some(parts.join("|"))
+}
+
+/// The staged index entry for `file`: a staged symlink keeps its saved entry
+/// even when HEAD never had it.
+fn index_entry(root: &Path, file: &str) -> Option<String> {
+    git(
+        root,
+        &["--literal-pathspecs", "ls-files", "--stage", "--", file],
+    )
 }
 
 fn path_component_text(part: &std::ffi::OsStr) -> String {
@@ -572,6 +593,11 @@ pub fn read_anchor_file(root: &str, file: &str) -> AnchorFile {
 
 #[must_use]
 pub fn read_anchor_file_path(root: &Path, file: &str) -> AnchorFile {
+    // A checkout replaced by a symlink resolves to another repository: reading
+    // through it would attribute that checkout's bytes to this stored root.
+    if is_symlink(root) {
+        return AnchorFile::Unreadable;
+    }
     let joined = root.join(file);
     let Ok(canonical_root) = root.canonicalize() else {
         // A missing or unmounted checkout is unverifiable, not a deleted file.
@@ -1199,7 +1225,6 @@ fn file_anchor_state(
                     symlink_baseline(&anchor.repo_root, &anchor.file_path),
                     anchor.blob_sha.as_ref(),
                 ) && &current == saved
-                    && !symlink_index_changed(&anchor.repo_root, &anchor.file_path)
                 {
                     AnchorState::Fresh
                 } else {
@@ -1318,7 +1343,9 @@ async fn refresh_root_allowed(
     .bind(repo_root)
     .fetch_optional(&mut *tx)
     .await?;
-    Ok(stored.is_none() && !path.join(".git").exists())
+    // A plain workspace that became a symlink resolves to another directory:
+    // refreshing through it would copy that workspace's index into this key.
+    Ok(stored.is_none() && !path.join(".git").exists() && root_key(&path) == repo_root)
 }
 
 /// What a refresh may do with one file anchor.
@@ -1598,17 +1625,20 @@ async fn insert_refreshed(
             restore_refreshed(tx, memory_id, anchor, now).await?;
             continue;
         }
-        if *baseline == "commit"
-            && digest.is_some()
-            && !native_root(&anchor.repo_root).is_some_and(|root| {
-                matches!(
-                    read_anchor_file_path(&root, &anchor.file_path),
-                    AnchorFile::Bytes(_)
-                )
-            })
-        {
-            restore_refreshed(tx, memory_id, anchor, now).await?;
-            continue;
+        if *baseline == "commit" {
+            // The observation predates the write lock: a staged edit that
+            // appeared since makes the live verdict reject this baseline.
+            let readable = digest.is_none()
+                || native_root(&anchor.repo_root).is_some_and(|root| {
+                    matches!(
+                        read_anchor_file_path(&root, &anchor.file_path),
+                        AnchorFile::Bytes(_)
+                    )
+                });
+            if !staged_clean(anchor) || !readable {
+                restore_refreshed(tx, memory_id, anchor, now).await?;
+                continue;
+            }
         }
         let blob = (*blob).clone();
         sqlx::query(
@@ -1670,6 +1700,17 @@ async fn delete_refreshed_rows(
                 ))
         {
             // The checkout vanished or the file returned: keep the row.
+            continue;
+        }
+        if matches!(
+            check,
+            AnchorCheck::Refresh {
+                baseline: "commit",
+                ..
+            }
+        ) && !staged_clean(anchor)
+        {
+            // A staged edit appeared after the snapshot: keep the old row.
             continue;
         }
         if matches!(
@@ -1905,6 +1946,11 @@ impl Db {
                     } else {
                         cwd.join(raw)
                     };
+                    // A directory has no blob: anchoring it would store a row
+                    // that can never be compared.
+                    if !candidate.is_file() {
+                        return None;
+                    }
                     relative_posix(&repo, &candidate)
                 })
                 .collect();
@@ -2069,6 +2115,7 @@ impl Db {
     /// # Errors
     ///
     /// Returns an error if the anchors cannot be read.
+    #[allow(clippy::too_many_lines)] // one snapshot, then file and symbol verdicts.
     pub async fn anchor_states(
         &self,
         memory_ids: &[Uuid],
@@ -2098,8 +2145,12 @@ impl Db {
         // Coverage comes from the live verdict, not the stored tombstone: a
         // restored symbol must not let its backfill file row count as stale.
         let mut hashes: FileHashes = HashMap::new();
-        let file_rows: BTreeSet<(Uuid, String, String)> = rows
+        // A backfill row reports a removal for its file. An explicit row only
+        // covers the symbol when it already reports a change: a fresh one must
+        // not hide the orphaned verdict of its symbol.
+        let mut covered: BTreeSet<(Uuid, String, String)> = rows
             .iter()
+            .filter(|anchor| anchor.origin == "backfill")
             .map(|anchor| {
                 (
                     anchor.memory_id,
@@ -2108,20 +2159,11 @@ impl Db {
                 )
             })
             .collect();
-        let (symbol_states, symbol_files) =
-            Self::evaluate_symbol_anchor_inputs(symbol_rows, &indexed, &file_rows, &mut hashes);
-        let covered = &symbol_files;
         // One diff per (repo, commit), and only for anchors with no blob to
         // compare: a batch of hits usually shares both.
         let mut changed: HashMap<(String, String), Option<BTreeSet<String>>> = HashMap::new();
         for anchor in &rows {
-            if anchor.origin == "backfill"
-                && covered.contains(&(
-                    anchor.memory_id,
-                    anchor.repo_root.clone(),
-                    anchor.file_path.clone(),
-                ))
-            {
+            if anchor.origin == "backfill" {
                 continue;
             }
             if needs_diff(anchor.blob_sha.as_deref(), &anchor.baseline_kind) {
@@ -2133,9 +2175,45 @@ impl Db {
         for ((root, commit), paths) in &mut changed {
             *paths = changed_paths(Path::new(root), commit);
         }
+        let mut file_states: HashMap<(Uuid, String, String), AnchorState> = HashMap::new();
+        for anchor in &rows {
+            if anchor.origin == "backfill" {
+                continue;
+            }
+            let key = (
+                anchor.memory_id,
+                anchor.repo_root.clone(),
+                anchor.file_path.clone(),
+            );
+            let state = file_anchor_state(anchor, &changed, &mut hashes, None, None);
+            if state != AnchorState::Fresh {
+                covered.insert(key.clone());
+            }
+            file_states.insert(key, state);
+        }
+        let (symbol_states, symbol_files) =
+            Self::evaluate_symbol_anchor_inputs(symbol_rows, &indexed, &covered, &mut hashes);
+        // A backfill row the live symbol does not suppress still needs its diff.
+        for anchor in &rows {
+            if anchor.origin != "backfill"
+                || symbol_files.contains(&(
+                    anchor.memory_id,
+                    anchor.repo_root.clone(),
+                    anchor.file_path.clone(),
+                ))
+            {
+                continue;
+            }
+            if needs_diff(anchor.blob_sha.as_deref(), &anchor.baseline_kind) {
+                let key = (anchor.repo_root.clone(), anchor.head.clone());
+                changed
+                    .entry(key.clone())
+                    .or_insert_with(|| changed_paths(Path::new(&key.0), &key.1));
+            }
+        }
 
         let mut states: HashMap<Uuid, AnchorState> = HashMap::new();
-        for anchor in rows {
+        for anchor in &rows {
             // The symbol verdict is the finer one for its own file: a comment
             // elsewhere in it must not make the memory stale.
             if anchor.origin == "backfill"
@@ -2147,7 +2225,15 @@ impl Db {
             {
                 continue;
             }
-            let state = file_anchor_state(&anchor, &changed, &mut hashes, None, None);
+            let key = (
+                anchor.memory_id,
+                anchor.repo_root.clone(),
+                anchor.file_path.clone(),
+            );
+            let state = file_states
+                .get(&key)
+                .copied()
+                .unwrap_or_else(|| file_anchor_state(anchor, &changed, &mut hashes, None, None));
             states
                 .entry(anchor.memory_id)
                 .and_modify(|current| *current = current.worst(state))
@@ -2810,8 +2896,297 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::models::{MemoryKind, SaveMemoryInput};
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let mut command = Command::new("git");
+        command
+            .args(["-c", "commit.gpgSign=false"])
+            .args(["-c", "core.hooksPath=.git/no-hooks"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com");
+        for var in crate::git_history::REPO_ENV_VARS {
+            command.env_remove(var);
+        }
+        let output = command.output().expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn init_repo(dir: &Path) -> String {
+        git(dir, &["init", "-q"]);
+        std::fs::write(dir.join("app.rs"), "fn main() {}\n").expect("write");
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-qm", "first"]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    async fn save_note(db: &Db, title: &str) -> Uuid {
+        db.save_memory(SaveMemoryInput {
+            project_id: None,
+            project_name: None,
+            kind: MemoryKind::Note,
+            title: title.to_string(),
+            content: "Anchored to a file.".to_string(),
+            topic_key: None,
+        })
+        .await
+        .expect("save")
+        .id
+    }
+
     #[cfg(unix)]
-    use super::path_link_hashes;
+    #[test]
+    fn a_checkout_replaced_by_a_symlink_is_unreadable() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::tempdir().expect("tempdir");
+        let target = outer.path().join("target");
+        std::fs::create_dir(&target).expect("target");
+        std::fs::write(target.join("app.rs"), "fn main() {}\n").expect("write");
+        symlink(&target, outer.path().join("checkout")).expect("root symlink");
+
+        assert!(matches!(
+            read_anchor_file_path(&outer.path().join("checkout"), "app.rs"),
+            AnchorFile::Unreadable
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_staged_symlink_anchor_stays_fresh() {
+        use std::os::unix::fs::symlink;
+
+        let repo = tempfile::tempdir().expect("tempdir");
+        init_repo(repo.path());
+        std::fs::write(repo.path().join("one.rs"), "fn one() {}\n").expect("one");
+        std::fs::write(repo.path().join("two.rs"), "fn two() {}\n").expect("two");
+        symlink("one.rs", repo.path().join("link.rs")).expect("link");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-qm", "link"]);
+
+        // Stage a retarget and attach the link while the index, not HEAD,
+        // holds the new target.
+        std::fs::remove_file(repo.path().join("link.rs")).expect("unlink");
+        symlink("two.rs", repo.path().join("link.rs")).expect("retarget");
+        git(repo.path(), &["add", "link.rs"]);
+
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        let id = save_note(&db, "Staged link").await;
+        db.anchor_memory(id, repo.path(), &["link.rs".to_string()])
+            .await
+            .expect("anchor");
+        assert_eq!(
+            db.anchor_states(&[id]).await.expect("states").get(&id),
+            Some(&AnchorState::Fresh)
+        );
+
+        // The worktree link is unchanged; only the staged entry differs.
+        std::fs::remove_file(repo.path().join("link.rs")).expect("unlink");
+        symlink("one.rs", repo.path().join("link.rs")).expect("stage one");
+        git(repo.path(), &["add", "link.rs"]);
+        std::fs::remove_file(repo.path().join("link.rs")).expect("unlink");
+        symlink("two.rs", repo.path().join("link.rs")).expect("restore two");
+        assert_eq!(
+            db.anchor_states(&[id]).await.expect("states").get(&id),
+            Some(&AnchorState::Stale),
+            "a different staged entry is a change"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_workspace_replaced_by_a_symlink_cannot_refresh() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::tempdir().expect("tempdir");
+        let workspace = outer.path().join("workspace");
+        std::fs::create_dir(&workspace).expect("workspace");
+        std::fs::write(workspace.join("app.rs"), "fn main() {}\n").expect("write");
+        let key = root_key(&workspace);
+
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        let mut tx = db.pool().begin().await.expect("tx");
+        assert!(
+            refresh_root_allowed(&mut tx, &key)
+                .await
+                .expect("plain workspace"),
+            "a workspace that never stored a commit may refresh"
+        );
+
+        let target = outer.path().join("target");
+        std::fs::create_dir(&target).expect("target");
+        std::fs::remove_dir_all(&workspace).expect("remove workspace");
+        symlink(&target, &workspace).expect("replace with symlink");
+        assert!(
+            !refresh_root_allowed(&mut tx, &key)
+                .await
+                .expect("symlinked workspace"),
+            "a workspace replaced by a symlink is another directory"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_directory_is_not_an_explicit_file_anchor() {
+        let repo = tempfile::tempdir().expect("tempdir");
+        init_repo(repo.path());
+        std::fs::create_dir(repo.path().join("src")).expect("src");
+        std::fs::write(repo.path().join("src/a.rs"), "fn a() {}\n").expect("write");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-qm", "src"]);
+
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        let id = save_note(&db, "Directory").await;
+        let err = db
+            .anchor_memory(id, repo.path(), &["src".to_string()])
+            .await
+            .expect_err("a directory has no blob");
+        assert!(err.to_string().contains("none of these files"), "{err}");
+        let anchors = db.memory_anchors(id).await.expect("anchors");
+        assert_eq!(anchors, Vec::new());
+    }
+
+    #[tokio::test]
+    async fn an_explicit_file_anchor_does_not_hide_an_orphaned_symbol() {
+        use crate::anchor::index_repo;
+
+        let repo = tempfile::tempdir().expect("tempdir");
+        init_repo(repo.path());
+        std::fs::create_dir(repo.path().join("src")).expect("src");
+        std::fs::write(
+            repo.path().join("src/lib.rs"),
+            "pub fn gone() -> u8 { 1 }\n",
+        )
+        .expect("write");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-qm", "lib"]);
+
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        index_repo(&db, repo.path(), true).await.expect("index");
+        let id = save_note(&db, "Gone").await;
+        db.anchor_memory(id, repo.path(), &["src/lib.rs".to_string()])
+            .await
+            .expect("file anchor");
+        let symbol_id: i64 = sqlx::query_scalar(
+            "SELECT id FROM symbols WHERE file_path = 'src/lib.rs'
+             AND qualified_name = 'gone' AND removed_at IS NULL",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("symbol");
+        db.add_symbol_anchor(id, symbol_id, AnchorKind::Body)
+            .await
+            .expect("symbol anchor");
+
+        // The file still matches its anchor while the index tombstones the
+        // symbol: only the fresh explicit row could hide the removal.
+        sqlx::query("UPDATE symbols SET removed_at = 'now' WHERE id = ?1")
+            .bind(symbol_id)
+            .execute(db.pool())
+            .await
+            .expect("tombstone");
+
+        assert_eq!(
+            db.anchor_states(&[id]).await.expect("states").get(&id),
+            Some(&AnchorState::Orphaned),
+            "a fresh file attachment must not hide the removed symbol"
+        );
+        assert_eq!(
+            db.memory_anchors_live(id).await.expect("live")[0].state,
+            AnchorState::Fresh,
+            "the explicit row itself stays fresh"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_staged_change_keeps_the_old_row_when_the_baseline_is_installed() {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let head = init_repo(repo.path());
+        let old_bytes = std::fs::read(repo.path().join("app.rs")).expect("read");
+        let old_blob = commit_blob(repo.path(), &head, "app.rs").expect("blob");
+
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        let id = save_note(&db, "Staged install").await;
+        sqlx::query(
+            "INSERT INTO memory_anchors
+               (memory_id, repo_root, file_path, anchor_commit, blob_sha, baseline_kind,
+                origin, staleness_state, created_at)
+             VALUES (?1, ?2, 'app.rs', ?3, ?4, 'commit', 'selected', 'stale', 'now')",
+        )
+        .bind(id)
+        .bind(root_key(repo.path()))
+        .bind(&head)
+        .bind(&old_blob)
+        .execute(db.pool())
+        .await
+        .expect("old row");
+
+        // Stage a change and put the anchored bytes back in the worktree.
+        std::fs::write(repo.path().join("app.rs"), "fn main() { changed(); }\n").expect("edit");
+        git(repo.path(), &["add", "app.rs"]);
+        std::fs::write(repo.path().join("app.rs"), &old_bytes).expect("restore");
+
+        let anchor = MemoryAnchor {
+            repo_root: root_key(repo.path()),
+            file_path: "app.rs".to_string(),
+            anchor_commit: head.clone(),
+            blob_sha: Some(old_blob.clone()),
+            baseline_kind: "commit".to_string(),
+            origin: "selected".to_string(),
+            state: AnchorState::Stale,
+        };
+        let blob = Some(old_blob.clone());
+        let digest = Some(blake3::hash(&old_bytes).to_hex().to_string());
+        let key = (anchor.repo_root.clone(), anchor.file_path.clone());
+        let keys: BTreeSet<(String, String)> = [key].into();
+        let checks = [(
+            &anchor,
+            AnchorCheck::Refresh {
+                commit: head.clone(),
+                blob: blob.clone(),
+                baseline: "commit",
+                digest: digest.clone(),
+            },
+        )];
+
+        let mut tx = db.pool().begin().await.expect("tx");
+        let deleted = delete_refreshed_rows(&mut tx, id, &checks, &keys)
+            .await
+            .expect("delete");
+        assert!(deleted.is_empty(), "a staged change keeps the old row");
+        let refreshed: Vec<RefreshedRow<'_>> = vec![(&anchor, &head, &blob, "commit", &digest)];
+        let (inserted, advanced) = insert_refreshed(&mut tx, id, &refreshed, &keys, Utc::now())
+            .await
+            .expect("insert");
+        tx.commit().await.expect("commit");
+
+        assert_eq!(inserted, 0, "the refreshed row is not installed");
+        assert!(advanced.is_empty());
+        let (blob, state): (Option<String>, String) = sqlx::query_as(
+            "SELECT blob_sha, staleness_state FROM memory_anchors
+             WHERE memory_id = ?1 AND file_path = 'app.rs'",
+        )
+        .bind(id)
+        .fetch_one(db.pool())
+        .await
+        .expect("row");
+        assert_eq!(blob, Some(old_blob), "the old row survives");
+        assert_eq!(state, "stale");
+    }
 
     #[cfg(unix)]
     #[test]
