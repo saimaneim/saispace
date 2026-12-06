@@ -562,6 +562,9 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
     }
     // The row is committed at this point, so its activity must be recorded
     // even when the supersede check rejects the replacement.
+    // The save is committed, so its anchors must match the stored content even
+    // when the activity record or the supersede check fails.
+    anchor_saved(db, &saved, project.as_ref(), &files).await;
     let action = if saved.created_at == saved.updated_at {
         ActionKind::Create
     } else {
@@ -576,15 +579,14 @@ async fn save(db: &Db, request: SaveRequest) -> CliResult<Uuid> {
         details: Some(serde_json::json!({ "title": saved.title })),
     })
     .await?;
-    // The save is committed, so its anchors must match the stored content even
-    // when the supersede check rejects the replacement.
-    anchor_saved(db, &saved, project.as_ref(), &files).await;
+    // Print before the supersede check: a rejected save still tells the caller
+    // which committed row to reconcile.
+    print_memory_line(&saved);
     if let Some(old) = supersedes
         && old != saved.id
     {
         validate_supersede(db, old, &saved, personal).await?;
     }
-    print_memory_line(&saved);
     // Replacing a topic updates that row, so only a different id is archived.
     if let Some(old) = supersedes
         && old != saved.id
