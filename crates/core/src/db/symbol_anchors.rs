@@ -490,7 +490,8 @@ fn backfill_match(
                     rest.replace_range(range, &blank);
                 }
                 if lang.as_str() == "rust" {
-                    for range in crate_mentions(text, &spelling, crate_module.as_deref())
+                    let crate_ranges = crate_mentions(text, &spelling, crate_module.as_deref())?;
+                    for range in crate_ranges
                         .into_iter()
                         .chain(self_mentions(text, &spelling))
                     {
@@ -538,8 +539,8 @@ fn backfill_match(
                 spellings.into_iter().any(|spelling| {
                     !qualified_mentions(text, &spelling).is_empty()
                         || (is_rust
-                            && (!crate_mentions(text, &spelling, crate_module.as_deref())
-                                .is_empty()
+                            && (crate_mentions(text, &spelling, crate_module.as_deref())
+                                .is_some_and(|ranges| !ranges.is_empty())
                                 || !self_mentions(text, &spelling).is_empty()))
                 }) || (name.contains("::")
                     && dotted_paths(lang)
@@ -723,38 +724,105 @@ fn match_path(text: &str, start: usize, first_len: usize, parts: &[&str]) -> Opt
 /// `crate::name` paths. `src/db/run.rs` only matches
 /// `crate::db::run::name`: a `crate::` reference is relative to the crate root,
 /// so resolving it through this file's module path keeps it from selecting a
-/// same-named item in another module. A file outside a crate's `src`
-/// directory has no resolvable module path, so it keeps its file attachment.
+/// same-named item in another module.
+///
+/// `None` means a `crate::` path may name this declaration but cannot be
+/// proven to: the file has no module path, or the stored method key drops the
+/// `mod` around it. Callers then keep the file anchor instead of selecting
+/// another mention.
 fn crate_mentions(
     text: &str,
     name: &str,
     module_path: Option<&str>,
-) -> Vec<std::ops::Range<usize>> {
+) -> Option<Vec<std::ops::Range<usize>>> {
+    let module: Vec<&str> = module_path.map_or_else(Vec::new, |path| {
+        path.split("::").filter(|part| !part.is_empty()).collect()
+    });
+    let name_parts: Vec<&str> = name.split("::").collect();
+    let may_name = crate_path_tails(text)
+        .iter()
+        .any(|tail| tail.starts_with(&module) && tail.ends_with(&name_parts));
+    if may_name && (module_path.is_none() || name.contains("::")) {
+        return None;
+    }
     let Some(module_path) = module_path else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let full_path = if module_path.is_empty() {
         name.to_string()
     } else {
         format!("{module_path}::{name}")
     };
-    path_mentions(text, "crate::", &full_path)
+    Some(path_mentions(text, "crate::", &full_path))
+}
+
+/// The `::`-separated components after each `crate::` token, skipping bracket
+/// property keys, where the text names another object's property.
+fn crate_path_tails(text: &str) -> Vec<Vec<&str>> {
+    let mut tails = Vec::new();
+    for (start, _) in text.match_indices("crate::") {
+        if text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(identifier_continue)
+            || inside_property_key(text, start)
+        {
+            continue;
+        }
+        let mut components = Vec::new();
+        let mut rest = text[start + "crate::".len()..].trim_start();
+        loop {
+            // A raw identifier's `#` stays inside its component.
+            let len = rest
+                .find(|character: char| !(identifier_continue(character) || character == '#'))
+                .unwrap_or(rest.len());
+            if len == 0 {
+                break;
+            }
+            components.push(&rest[..len]);
+            rest = rest[len..].trim_start();
+            let Some(after) = rest.strip_prefix("::") else {
+                break;
+            };
+            rest = after.trim_start();
+        }
+        tails.push(components);
+    }
+    tails
 }
 
 /// The module path of a Rust file inside its crate: `src/db/run.rs` is
 /// `db::run`, `src/lib.rs` and `src/main.rs` are the root, and a `mod.rs`
-/// names its directory. `src/bin` holds separate crate roots, so it has no
-/// resolvable path.
+/// names its directory. `main` and `lib` name the root only at the crate
+/// root, so `src/db/main.rs` is `db::main`.
+///
+/// `src/bin/<name>.rs` and `src/bin/<name>/main.rs` root their own binary
+/// crate, so their modules resolve from there. A crate boundary with two `src`
+/// components is ambiguous, and no module path keeps the file attachment.
 fn rust_module_path(file_path: &str) -> Option<String> {
     let parts: Vec<&str> = file_path.split('/').collect();
     let src = parts.iter().rposition(|part| *part == "src")?;
-    let relative = parts.get(src + 1..)?;
-    let file = relative.last()?.strip_suffix(".rs")?;
-    if relative.first() == Some(&"bin") {
+    if parts[..src].contains(&"src") {
         return None;
     }
-    let mut modules = relative[..relative.len().saturating_sub(1)].to_vec();
-    if !matches!(file, "lib" | "main" | "mod") {
+    let relative = parts.get(src + 1..)?;
+    if relative.first() == Some(&"bin") {
+        let below = relative.get(2..)?;
+        if below.is_empty() || below == ["main.rs"] {
+            return Some(String::new());
+        }
+        return modules_path(below);
+    }
+    modules_path(relative)
+}
+
+/// The modules a `.rs` file names below its crate root, with `mod.rs` naming
+/// its directory and a root `lib.rs` or `main.rs` naming none.
+fn modules_path(relative: &[&str]) -> Option<String> {
+    let (last, directories) = relative.split_last()?;
+    let file = last.strip_suffix(".rs")?;
+    let mut modules = directories.to_vec();
+    if !(modules.is_empty() && matches!(file, "lib" | "main")) && file != "mod" {
         modules.push(file);
     }
     Some(modules.join("::"))
@@ -777,7 +845,7 @@ fn path_mentions(text: &str, prefix: &str, name: &str) -> Vec<std::ops::Range<us
             let right = &text[range.end..];
             let right_ok =
                 !right.chars().next().is_some_and(identifier_continue) && path_ends(right);
-            left_ok && right_ok
+            left_ok && right_ok && !inside_property_key(text, range.start)
         })
         .collect()
 }
@@ -1714,6 +1782,11 @@ impl Db {
                         .to_string(),
                 ));
             }
+            // Replacing a symbol with itself keeps its baseline: deleting the
+            // old anchor would drop the destination too.
+            if old_symbol_id == new_symbol_id {
+                return Ok(());
+            }
             let deleted =
                 sqlx::query("DELETE FROM symbol_anchors WHERE memory_id = ?1 AND symbol_id = ?2")
                     .bind(memory_id)
@@ -2543,8 +2616,115 @@ mod tests {
         )];
         assert_eq!(
             backfill_match("Call crate::api::Client::run()", &api, "src/api.rs"),
-            Some((2, "body2".to_string()))
+            None,
+            "a method key drops its enclosing mod, so the crate path proves nothing"
         );
+    }
+
+    #[test]
+    fn bin_roots_do_not_promote_an_unproven_crate_method() {
+        let symbols = vec![
+            (
+                1,
+                "Client::run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "reset".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match(
+                "Call crate::Client::run() before reset()",
+                &symbols,
+                "src/bin/tool.rs"
+            ),
+            None,
+            "the method key proves nothing, so reset must not drop the file anchor"
+        );
+        let only = vec![(
+            3,
+            "reset".to_string(),
+            "body3".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call crate::reset()", &only, "src/bin/tool.rs"),
+            Some((3, "body3".to_string())),
+            "a bin root resolves crate paths from its own top level"
+        );
+    }
+
+    #[test]
+    fn nested_module_methods_do_not_match_a_crate_path() {
+        let symbols = vec![
+            (
+                1,
+                "Client::run".to_string(),
+                "body1".to_string(),
+                "rust".to_string(),
+            ),
+            (
+                2,
+                "reset".to_string(),
+                "body2".to_string(),
+                "rust".to_string(),
+            ),
+        ];
+        assert_eq!(
+            backfill_match(
+                "Call crate::api::Client::run() before reset()",
+                &symbols,
+                "src/api.rs"
+            ),
+            None,
+            "`Client::run` in `mod internal` also stores `Client::run`"
+        );
+        assert_eq!(
+            backfill_match("Call Client::run()", &symbols, "src/api.rs"),
+            Some((1, "body1".to_string())),
+            "a plain qualified mention still names the method"
+        );
+    }
+
+    #[test]
+    fn bracketed_property_keys_do_not_match_crate_paths() {
+        let symbols = vec![(
+            1,
+            "run".to_string(),
+            "body1".to_string(),
+            "rust".to_string(),
+        )];
+        assert_eq!(
+            backfill_match("Call client[\"crate::api::run\"]()", &symbols, "src/api.rs"),
+            None,
+            "a bracket key names another object's property"
+        );
+        assert_eq!(
+            backfill_match("Call crate::api::run()", &symbols, "src/api.rs"),
+            Some((1, "body1".to_string()))
+        );
+    }
+
+    #[test]
+    fn ambiguous_crate_boundaries_have_no_module_path() {
+        assert_eq!(rust_module_path("src/src/api.rs"), None);
+        assert_eq!(rust_module_path("src/api.rs"), Some("api".to_string()));
+    }
+
+    #[test]
+    fn main_and_lib_name_the_root_only_at_the_crate_root() {
+        assert_eq!(
+            rust_module_path("src/db/main.rs"),
+            Some("db::main".to_string())
+        );
+        assert_eq!(rust_module_path("src/lib.rs"), Some(String::new()));
+        assert_eq!(rust_module_path("src/main.rs"), Some(String::new()));
+        assert_eq!(rust_module_path("src/db/mod.rs"), Some("db".to_string()));
     }
 
     #[test]
@@ -3049,5 +3229,77 @@ mod tests {
                 .await
                 .expect("state");
         assert_eq!(state, "fresh");
+    }
+
+    async fn verified_anchored_symbol() -> (tempfile::TempDir, Db, Uuid) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = b"pub fn run() -> u8 { 1 }\n";
+        std::fs::write(dir.path().join("a.rs"), source).expect("write");
+        let db = Db::connect_in_memory().await.expect("db");
+        db.migrate().await.expect("migrate");
+        let root = crate::db::memory_anchors::root_key(dir.path());
+        let blob = blake3::hash(source).to_hex().to_string();
+        sqlx::query(
+            "INSERT INTO symbols
+             (id, repo_root, file_path, lang, kind, qualified_name, start_byte, end_byte,
+              start_line, end_line, content_hash, signature_hash, body_hash,
+              last_seen_commit, removed_at)
+             VALUES (1, ?1, 'a.rs', 'rust', 'function', 'run', 0, 1, 1, 1,
+                     'content', 'signature', 'body', NULL, NULL)",
+        )
+        .bind(&root)
+        .execute(db.pool())
+        .await
+        .expect("symbol");
+        sqlx::query(
+            "INSERT INTO symbol_parse_meta
+             (repo_root, file_path, blob_sha, parser_version, parsed_at)
+             VALUES (?1, 'a.rs', ?2, ?3, 'now')",
+        )
+        .bind(&root)
+        .bind(blob)
+        .bind(crate::anchor::PARSER_VERSION)
+        .execute(db.pool())
+        .await
+        .expect("meta");
+        let memory = db
+            .save_memory(crate::SaveMemoryInput {
+                project_id: None,
+                project_name: None,
+                kind: crate::MemoryKind::Note,
+                title: "run".to_string(),
+                content: "run returns one.".to_string(),
+                topic_key: None,
+            })
+            .await
+            .expect("memory")
+            .id;
+        sqlx::query(
+            "INSERT INTO symbol_anchors
+             (memory_id, symbol_id, anchor_kind, anchor_hash, staleness_state, created_at)
+             VALUES (?1, 1, 'body', 'body', 'stale', 'now')",
+        )
+        .bind(memory)
+        .execute(db.pool())
+        .await
+        .expect("anchor");
+        (dir, db, memory)
+    }
+
+    #[tokio::test]
+    async fn replacing_an_anchor_with_itself_keeps_its_baseline() {
+        let (_dir, db, memory_id) = verified_anchored_symbol().await;
+        db.replace_symbol_anchor(memory_id, 1, 1, AnchorKind::Body)
+            .await
+            .expect("replacing a symbol with itself is a no-op");
+        let anchor: (String, String) = sqlx::query_as(
+            "SELECT anchor_hash, staleness_state FROM symbol_anchors
+             WHERE memory_id = ?1 AND symbol_id = 1",
+        )
+        .bind(memory_id)
+        .fetch_one(db.pool())
+        .await
+        .expect("the baseline survives");
+        assert_eq!(anchor, ("body".to_string(), "stale".to_string()));
     }
 }
