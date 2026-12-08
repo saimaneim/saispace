@@ -3,6 +3,14 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// Marks `dir` as a repository: a bare `.git` folder is not enough to count
+/// as a project.
+fn init_git(dir: &Path) {
+    let dot = dir.join(".git");
+    fs::create_dir_all(&dot).expect("mkdir git");
+    fs::write(dot.join("HEAD"), "ref: refs/heads/main\n").expect("git head");
+}
+
 struct Sandbox {
     root: PathBuf,
 }
@@ -20,7 +28,7 @@ impl Sandbox {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let root = std::env::temp_dir().join(format!("sai-cli-{tag}-{n}"));
-        fs::create_dir_all(root.join("repo/.git")).expect("mkdir repo");
+        init_git(&root.join("repo"));
         Self { root }
     }
 
@@ -364,7 +372,7 @@ fn memory_list_scoping_and_cross_project() {
     assert!(saved_local.status.success());
 
     let repo2 = sb.root.join("repo2");
-    fs::create_dir_all(repo2.join(".git")).expect("mkdir repo2");
+    init_git(&repo2);
     let saved_other = sb.sai(
         &repo2,
         &[
@@ -1021,7 +1029,7 @@ fn memory_context_cwd_from_json_selects_project() {
     let repo = sb.repo();
 
     let repo2 = sb.root.join("project-b");
-    fs::create_dir_all(repo2.join(".git")).expect("mkdir repo2");
+    init_git(&repo2);
 
     let saved = sb.sai(
         &repo2,

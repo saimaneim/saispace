@@ -1,5 +1,5 @@
 use crate::error::{CoreError, CoreResult};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// # Errors
 ///
@@ -144,12 +144,28 @@ pub fn canonical_project_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Directories under `home` that hold runtime state, not projects: agent
+/// scratchpads, caches and tool configuration. Registering them as projects
+/// filled the sidebar with `repo`, `vps` and session folders.
+const RUNTIME_DIRS: &[&str] = &[
+    ".t3", ".claude", ".codex", ".cursor", ".gemini", ".config", ".cache", ".local", ".ssh",
+];
+
 /// Whether `root` may be registered automatically as a project. Rejects the
-/// filesystem root, `home` and its ancestors, and direct children of `home`
-/// (such as `~/Dev`), which usually hold many projects.
+/// filesystem root, `home` and its ancestors, direct children of `home` (such
+/// as `~/Dev`), the OS temp folder unless it holds a real repository, agent
+/// runtime folders and anything under a `scratch`/`scratchpad` directory.
 #[must_use]
 pub fn is_auto_project_root(root: &Path, home: Option<&Path>) -> bool {
     if root.parent().is_none() {
+        return false;
+    }
+    if root.components().any(
+        |part| matches!(part, Component::Normal(name) if name == "scratch" || name == "scratchpad"),
+    ) {
+        return false;
+    }
+    if root.starts_with(std::env::temp_dir()) && !has_git_repository(root) {
         return false;
     }
     let Some(home) = home else {
@@ -158,10 +174,22 @@ pub fn is_auto_project_root(root: &Path, home: Option<&Path>) -> bool {
     if home.starts_with(root) {
         return false;
     }
-    match root.strip_prefix(home) {
-        Ok(rest) => rest.components().count() >= 2,
-        Err(_) => true,
+    let Ok(rest) = root.strip_prefix(home) else {
+        return true;
+    };
+    if let Some(Component::Normal(first)) = rest.components().next() {
+        let first = first.to_string_lossy();
+        if RUNTIME_DIRS.contains(&first.as_ref()) {
+            return false;
+        }
     }
+    rest.components().count() >= 2
+}
+
+/// A real repository, not the empty `.git` folder some tools leave behind.
+fn has_git_repository(root: &Path) -> bool {
+    let dot = root.join(".git");
+    dot.join("HEAD").is_file() || dot.is_file()
 }
 
 /// File that pins a folder to a project: `project = "name"`. Written by
@@ -183,4 +211,75 @@ pub fn find_project_marker(path: &Path) -> Option<(PathBuf, String)> {
         .filter(|n| !n.is_empty());
     let name = declared.or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))?;
     Some((dir.to_path_buf(), name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_auto_project_root;
+    use std::path::Path;
+
+    const HOME: &str = "/home/ana";
+
+    #[test]
+    fn accepts_projects_under_home_and_elsewhere() {
+        assert!(is_auto_project_root(
+            Path::new("/home/ana/Dev/app"),
+            Some(Path::new(HOME))
+        ));
+        assert!(is_auto_project_root(
+            Path::new("/home/ana/Dev/agency/client"),
+            Some(Path::new(HOME))
+        ));
+        assert!(is_auto_project_root(
+            Path::new("/srv/app"),
+            Some(Path::new(HOME))
+        ));
+    }
+
+    #[test]
+    fn rejects_home_root_and_direct_children() {
+        assert!(!is_auto_project_root(Path::new("/"), Some(Path::new(HOME))));
+        assert!(!is_auto_project_root(
+            Path::new("/home/ana"),
+            Some(Path::new(HOME))
+        ));
+        assert!(!is_auto_project_root(
+            Path::new("/home/ana/Dev"),
+            Some(Path::new(HOME))
+        ));
+        assert!(!is_auto_project_root(
+            Path::new("/home/ana/app"),
+            Some(Path::new(HOME))
+        ));
+    }
+
+    #[test]
+    fn rejects_temp_and_agent_scratch_folders() {
+        let temp = std::env::temp_dir();
+        assert!(!is_auto_project_root(
+            &temp.join("saispace-schema-compat"),
+            Some(Path::new(HOME))
+        ));
+        assert!(!is_auto_project_root(
+            Path::new("/home/ana/.t3/scratch/2026-12-01-teamwork"),
+            Some(Path::new(HOME))
+        ));
+        assert!(!is_auto_project_root(
+            Path::new("/home/ana/.claude/scratchpad/repo"),
+            Some(Path::new(HOME))
+        ));
+        assert!(!is_auto_project_root(
+            Path::new("/home/ana/Dev/app/scratch/repo"),
+            Some(Path::new(HOME))
+        ));
+    }
+
+    #[test]
+    fn accepts_a_real_repository_under_temp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("checkout");
+        std::fs::create_dir_all(repo.join(".git")).expect("git dir");
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").expect("head");
+        assert!(is_auto_project_root(&repo, None));
+    }
 }

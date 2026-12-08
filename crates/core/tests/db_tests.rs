@@ -536,3 +536,21 @@ async fn several_processes_can_migrate_a_fresh_database() {
         .expect("save");
     assert_eq!(memories.title, "After the race");
 }
+
+#[tokio::test]
+async fn temp_and_scratch_folders_never_register_as_projects() {
+    let db = setup_test_db().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let scratch = dir.path().join("scratchpad/repo");
+    std::fs::create_dir_all(scratch.join(".git")).expect("dirs");
+
+    let found = db.project_for_path(&scratch, true).await.expect("resolve");
+    assert!(
+        found.is_none(),
+        "a temp scratch folder must not become a project"
+    );
+    assert_eq!(
+        db.list_projects().await.expect("list"),
+        Vec::<saispace_core::Project>::new()
+    );
+}
