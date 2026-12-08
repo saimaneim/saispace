@@ -193,13 +193,13 @@ function npmPackage(name: string): string | undefined {
 /** Brands whose logo an icon library does not ship: a tinted monogram still
  * reads as the brand instead of a grey letter. */
 const BRAND_TONES: Record<string, string> = {
-  "amazon web services": "#ff9900",
-  aws: "#ff9900",
-  docker: "#2496ed",
-  python: "#3776ab",
-  go: "#00add8",
-  ruby: "#cc342d",
-  php: "#777bb4",
+  "amazon web services": "var(--brand-aws)",
+  aws: "var(--brand-aws)",
+  docker: "var(--brand-docker)",
+  python: "var(--brand-python)",
+  go: "var(--brand-go)",
+  ruby: "var(--brand-ruby)",
+  php: "var(--brand-php)",
 };
 
 const memo = new Map<string, Promise<string | null>>();
@@ -295,7 +295,7 @@ export function TechIcon({ name, className }: TechIconProps) {
     const tone = BRAND_TONES[query];
     return (
       <span
-        style={tone ? { backgroundColor: tone, color: "#0b0b0c" } : undefined}
+        style={tone ? { backgroundColor: tone, color: "var(--brand-ink)" } : undefined}
         className={cn(
           "bg-elevated text-fog flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-xs font-semibold",
           className,
