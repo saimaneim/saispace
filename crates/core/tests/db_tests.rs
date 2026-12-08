@@ -490,10 +490,11 @@ async fn test_git_worktree_resolves_to_its_main_repository() {
         ),
     )
     .expect("gitdir");
+    let main_path = main.canonicalize().expect("canonical main");
     let project = db
         .create_project(CreateProjectInput {
             name: "saispace".into(),
-            path: main.display().to_string(),
+            path: main_path.display().to_string(),
         })
         .await
         .expect("project");
