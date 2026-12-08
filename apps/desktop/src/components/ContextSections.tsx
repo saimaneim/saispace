@@ -90,6 +90,7 @@ export interface CategorizedContext {
   skills: SkillSubgroup[];
   rules: ContextFile[];
   checks: ContextFile[];
+  links: ContextFile[];
   config: ContextFile[];
   others: ContextFile[];
 }
@@ -98,6 +99,7 @@ export function categorizeContextFiles(files: ContextFile[]): CategorizedContext
   const guidelines: ContextFile[] = [];
   const rules: ContextFile[] = [];
   const checks: ContextFile[] = [];
+  const links: ContextFile[] = [];
   const config: ContextFile[] = [];
   const others: ContextFile[] = [];
   const skillsMap = new Map<string, SkillSubgroup>();
@@ -141,6 +143,13 @@ export function categorizeContextFiles(files: ContextFile[]): CategorizedContext
       continue;
     }
 
+    // `.agents/links` are drift/link definitions, kept next to checks in the
+    // sidebar but in their own group.
+    if (parts.includes("links")) {
+      links.push(file);
+      continue;
+    }
+
     // saispace's own configuration (.agents/docs-map.toml, skills-lock.json…)
     // is not context the agent reads, so it gets its own group.
     if (parts.includes(".agents") && parts.length > 1) {
@@ -172,7 +181,8 @@ export function categorizeContextFiles(files: ContextFile[]): CategorizedContext
 
   rules.sort((a, b) => a.name.localeCompare(b.name));
   checks.sort((a, b) => a.path.localeCompare(b.path));
+  links.sort((a, b) => a.path.localeCompare(b.path));
   others.sort((a, b) => a.path.localeCompare(b.path));
 
-  return { guidelines, skills, rules, checks, config, others };
+  return { guidelines, skills, rules, checks, links, config, others };
 }

@@ -7,6 +7,7 @@ import {
   FileCode,
   FilePlus,
   FileText,
+  Link2,
   Folder,
   Loader2,
   type LucideIcon,
@@ -117,12 +118,13 @@ export function ContextTab({ project }: ContextTabProps) {
   );
 
   const defaultKey = useMemo(() => {
-    const { guidelines, skills, rules, checks, others } = categorizeContextFiles(files);
+    const { guidelines, skills, rules, checks, links, others } = categorizeContextFiles(files);
     return (
       guidelines[0]?.path ??
       rules[0]?.path ??
       skills[0]?.files[0]?.file.path ??
       checks[0]?.path ??
+      links[0]?.path ??
       others[0]?.path
     );
   }, [files]);
@@ -256,6 +258,7 @@ export function ContextTab({ project }: ContextTabProps) {
     const guidelines = rawCategorized.guidelines.filter(filterFile);
     const rules = rawCategorized.rules.filter(filterFile);
     const checks = rawCategorized.checks.filter(filterFile);
+    const links = rawCategorized.links.filter(filterFile);
     const config = rawCategorized.config.filter(filterFile);
     const others = rawCategorized.others.filter(filterFile);
 
@@ -273,7 +276,7 @@ export function ContextTab({ project }: ContextTabProps) {
       }
     }
 
-    return { guidelines, skills, rules, checks, config, others };
+    return { guidelines, skills, rules, checks, links, config, others };
   }, [rawCategorized, query]);
 
   const toggleCategory = (key: string) => {
@@ -456,6 +459,20 @@ export function ContextTab({ project }: ContextTabProps) {
             >
               <div className="mt-0.5 space-y-0.5 pl-3">
                 {categorized.checks.map((f) => renderFileButton(f, FileText))}
+              </div>
+            </CategorySection>
+          )}
+
+          {categorized.links.length > 0 && (
+            <CategorySection
+              icon={Link2}
+              label={t("Links")}
+              count={categorized.links.length}
+              open={isCategoryOpen("links")}
+              onToggle={() => toggleCategory("links")}
+            >
+              <div className="mt-0.5 space-y-0.5 pl-3">
+                {categorized.links.map((f) => renderFileButton(f, FileText))}
               </div>
             </CategorySection>
           )}

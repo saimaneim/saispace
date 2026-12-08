@@ -154,6 +154,7 @@ export const ES: Record<string, string> = {
   "Link to…": "Vincular a…",
   "Link {name} to a project": "Vincular {name} a un proyecto",
   "Linking…": "Vinculando…",
+  Links: "Enlaces",
   "Links ·": "Enlaces ·",
   "List of tasks without a goal": "Lista de tareas sin meta",
   "Loading context…": "Cargando contexto…",
