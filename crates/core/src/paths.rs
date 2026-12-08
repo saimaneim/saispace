@@ -165,7 +165,7 @@ pub fn is_auto_project_root(root: &Path, home: Option<&Path>) -> bool {
     ) {
         return false;
     }
-    if root.starts_with(canonical_temp_dir()) && !has_git_repository(root) {
+    if is_temp_path(root) && !has_git_repository(root) {
         return false;
     }
     let Some(home) = home else {
@@ -192,11 +192,14 @@ fn has_git_repository(root: &Path) -> bool {
     dot.join("HEAD").is_file() || dot.is_file()
 }
 
-/// [`std::env::temp_dir`] resolved through symlinks (`/tmp` on macOS), so it
-/// compares against the canonical paths the CLI works with.
-fn canonical_temp_dir() -> PathBuf {
+/// [`std::env::temp_dir`] in both its raw and canonical form: Windows reports
+/// short names and symlinked temp dirs (macOS) differ once resolved.
+fn is_temp_path(root: &Path) -> bool {
     let temp = std::env::temp_dir();
-    temp.canonicalize().unwrap_or(temp)
+    root.starts_with(&temp)
+        || temp
+            .canonicalize()
+            .is_ok_and(|canonical| root.starts_with(canonical))
 }
 
 /// File that pins a folder to a project: `project = "name"`. Written by
