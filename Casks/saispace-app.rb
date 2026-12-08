@@ -1,13 +1,13 @@
 cask "saispace-app" do
-  version "0.2.2"
+  version "0.2.3"
 
   on_arm do
-    sha256 "e9af3032243b76bd3bc249fc6718909edadd1087cec4fd6365f296db274f47ec"
-    url "https://github.com/saimaneim/saispace/releases/download/v0.2.2/saispace-v0.2.2-macos-arm64.tar.gz"
+    sha256 "51d9c644e90a8bcb31161dcab5640ed79e2ae7e9f4475cee4aad52497039bffb"
+    url "https://github.com/saimaneim/saispace/releases/download/v0.2.3/saispace-v0.2.3-macos-arm64.tar.gz"
   end
   on_intel do
-    sha256 "8d42b91cfd9ce48815feb646daccd1510533d966c320b7a6d449471d80d0c5fe"
-    url "https://github.com/saimaneim/saispace/releases/download/v0.2.2/saispace-v0.2.2-macos-x64.tar.gz"
+    sha256 "82a68d4845555607d08abb94812e65d3337cec8de5a3ea7ce095fd20aa77f0dc"
+    url "https://github.com/saimaneim/saispace/releases/download/v0.2.3/saispace-v0.2.3-macos-x64.tar.gz"
   end
 
   name "saispace"
