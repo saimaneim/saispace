@@ -174,8 +174,9 @@ impl Db {
     /// Resolves the project that owns `path`. A registered project containing
     /// `path` wins. Otherwise the project root (nearest git root, or `path`)
     /// is registered when `register` is true, or when orphan memories already
-    /// carry its name (imported from another tool). Roots such as `$HOME` or
-    /// `~/Dev` are never registered.
+    /// carry its name (imported from another tool). Roots such as `$HOME`,
+    /// `~/Dev`, the OS temp folder and agent scratch folders are never
+    /// registered automatically; a `.saispace.toml` marker still opts in.
     ///
     /// # Errors
     ///
@@ -234,8 +235,8 @@ impl Db {
         }
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
-            .map(PathBuf::from);
-        let eligible = |dir: &Path| is_auto_project_root(dir, home.as_deref());
+            .map(PathBuf::from)
+            .map(|h| h.canonicalize().unwrap_or(h));
         let orphans: Vec<String> = self
             .orphan_project_names()
             .await?
@@ -246,18 +247,23 @@ impl Db {
             dir.file_name()
                 .is_some_and(|n| orphans.contains(&project_key(&n.to_string_lossy())))
         };
+        // A folder whose name matches imported memories is an explicit signal,
+        // even when it lives under a temp or scratch parent.
+        let eligible = |dir: &Path| is_auto_project_root(dir, home.as_deref()) || has_orphans(dir);
         let git_root = detect_project_root(path);
-        // Without git, a parent folder named like imported memories is the project.
+        // Without git, the nearest ancestor named like imported memories wins;
+        // the name is an explicit signal, so a temp parent does not hide it.
+        // Home and above are never candidates, even with a matching orphan.
         let root = if git_root.as_path() == path {
             path.ancestors()
-                .take_while(|dir| eligible(dir))
+                .take_while(|dir| !home.as_deref().is_some_and(|h| h.starts_with(dir)))
                 .find(|dir| has_orphans(dir))
                 .unwrap_or(path)
                 .to_path_buf()
         } else {
             git_root
         };
-        if !eligible(&root) {
+        if !eligible(&root) || home.as_deref().is_some_and(|h| h.starts_with(&root)) {
             return Ok(None);
         }
         let root_str = root.to_string_lossy().to_string();

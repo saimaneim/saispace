@@ -23,6 +23,11 @@ impl KpiSandbox {
         );
         let root = std::env::temp_dir().join(format!("sai-kpi-{tag}-{n}"));
         fs::create_dir_all(root.join("dev/repo/.git")).expect("mkdir repo");
+        fs::write(
+            root.join("dev/repo/.git").join("HEAD"),
+            "ref: refs/heads/main\n",
+        )
+        .expect("git head");
         Self { root }
     }
 

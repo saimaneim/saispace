@@ -15,9 +15,10 @@
   },
   {
     "link_id": "release-docs-drift",
-    "source_hash": "26a480dfe92d2c79",
+    "source_hash": "bcdfcdc45e893e11",
     "target_ref": "docs/build.md##Releases",
-    "status": "updated"
+    "status": "acked",
+    "ack_reason": "Formula and cask were updated by the v0.2.3 release workflow; docs/build.md already describes that flow"
   },
   {
     "link_id": "rules-docs-drift",

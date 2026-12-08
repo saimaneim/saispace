@@ -20,6 +20,11 @@ impl Sandbox {
         );
         let root = std::env::temp_dir().join(format!("sai-plan-{tag}-{n}"));
         fs::create_dir_all(root.join("repo/.git")).expect("mkdir repo");
+        fs::write(
+            root.join("repo/.git").join("HEAD"),
+            "ref: refs/heads/main\n",
+        )
+        .expect("git head");
         Self { root }
     }
 

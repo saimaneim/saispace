@@ -13,6 +13,11 @@ impl Sandbox {
             fs::create_dir_all(root.path().join("home").join(dir)).expect("mkdir");
         }
         fs::create_dir_all(root.path().join("repo/.git")).expect("mkdir repo");
+        fs::write(
+            root.path().join("repo/.git").join("HEAD"),
+            "ref: refs/heads/main\n",
+        )
+        .expect("git head");
         Self { root }
     }
 

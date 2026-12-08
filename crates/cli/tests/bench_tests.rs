@@ -20,6 +20,7 @@ impl BenchSandbox {
         );
         let root = std::env::temp_dir().join(format!("sai-bench-{tag}-{n}"));
         fs::create_dir_all(root.join(".git")).expect("mkdir git");
+        fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").expect("git head");
         Self { root }
     }
 

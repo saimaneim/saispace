@@ -254,7 +254,8 @@ async fn unregistered_project_memories_stay_out_of_other_projects() {
 
     // A folder without memories is only registered when saving.
     let other = dir.path().join("nuevo");
-    std::fs::create_dir_all(&other).expect("mkdir");
+    std::fs::create_dir_all(other.join(".git")).expect("mkdir");
+    std::fs::write(other.join(".git/HEAD"), "ref: refs/heads/main\n").expect("head");
     assert!(
         db.project_for_path(&other, false)
             .await

@@ -36,6 +36,11 @@ impl Sandbox {
         );
         let root = std::env::temp_dir().join(format!("sai-recall-{tag}-{n}"));
         fs::create_dir_all(root.join("work/proj/.git")).expect("mkdir sandbox");
+        fs::write(
+            root.join("work/proj/.git").join("HEAD"),
+            "ref: refs/heads/main\n",
+        )
+        .expect("git head");
         Self { root }
     }
 
@@ -416,6 +421,7 @@ fn recalls_a_lesson_once_per_session_when_its_error_repeats() {
     // The project lesson does not leak into another project.
     let other = sb.root.join("work/other");
     fs::create_dir_all(other.join(".git")).expect("mkdir other");
+    fs::write(other.join(".git").join("HEAD"), "ref: refs/heads/main\n").expect("git head");
     let elsewhere = serde_json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": "s7",
