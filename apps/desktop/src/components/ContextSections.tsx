@@ -143,9 +143,13 @@ export function categorizeContextFiles(files: ContextFile[]): CategorizedContext
       continue;
     }
 
-    // `.agents/links` are drift/link definitions, kept next to checks in the
-    // sidebar but in their own group.
-    if (parts.includes("links")) {
+    // Only `.agents/links` are link definitions; a project folder called
+    // `links` elsewhere is ordinary context.
+    let linksIndex = -1;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      if (parts[i] === ".agents" && parts[i + 1] === "links") linksIndex = i;
+    }
+    if (linksIndex !== -1) {
       links.push(file);
       continue;
     }
