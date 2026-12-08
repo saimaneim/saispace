@@ -4,5 +4,5 @@
 
 ## Verified
 
-- [ ] `sai check` and the pre-push hook (or the crate tests touched)
-- [ ] Frontend checks when `apps/desktop` changed
+- [ ] `sai check` is clean (0 errors, 0 warnings)
+- [ ] `.githooks/pre-push` passes, or the crate and app tests for what changed

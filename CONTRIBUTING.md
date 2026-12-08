@@ -5,9 +5,12 @@ squashed commit, and a release that release-please owns.
 
 ## Fast loop
 
-- Frontend only: `cd apps/desktop && bun run dev`. Vite reloads the UI in under
-  a second and no Rust is rebuilt. Before pushing, `bun run check`,
-  `bun run lint` and `bun test`.
+- Frontend only: `cd apps/desktop && bun run dev` serves the UI in a plain
+  browser with empty data and the window controls hidden, which is enough for
+  layout and styling. `bunx tauri dev` runs the real app with the same hot
+  reload when you need backend data. A UI change never rebuilds Rust.
+- Before pushing: `bun run check`, `bun run lint` and `bun test` in
+  `apps/desktop`.
 - One crate: `cargo check -p saispace-cli` (or `-p saispace-core`,
   `-p saispace-desktop`). Use `cargo test -p saispace-core` for its tests.
 - Never run `cargo build --workspace` to check a single change; build the crate
