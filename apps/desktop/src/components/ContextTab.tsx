@@ -118,13 +118,12 @@ export function ContextTab({ project }: ContextTabProps) {
   );
 
   const defaultKey = useMemo(() => {
-    const { guidelines, skills, rules, checks, links, others } = categorizeContextFiles(files);
+    const { guidelines, skills, rules, checks, others } = categorizeContextFiles(files);
     return (
       guidelines[0]?.path ??
       rules[0]?.path ??
       skills[0]?.files[0]?.file.path ??
       checks[0]?.path ??
-      links[0]?.path ??
       others[0]?.path
     );
   }, [files]);
