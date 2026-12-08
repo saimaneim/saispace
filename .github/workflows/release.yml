@@ -75,14 +75,6 @@ jobs:
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             bin: target/linux-glibc
-          - name: macos-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            bin: target/aarch64-apple-darwin/release
-          - name: macos-x64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            bin: target/x86_64-apple-darwin/release
           - name: windows-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -116,34 +108,13 @@ jobs:
         if: matrix.name != 'linux-x64'
         run: cargo build --release --locked -p saispace-cli -p saispace-mcp --target ${{ matrix.target }}
       - name: Smoke test
-        # macos-x64 is cross-compiled on the arm64 runner and runs under Rosetta.
         shell: bash
         run: bun scripts/smoke.ts ${{ matrix.bin }}
-      - name: Build desktop app (macOS)
-        if: runner.os == 'macOS'
-        working-directory: apps/desktop
-        run: |
-          bun install --frozen-lockfile
-          # The config disables bundling for local builds; `--bundles app`
-          # turns it back on for this step only.
-          bunx tauri build --target ${{ matrix.target }} --bundles app \
-            --config '{"bundle":{"active":true,"targets":["app"]}}'
       - name: Build desktop app
-        if: runner.os != 'macOS'
         working-directory: apps/desktop
         run: |
           bun install --frozen-lockfile
           bunx tauri build --no-bundle --target ${{ matrix.target }}
-      - name: Ad-hoc sign the app
-        # Notarization needs the paid Apple Developer Program; an ad-hoc
-        # signature still keeps the bundle internally consistent and lets
-        # people run it after the documented Gatekeeper step.
-        if: runner.os == 'macOS'
-        run: |
-          app="target/${{ matrix.target }}/release/bundle/macos/saispace.app"
-          test -d "$app"
-          codesign --force --deep --sign - "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -154,17 +125,6 @@ jobs:
           cp "$desktop/saispace-desktop" "$desktop/saispace"
           archive="saispace-$TAG-${{ matrix.name }}.tar.gz"
           tar -czf "$archive" -C "$out" sai saispace-mcp -C "$desktop" saispace
-          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
-      - name: Package (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          app="target/${{ matrix.target }}/release/bundle/macos/saispace.app"
-          # Absolute paths: tar applies each -C relative to the previous one.
-          bin="$(cd "${{ matrix.bin }}" && pwd)"
-          bundle="$(cd "$(dirname "$app")" && pwd)"
-          archive="saispace-$TAG-${{ matrix.name }}.tar.gz"
-          tar -czf "$archive" -C "$bin" sai saispace-mcp \
-            -C "$bundle" saispace.app
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
       - name: Package (windows)
         if: runner.os == 'Windows'
@@ -180,8 +140,70 @@ jobs:
           name: ${{ matrix.name }}
           path: ${{ env.ARCHIVE }}
 
+  build-macos:
+    # One job for both arches. The hosted macOS pool is capacity constrained:
+    # a queued job that never gets a machine is cancelled after fifteen minutes,
+    # and every extra macOS job is another chance of that. Building x86_64 after
+    # aarch64 leaves a release with a single macOS allocation; the
+    # "Retry runnerless jobs" workflow covers the cancellations that still slip
+    # through.
+    needs: version
+    if: needs.version.outputs.tag != ''
+    name: macos
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.version.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: Version
+        run: echo "SAI_RELEASE_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+      - name: Build, sign and package both arches
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd apps/desktop && bun install --frozen-lockfile)
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            case "$target" in
+              aarch64-*) name=macos-arm64 ;;
+              x86_64-*) name=macos-x64 ;;
+            esac
+            cargo build --release --locked -p saispace-cli -p saispace-mcp --target "$target"
+            bin="target/$target/release"
+            # x86_64 is cross-compiled here and runs under Rosetta.
+            bun scripts/smoke.ts "$bin"
+            # The config disables bundling for local builds; `--bundles app`
+            # turns it back on for this step only.
+            (cd apps/desktop && bunx tauri build --target "$target" --bundles app \
+              --config '{"bundle":{"active":true,"targets":["app"]}}')
+            app="target/$target/release/bundle/macos/saispace.app"
+            test -d "$app"
+            # Notarization needs the paid Apple Developer Program; an ad-hoc
+            # signature still keeps the bundle internally consistent.
+            codesign --force --deep --sign - "$app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            archive="saispace-$TAG-$name.tar.gz"
+            tar -czf "$archive" -C "$(cd "$bin" && pwd)" sai saispace-mcp \
+              -C "$(cd "$(dirname "$app")" && pwd)" saispace.app
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: saispace-${{ env.TAG }}-macos-arm64.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-x64
+          path: saispace-${{ env.TAG }}-macos-x64.tar.gz
+
   publish:
-    needs: [version, build]
+    needs: [version, build, build-macos]
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7

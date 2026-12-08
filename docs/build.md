@@ -79,6 +79,15 @@ the Conventional Commits. Merging that PR tags `vX.Y.Z` and publishes:
 - windows-x64: `sai`, `saispace-mcp` and `saispace.exe`
 - `SHA256SUMS`, `install.sh`, `saispace.rb` and `saispace-app.rb`
 
+macOS builds both arches in a single job. GitHub's hosted macOS pool is
+capacity constrained and cancels a queued job after fifteen minutes when it
+never gets a machine; v0.2.2 lost its Intel archive several times that way. One
+job leaves each release with a single macOS allocation, cross-compiling
+`x86_64` on the arm runner after `aarch64` (the Intel smoke test runs under
+Rosetta). The `Retry runnerless jobs` workflow re-runs a cancelled job
+automatically, up to three attempts, when it ended without a runner and
+without steps; a job that ran steps is a real failure and stays failed.
+
 The `formula` job keeps `Formula/saispace.rb` (CLI and MCP) and
 `Casks/saispace-app.rb` (app) on `main` in step with the newest release:
 

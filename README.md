@@ -187,6 +187,11 @@ cargo test --workspace
 cd apps/desktop && bun run check && bun run lint && bun test
 ```
 
+## Contributing
+
+The loop, branch, pull request and release rules are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Acknowledgements
 
 Inspired by [Engram](https://github.com/Gentleman-Programming/engram);
