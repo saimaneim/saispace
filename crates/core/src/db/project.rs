@@ -235,7 +235,8 @@ impl Db {
         }
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
-            .map(PathBuf::from);
+            .map(PathBuf::from)
+            .map(|h| h.canonicalize().unwrap_or(h));
         let orphans: Vec<String> = self
             .orphan_project_names()
             .await?

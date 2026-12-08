@@ -177,10 +177,13 @@ pub fn is_auto_project_root(root: &Path, home: Option<&Path>) -> bool {
     let Some(home) = home else {
         return true;
     };
+    // CLI paths arrive canonicalized; resolve a symlinked HOME so the prefix
+    // checks below still see the same tree.
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     if home.starts_with(root) {
         return false;
     }
-    let Ok(rest) = root.strip_prefix(home) else {
+    let Ok(rest) = root.strip_prefix(&home) else {
         return true;
     };
     if let Some(Component::Normal(first)) = rest.components().next() {
