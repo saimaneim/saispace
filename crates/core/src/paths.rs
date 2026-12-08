@@ -163,6 +163,10 @@ const RUNTIME_DIRS: &[&str] = &[
 /// runtime folders and anything under a `scratch`/`scratchpad` directory.
 #[must_use]
 pub fn is_auto_project_root(root: &Path, home: Option<&Path>) -> bool {
+    // Callers may hand over a non-canonical path (a symlinked scratch folder,
+    // a Windows short name); compare like with like.
+    let canonical = root.canonicalize().ok();
+    let root = canonical.as_deref().unwrap_or(root);
     if root.parent().is_none() {
         return false;
     }
