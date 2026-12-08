@@ -141,10 +141,12 @@ jobs:
           path: ${{ env.ARCHIVE }}
 
   build-macos:
-    # Both arches share one runner. GitHub queues a second macOS job for minutes
-    # and then cancels it when only one slot is free, which is how v0.2.2 lost
-    # its Intel archive while arm64 finished fine. Sequential targets keep the
-    # release reliable at the cost of a few extra minutes.
+    # One job for both arches. The hosted macOS pool is capacity constrained:
+    # a queued job that never gets a machine is cancelled after fifteen minutes,
+    # and every extra macOS job is another chance of that. Building x86_64 after
+    # aarch64 leaves a release with a single macOS allocation; the
+    # "Retry runnerless jobs" workflow covers the cancellations that still slip
+    # through.
     needs: version
     if: needs.version.outputs.tag != ''
     name: macos

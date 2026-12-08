@@ -63,9 +63,9 @@ The release flow:
 3. The merge creates the `vX.Y.Z` tag. `Release` builds Linux (glibc 2.31),
    Windows and macOS archives, publishes them with checksums and updates the
    Homebrew formula and cask on `main`. Nothing to do by hand.
-4. If the run fails, re-run the failed job. A macOS job that is cancelled after
-   fifteen minutes never got a runner; re-run it rather than changing the
-   workflow.
+4. If the run fails, the `Retry runnerless jobs` workflow re-runs a job that
+   was cancelled without a runner, up to three attempts. A job that ran any
+   step is a real failure: read its log instead of re-running it.
 
 Check the result with `sai --version` against the published archive, or
 `brew upgrade saimaneim/saispace/saispace`.

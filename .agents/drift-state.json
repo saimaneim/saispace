@@ -15,10 +15,9 @@
   },
   {
     "link_id": "release-docs-drift",
-    "source_hash": "0ba87e359bf244a9",
+    "source_hash": "26a480dfe92d2c79",
     "target_ref": "docs/build.md##Releases",
-    "status": "acked",
-    "ack_reason": "release.yml now builds both macOS arches in one job and docs/build.md describes it"
+    "status": "updated"
   },
   {
     "link_id": "rules-docs-drift",
