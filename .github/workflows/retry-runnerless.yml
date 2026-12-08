@@ -27,12 +27,16 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --paginate \
-            -q '.jobs[] | select(.conclusion == "cancelled" and .runner_name == "" and (.steps | length) == 0) | .id')
-          if [ -z "$ids" ]; then
-            echo "No job was cancelled without a runner; leaving the failure alone."
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100"
+          failed=$(gh api "$jobs" --paginate -q '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id' | wc -l | tr -d ' ')
+          runnerless=$(gh api "$jobs" --paginate -q '.jobs[] | select(.conclusion == "cancelled" and .runner_name == "" and (.steps | length) == 0) | .id' | wc -l | tr -d ' ')
+          # Retry only when every failed job is a runnerless cancellation: a real
+          # failure anywhere in the run means the release needs a fix, not a
+          # rerun, and re-running it would bury that failure.
+          if [ "$runnerless" -eq 0 ] || [ "$failed" -ne "$runnerless" ]; then
+            echo "Not a runnerless-only failure ($runnerless of $failed failed jobs); leaving it alone."
             exit 0
           fi
-          echo "Cancelled without a runner: $(echo "$ids" | tr '\n' ' ')"
+          echo "Re-running $runnerless job(s) that never got a runner."
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
           echo "Re-ran the failed jobs for run $RUN_ID"

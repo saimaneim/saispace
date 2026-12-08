@@ -65,7 +65,9 @@ The release flow:
    Homebrew formula and cask on `main`. Nothing to do by hand.
 4. If the run fails, the `Retry runnerless jobs` workflow re-runs a job that
    was cancelled without a runner, up to three attempts. A job that ran any
-   step is a real failure: read its log instead of re-running it.
+   step is a real failure: read its log instead of re-running it. If the retry
+   limit is reached and publishing is still blocked, dispatch the release again
+   for the same tag: `gh workflow run release.yml -f tag=vX.Y.Z`.
 
 Check the result with `sai --version` against the published archive, or
 `brew upgrade saimaneim/saispace/saispace`.
