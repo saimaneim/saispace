@@ -129,7 +129,13 @@ fn main_checkout_of(worktree: &Path) -> Option<PathBuf> {
         return None;
     }
     let dot_git = worktrees.parent()?;
-    (dot_git.file_name()? == ".git").then(|| dot_git.parent().map(Path::to_path_buf))?
+    if dot_git.file_name()? != ".git" {
+        return None;
+    }
+    let main = dot_git.parent()?;
+    // The `gitdir` may be relative and carry `..`; resolve it so the main
+    // checkout compares cleanly with canonical project paths.
+    Some(main.canonicalize().unwrap_or_else(|_| main.to_path_buf()))
 }
 
 /// `path` seen from the main checkout when it lives in a linked git worktree
@@ -282,6 +288,27 @@ mod tests {
             Path::new("/home/ana/Dev/app/scratch/repo"),
             Some(Path::new(HOME))
         ));
+    }
+
+    #[test]
+    fn a_relative_worktree_gitdir_resolves_to_the_real_main_checkout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let main = dir.path().join("work/saispace");
+        let worktree = dir.path().join("scratch/wt");
+        std::fs::create_dir_all(main.join(".git/worktrees/wt")).expect("main");
+        std::fs::create_dir_all(main.join("src")).expect("main src");
+        std::fs::create_dir_all(worktree.join("src")).expect("worktree");
+        std::fs::write(
+            worktree.join(".git"),
+            "gitdir: ../../work/saispace/.git/worktrees/wt\n",
+        )
+        .expect("gitdir");
+
+        let resolved = super::canonical_project_path(&worktree.join("src"));
+        assert_eq!(
+            resolved,
+            main.join("src").canonicalize().expect("canonical main")
+        );
     }
 
     #[test]
