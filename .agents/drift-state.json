@@ -1,9 +1,10 @@
 [
   {
     "link_id": "cli-docs-drift",
-    "source_hash": "58fd374f6bb50493",
+    "source_hash": "77b83ace1ab9f8fd",
     "target_ref": "docs/cli.md##CLI reference",
-    "status": "updated"
+    "status": "acked",
+    "ack_reason": "docs/cli.md already documents the Cursor dialect pin; removing duplicates is internal"
   },
   {
     "link_id": "mcp-docs-drift",

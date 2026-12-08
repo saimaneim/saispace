@@ -660,6 +660,27 @@ pub fn plan_install_cursor(config: &Path) -> CliResult<Vec<Step>> {
             entries.push(serde_json::json!({ "command": pinned }));
             added.push(event);
         }
+        // Keep a single entry per hook. An older installer run after this one
+        // appends the bare command next to the pinned one; drop the extra.
+        let mut kept = false;
+        let before = entries.len();
+        entries.retain(|entry| {
+            let ours = entry
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|stored| hook_body(stored) == command);
+            if !ours {
+                return true;
+            }
+            if kept {
+                return false;
+            }
+            kept = true;
+            true
+        });
+        if entries.len() < before && !added.contains(&event) {
+            added.push(event);
+        }
     }
 
     if added.is_empty() {
@@ -1552,6 +1573,49 @@ mod tests {
         );
         assert!(entries.iter().any(|entry| entry["command"]
             == "SAISPACE_HOOK_DIALECT=cursor sai memory context 2>/dev/null || true"));
+        assert!(
+            super::plan_install_cursor(config)
+                .expect("idempotent")
+                .is_empty(),
+            "a second install changes nothing"
+        );
+    }
+
+    #[test]
+    fn cursor_install_drops_a_duplicate_bare_hook() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path();
+        let hooks = config.join("hooks.json");
+        fs::write(
+            &hooks,
+            r#"{"version":1,"hooks":{"sessionStart":[
+                {"command":"SAISPACE_HOOK_DIALECT=cursor sai memory context 2>/dev/null || true"},
+                {"command":"sai memory context 2>/dev/null || true"}
+            ]}}"#,
+        )
+        .expect("write");
+
+        let steps = super::plan_install_cursor(config).expect("plan");
+        crate::setup_plan::execute(&steps).expect("install");
+        let installed: Value =
+            serde_json::from_str(&fs::read_to_string(&hooks).expect("read")).expect("json");
+        let entries = installed["hooks"]["sessionStart"]
+            .as_array()
+            .expect("array");
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry["command"]
+                    .as_str()
+                    .is_some_and(|command| command.contains("sai memory context")))
+                .count(),
+            1,
+            "one entry is left"
+        );
+        assert_eq!(
+            entries[0]["command"],
+            "SAISPACE_HOOK_DIALECT=cursor sai memory context 2>/dev/null || true"
+        );
         assert!(
             super::plan_install_cursor(config)
                 .expect("idempotent")
