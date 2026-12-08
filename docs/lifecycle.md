@@ -18,6 +18,10 @@ Codex and `sai setup copilot-cli-hooks` GitHub Copilot CLI; the OpenCode
 plugin handles the same lifecycle events there. All of them write to the same
 database, so a lesson learned in one agent is available in the others.
 
+Session hooks hand their payload to `sai memory context` on stdin. If the pipe
+stays silent, the command gives up after a second and prints the context
+anyway, so a broken hook cannot block the agent's session.
+
 Cursor and Copilot have no command hook that adds context to a prompt, so their
 correction nudge is counted in `sai kpi` but not shown to the agent; lessons
 still come back after a tool error or a repeated failure. Antigravity's

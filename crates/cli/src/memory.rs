@@ -14,6 +14,7 @@ use saispace_core::models::{
 use saispace_core::{Db, default_db_path, short_id};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Subcommand)]
@@ -361,6 +362,11 @@ pub(crate) async fn current_project_at(
 /// hook payload, so a stray pipe can't feed us unbounded data.
 const STDIN_MAX_BYTES: u64 = 64 * 1024;
 
+/// How long we wait for the hook payload before starting without it. Hooks
+/// write it immediately, but a pipe whose writer stays open and silent would
+/// otherwise block the command forever inside an agent's session.
+const STDIN_TIMEOUT: Duration = Duration::from_secs(1);
+
 struct HookInput {
     source: Option<String>,
     cwd: Option<PathBuf>,
@@ -370,21 +376,24 @@ struct HookInput {
 
 /// Reads the agent hook JSON from stdin. Claude Code and Cursor run
 /// `sai memory context` on session start (including after compaction) and
-/// always close stdin once the hook payload is written, so reading never
-/// blocks. When stdin is a TTY (an interactive shell) we skip it entirely, so
-/// the command never hangs waiting for input that won't come. A missing,
-/// empty or non-JSON payload is ignored silently.
+/// always close stdin once the hook payload is written. When stdin is a TTY
+/// (an interactive shell) we skip it entirely. A pipe that stays open without
+/// writing is abandoned after [`STDIN_TIMEOUT`] instead of hanging the whole
+/// command. A missing, empty or non-JSON payload is ignored silently.
 fn read_hook_input() -> Option<HookInput> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         return None;
     }
-    let mut buf = Vec::new();
-    stdin
-        .lock()
-        .take(STDIN_MAX_BYTES)
-        .read_to_end(&mut buf)
-        .ok()?;
+    // Reading in a thread lets us give up on a silent pipe; the reader stays
+    // blocked until the process exits, which is fine for a one-shot command.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let read = stdin.lock().take(STDIN_MAX_BYTES).read_to_end(&mut buf);
+        let _ = tx.send(read.map(|_| buf));
+    });
+    let buf = rx.recv_timeout(STDIN_TIMEOUT).ok()?.ok()?;
     if buf.is_empty() {
         return None;
     }
