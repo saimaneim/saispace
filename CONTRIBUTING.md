@@ -63,11 +63,12 @@ The release flow:
 3. The merge creates the `vX.Y.Z` tag. `Release` builds Linux (glibc 2.31),
    Windows and macOS archives, publishes them with checksums and updates the
    Homebrew formula and cask on `main`. Nothing to do by hand.
-4. If the run fails, the `Retry runnerless jobs` workflow re-runs a job that
-   was cancelled without a runner, up to three attempts. A job that ran any
-   step is a real failure: read its log instead of re-running it. If the retry
-   limit is reached and publishing is still blocked, dispatch the release again
-   for the same tag: `gh workflow run release.yml -f tag=vX.Y.Z`.
+4. If the run fails, `Retry runnerless jobs` re-runs it automatically, up to
+   three attempts, but only when every failed job was cancelled without a
+   runner. If any job ran steps and failed, there is no retry: read that log
+   and fix it. If the attempts run out and publishing is still blocked,
+   dispatch the release again for the same tag:
+   `gh workflow run release.yml -f tag=vX.Y.Z`.
 
 Check the result with `sai --version` against the published archive, or
 `brew upgrade saimaneim/saispace/saispace`.
