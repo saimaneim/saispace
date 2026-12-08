@@ -79,6 +79,13 @@ the Conventional Commits. Merging that PR tags `vX.Y.Z` and publishes:
 - windows-x64: `sai`, `saispace-mcp` and `saispace.exe`
 - `SHA256SUMS`, `install.sh`, `saispace.rb` and `saispace-app.rb`
 
+macOS builds both arches in a single job: GitHub hands this account one macOS
+runner at a time, and a second queued job is cancelled after fifteen minutes
+without ever starting (that is how v0.2.2 first lost its Intel archive). The job
+therefore cross-compiles `x86_64` on the arm runner after `aarch64` and runs the
+Intel smoke test under Rosetta. If a macOS job is cancelled, re-run the failed
+job; the workflow is fine.
+
 The `formula` job keeps `Formula/saispace.rb` (CLI and MCP) and
 `Casks/saispace-app.rb` (app) on `main` in step with the newest release:
 
