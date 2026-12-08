@@ -1240,9 +1240,11 @@ async fn context(
             None => index.trim_end().to_string(),
         };
         // Each agent reads the index in its own shape; Claude is plain text.
-        let dialect = hook
-            .as_ref()
-            .map_or(crate::nudge::Dialect::Claude, |h| h.dialect);
+        // The installer can pin the dialect with SAISPACE_HOOK_DIALECT, and a
+        // hook whose stdin timed out must still honour that choice.
+        let dialect = crate::nudge::dialect_from_env()
+            .or_else(|| hook.as_ref().map(|h| h.dialect))
+            .unwrap_or(crate::nudge::Dialect::Claude);
         crate::out!("{}", crate::nudge::context_response(dialect, &text));
     }
     let _ = std::io::stdout().flush();

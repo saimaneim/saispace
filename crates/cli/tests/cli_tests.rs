@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -2155,8 +2156,9 @@ fn memory_context_abandons_a_silent_stdin_pipe() {
         .current_dir(&repo)
         .env("SAISPACE_DB_PATH", sb.root.join("db/saispace.db"))
         .env("SAISPACE_AGENT_NAME", "cli-test")
+        .env("SAISPACE_HOOK_DIALECT", "cursor")
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("spawn sai");
@@ -2175,4 +2177,17 @@ fn memory_context_abandons_a_silent_stdin_pipe() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     drop(open_pipe);
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .expect("stdout")
+        .read_to_string(&mut out)
+        .expect("read stdout");
+    // The installer-pinned dialect must survive the timeout, not fall back to
+    // Claude's plain text.
+    assert!(
+        out.contains("additional_context"),
+        "expected the Cursor response shape, got: {out}"
+    );
 }
