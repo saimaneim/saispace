@@ -1,10 +1,9 @@
 [
   {
     "link_id": "cli-docs-drift",
-    "source_hash": "7b59f74b1c8ff6ea",
+    "source_hash": "58fd374f6bb50493",
     "target_ref": "docs/cli.md##CLI reference",
-    "status": "acked",
-    "ack_reason": "baseline"
+    "status": "updated"
   },
   {
     "link_id": "mcp-docs-drift",
