@@ -27,6 +27,18 @@
     "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
 }
 
+/* Brand tints for tech logos that icon libraries do not ship. Kept outside
+   @theme so they stay available to inline styles, not just utilities. */
+:root {
+  --brand-aws: #ff9900;
+  --brand-docker: #2496ed;
+  --brand-python: #3776ab;
+  --brand-go: #00add8;
+  --brand-ruby: #cc342d;
+  --brand-php: #777bb4;
+  --brand-ink: #0b0b0c;
+}
+
 html {
   color-scheme: dark;
 }
