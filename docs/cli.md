@@ -205,6 +205,9 @@ Setup targets: `claude`, `opencode`, `cursor`, `windsurf`, `vscode`, `codex`,
 The `-hooks` variants install the memory lifecycle hooks where the client
 supports them instead of only registering the MCP server: `cursor-hooks`,
 `gemini-cli-hooks`, `qwen-code-hooks`, `antigravity-hooks` and `codex-hooks`.
+Each installed hook pins the dialect its client expects
+(`SAISPACE_HOOK_DIALECT=...`), so the response keeps the right shape even when
+the hook payload never arrives.
 
 Each client gets the file it really reads:
 

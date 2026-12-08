@@ -503,11 +503,11 @@ fn setup_cursor_hooks_writes_the_user_hooks_file_and_uninstalls() {
     assert_eq!(value["version"], 1);
     assert_eq!(
         value["hooks"]["sessionStart"][0]["command"],
-        "sai memory context 2>/dev/null || true"
+        "SAISPACE_HOOK_DIALECT=cursor sai memory context 2>/dev/null || true"
     );
     assert_eq!(
         value["hooks"]["postToolUseFailure"][0]["command"],
-        "sai memory nudge 2>/dev/null || true"
+        "SAISPACE_HOOK_DIALECT=cursor sai memory nudge 2>/dev/null || true"
     );
 
     let again = sb.run_sai(&["setup", "cursor-hooks"], None, &[]);

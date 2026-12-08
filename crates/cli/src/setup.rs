@@ -583,10 +583,23 @@ fn plan_uninstall_claude(config: &Path) -> CliResult<Vec<Step>> {
 
 /// Index of a Cursor hook entry by its command. Cursor's entries are flat
 /// (`{ "command": ... }`), unlike Claude Code's `{ "hooks": [...] }` groups.
+/// The optional `SAISPACE_HOOK_DIALECT=<name> ` prefix is ignored, so hooks
+/// installed before the dialect pin still match and can be upgraded.
 fn flat_entry_index(entries: &[Value], command: &str) -> Option<usize> {
-    entries
-        .iter()
-        .position(|entry| entry.get("command").and_then(Value::as_str) == Some(command))
+    entries.iter().position(|entry| {
+        entry
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|stored| hook_body(stored) == command)
+    })
+}
+
+/// The command without its dialect pin, if any.
+fn hook_body(command: &str) -> &str {
+    command
+        .strip_prefix("SAISPACE_HOOK_DIALECT=")
+        .and_then(|rest| rest.split_once(' ').map(|(_, body)| body))
+        .unwrap_or(command)
 }
 
 /// Idempotently merges saispace memory hooks into `<config>/hooks.json`, the
@@ -633,8 +646,39 @@ pub fn plan_install_cursor(config: &Path) -> CliResult<Vec<Step>> {
                     path.display()
                 ))
             })?;
-        if flat_entry_index(entries, command).is_none() {
-            entries.push(serde_json::json!({ "command": command }));
+        let pinned = hook_command("cursor", command);
+        if let Some(index) = flat_entry_index(entries, command) {
+            // Older installs stored the bare command: upgrade it in place so a
+            // silent stdin still answers with Cursor's envelope.
+            if entries[index].get("command").and_then(Value::as_str) != Some(pinned.as_str()) {
+                if let Some(entry) = entries[index].as_object_mut() {
+                    entry.insert("command".to_string(), Value::from(pinned));
+                }
+                added.push(event);
+            }
+        } else {
+            entries.push(serde_json::json!({ "command": pinned }));
+            added.push(event);
+        }
+        // Keep a single entry per hook. An older installer run after this one
+        // appends the bare command next to the pinned one; drop the extra.
+        let mut kept = false;
+        let before = entries.len();
+        entries.retain(|entry| {
+            let ours = entry
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|stored| hook_body(stored) == command);
+            if !ours {
+                return true;
+            }
+            if kept {
+                return false;
+            }
+            kept = true;
+            true
+        });
+        if entries.len() < before && !added.contains(&event) {
             added.push(event);
         }
     }
@@ -690,7 +734,12 @@ pub fn plan_uninstall_cursor(config: &Path) -> CliResult<Vec<Step>> {
             ))
         })?;
         let before = entries.len();
-        entries.retain(|entry| entry.get("command").and_then(Value::as_str) != Some(command));
+        entries.retain(|entry| {
+            entry
+                .get("command")
+                .and_then(Value::as_str)
+                .is_none_or(|stored| hook_body(stored) != command)
+        });
         if entries.len() < before {
             removed.push(event);
             if entries.is_empty() {
@@ -1444,10 +1493,11 @@ mod tests {
             2
         );
         for (event, command) in super::CURSOR_HOOKS {
+            let pinned = super::hook_command("cursor", command);
             let entries = installed["hooks"][event].as_array().expect("array");
             assert!(
-                entries.iter().any(|entry| entry["command"] == *command),
-                "{event} holds sai's command next to the foreign ones"
+                entries.iter().any(|entry| entry["command"] == pinned),
+                "{event} holds sai's pinned command next to the foreign ones"
             );
         }
 
@@ -1490,6 +1540,87 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&backup).expect("bak still original"),
             original
+        );
+    }
+
+    #[test]
+    fn cursor_install_upgrades_a_bare_hook_to_the_pinned_dialect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path();
+        let hooks = config.join("hooks.json");
+        fs::write(
+            &hooks,
+            r#"{"version":1,"hooks":{"sessionStart":[{"command":"sai memory context 2>/dev/null || true"}]}}"#,
+        )
+        .expect("write");
+
+        let steps = super::plan_install_cursor(config).expect("plan");
+        crate::setup_plan::execute(&steps).expect("install");
+        let installed: Value =
+            serde_json::from_str(&fs::read_to_string(&hooks).expect("read")).expect("json");
+        let entries = installed["hooks"]["sessionStart"]
+            .as_array()
+            .expect("array");
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry["command"]
+                    .as_str()
+                    .is_some_and(|command| command.contains("sai memory context")))
+                .count(),
+            1,
+            "the bare entry is replaced in place, not duplicated"
+        );
+        assert!(entries.iter().any(|entry| entry["command"]
+            == "SAISPACE_HOOK_DIALECT=cursor sai memory context 2>/dev/null || true"));
+        assert!(
+            super::plan_install_cursor(config)
+                .expect("idempotent")
+                .is_empty(),
+            "a second install changes nothing"
+        );
+    }
+
+    #[test]
+    fn cursor_install_drops_a_duplicate_bare_hook() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path();
+        let hooks = config.join("hooks.json");
+        fs::write(
+            &hooks,
+            r#"{"version":1,"hooks":{"sessionStart":[
+                {"command":"SAISPACE_HOOK_DIALECT=cursor sai memory context 2>/dev/null || true"},
+                {"command":"sai memory context 2>/dev/null || true"}
+            ]}}"#,
+        )
+        .expect("write");
+
+        let steps = super::plan_install_cursor(config).expect("plan");
+        crate::setup_plan::execute(&steps).expect("install");
+        let installed: Value =
+            serde_json::from_str(&fs::read_to_string(&hooks).expect("read")).expect("json");
+        let entries = installed["hooks"]["sessionStart"]
+            .as_array()
+            .expect("array");
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry["command"]
+                    .as_str()
+                    .is_some_and(|command| command.contains("sai memory context")))
+                .count(),
+            1,
+            "one entry is left"
+        );
+        assert_eq!(
+            entries[0]["command"],
+            "SAISPACE_HOOK_DIALECT=cursor sai memory context 2>/dev/null || true"
+        );
+        assert!(
+            super::plan_install_cursor(config)
+                .expect("idempotent")
+                .is_empty(),
+            "a second install changes nothing"
         );
     }
 

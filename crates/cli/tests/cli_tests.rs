@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -2143,5 +2144,50 @@ fn compact_context_pays_for_its_notice_out_of_the_budget() {
         tiny.stdout.len() <= 11,
         "tiny compact output is {} bytes",
         tiny.stdout.len()
+    );
+}
+
+#[test]
+fn memory_context_abandons_a_silent_stdin_pipe() {
+    let sb = Sandbox::new("hook-stdin");
+    let repo = sb.repo();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sai"))
+        .args(["memory", "context"])
+        .current_dir(&repo)
+        .env("SAISPACE_DB_PATH", sb.root.join("db/saispace.db"))
+        .env("SAISPACE_AGENT_NAME", "cli-test")
+        .env("SAISPACE_HOOK_DIALECT", "cursor")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn sai");
+    // Keep the write end open: this is the hook that never writes or closes,
+    // which used to block the command forever.
+    let open_pipe = child.stdin.take();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if child.try_wait().expect("try_wait").is_some() {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("memory context waited for stdin instead of giving up");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(open_pipe);
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .expect("stdout")
+        .read_to_string(&mut out)
+        .expect("read stdout");
+    // The installer-pinned dialect must survive the timeout, not fall back to
+    // Claude's plain text.
+    assert!(
+        out.contains("additional_context"),
+        "expected the Cursor response shape, got: {out}"
     );
 }
