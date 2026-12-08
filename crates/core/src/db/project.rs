@@ -252,15 +252,17 @@ impl Db {
         let git_root = detect_project_root(path);
         // Without git, the nearest ancestor named like imported memories wins;
         // the name is an explicit signal, so a temp parent does not hide it.
+        // Home and above are never candidates, even with a matching orphan.
         let root = if git_root.as_path() == path {
             path.ancestors()
+                .take_while(|dir| !home.as_deref().is_some_and(|h| h.starts_with(dir)))
                 .find(|dir| has_orphans(dir))
                 .unwrap_or(path)
                 .to_path_buf()
         } else {
             git_root
         };
-        if !eligible(&root) {
+        if !eligible(&root) || home.as_deref().is_some_and(|h| h.starts_with(&root)) {
             return Ok(None);
         }
         let root_str = root.to_string_lossy().to_string();
