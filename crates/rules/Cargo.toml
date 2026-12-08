@@ -12,7 +12,7 @@ categories.workspace = true
 [dependencies]
 serde = { workspace = true }
 thiserror = { workspace = true }
-toml = "0.8"
+toml = "1.2"
 serde_json = { workspace = true }
 regex = "1.13"
 globset = "0.4"
